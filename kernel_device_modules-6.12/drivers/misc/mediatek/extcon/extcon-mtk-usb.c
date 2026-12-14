@@ -29,6 +29,12 @@
 
 #if IS_ENABLED(CONFIG_TCPC_CLASS)
 #include "tcpm.h"
+#include "tcpci_core.h"
+
+/* The private enum TYPEC_WAIT_PS_STATE of tcpci_typec.c: DISABLE, SRC_VSAFE0V,
+ * SNK_VSAFE5V, SRC_VSAFE5V (tcpc_device::typec_wait_ps_change between
+ * Attached.SRC and VBUS reaching vSafe5V). */
+#define RS4_TYPEC_WAIT_PS_SRC_VSAFE5V 3
 #endif
 
 #if IS_ENABLED(CONFIG_USB_NOTIFIER)
@@ -562,6 +568,20 @@ static int mtk_usb_extcon_tcpc_init(struct mtk_extcon_info *extcon)
 	}
 
 	extcon->tcpc_dev = tcpc_dev;
+
+	/*
+	 * The VBUS supply can come from a later module than this one (itel RS4:
+	 * usb-otg-vbus of the SC8950 charger, in vendor_dlkm), and its device
+	 * link holds this probe until it exists. A sink plugged in at boot makes
+	 * the TCPC enter Attached.SRC and send its single TCP_NOTIFY_SOURCE_VBUS
+	 * before this notifier is registered; the TCPC then waits for vSafe5V
+	 * forever and the port stays unpowered. Catch up on that request.
+	 */
+	if (extcon->vbus &&
+	    tcpc_dev->typec_wait_ps_change == RS4_TYPEC_WAIT_PS_SRC_VSAFE5V) {
+		dev_info(extcon->dev, "TCPC waits for source vSafe5V: vbus on\n");
+		mtk_usb_extcon_set_vbus(extcon, true);
+	}
 
 	return 0;
 }
