@@ -93,8 +93,14 @@ for f in Image Image.gz vmlinux.symvers System.map kernel_aarch64_dot_config; do
   p="$(find -L "$BIN" -maxdepth 2 -name "$f" -print -quit)"; [[ -n "$p" ]] || die "no $f under $BIN"; cp -fL "$p" "$OUT/"
 done
 mv -f "$OUT/kernel_aarch64_dot_config" "$OUT/kernel.config"
+# Kleaf leaves each module twice: kernel_aarch64/unstripped/<m> (debug, UNSIGNED) and the signed, stripped copy in
+# its source directory. A bare `find -quit` returned whichever the filesystem listed first (the unsigned one on the
+# 12-14 rental), and MODULE_SIG_PROTECT refuses an unsigned zram/zsmalloc. Take the signed copy or stop.
 for m in zram.ko zsmalloc.ko; do
-  p="$(find -L "$WS/bazel-bin/common" -name "$m" -print -quit)"; [[ -n "$p" ]] && cp -fL "$p" "$OUT/" || echo "   (no $m found)"
+  p="$(find -L "$BIN" -path "*/unstripped" -prune -o -name "$m" -print -quit)"
+  [[ -n "$p" ]] || die "no signed $m under $BIN (outside unstripped/)"
+  tail -c 28 "$p" | grep -q "~Module signature appended~" || die "$p is not signed"
+  cp -fL "$p" "$OUT/"
 done
 BANNER="$(LC_ALL=C grep -aom1 'Linux version [^ ]* ([^)]*)' "$OUT/Image" || true)"
 [[ "$BANNER" == "Linux version $EXPECT_REL (${KB_USER}@${KB_HOST})" ]] || die "Image banner '$BANNER', expected 'Linux version $EXPECT_REL (${KB_USER}@${KB_HOST})'"
