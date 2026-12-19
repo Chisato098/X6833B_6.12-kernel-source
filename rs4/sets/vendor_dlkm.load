@@ -25,6 +25,7 @@ adapter_class.ko
 mtk_charger_algorithm_class.ko
 sc8950.ko
 sc8548_charger.ko
+rs4_rfc_ta.ko
 mtk_chg_type_det.ko
 mtk_pd_adapter.ko
 mt6358_battery.ko
@@ -59,6 +60,10 @@ mtk_ioctl_powerhal.ko
 ccidvfs.ko
 powerhal_cpu_ctrl.ko
 scheduler.ko
+mtk_perf_ioctl.ko
+mtk_cm_ipi_legacy_v1.ko
+mtk_cm_mgr_legacy_v1.ko
+mtk_fpsgo_v3.ko
 task_turbo.ko
 vip_engine.ko
 mtk-vcodec-enc.ko

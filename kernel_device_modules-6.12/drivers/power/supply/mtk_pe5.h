@@ -174,6 +174,7 @@ struct pe50_algo_data {
 	enum pe50_thermal_level tta_level;
 	enum pe50_thermal_level tdvchg_level;
 	enum pe50_thermal_level tswchg_level;
+	enum pe50_thermal_level tpcb_level;
 	int input_current_limit;
 	int cv_limit;
 	u32 start_soc_max;		/* algo start soc upper bound */
@@ -215,10 +216,14 @@ struct pe50_algo_desc {
 	int tdvchg_curlmt[PE50_THERMAL_MAX];	/* DVCHG temp current limit */
 	int tswchg_level_def[PE50_THERMAL_MAX];	/* SWCHG temp level */
 	int tswchg_curlmt[PE50_THERMAL_MAX];	/* SWCHG temp current limit */
+	int tpcb_level_def[PE50_THERMAL_MAX];	/* board (AP NTC) temp level */
+	int tpcb_curlmt[PE50_THERMAL_MAX];	/* board temp current limit */
 	u32 tta_recovery_area;
 	u32 tbat_recovery_area;
 	u32 tdvchg_recovery_area;
 	u32 tswchg_recovery_area;
+	u32 tpcb_recovery_area;
+	u32 lcd_on_ita;			/* max input current while the display is on */
 	u32 ifod_threshold;		/* FOD current threshold */
 	u32 rsw_min;			/* min rsw */
 	u32 ircmp_rbat;			/* IR compensation's rbat */

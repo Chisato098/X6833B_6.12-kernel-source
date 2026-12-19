@@ -48,6 +48,9 @@ mtk-btcvsd.ko
 mtk_charger_algorithm_class.ko
 mtk_charger_framework.ko
 mtk_chg_type_det.ko
+mtk_cm_ipi_legacy_v1.ko
+mtk_cm_mgr_legacy_v1.ko
+mtk_fpsgo_v3.ko
 mtk_ioctl_powerhal.ko
 mtk_jpeg.ko
 mtk_pd_adapter.ko
@@ -56,6 +59,7 @@ mtk_pep20.ko
 mtk_pep40.ko
 mtk_pep50.ko
 mtk_pep.ko
+mtk_perf_ioctl.ko
 mtk-scp-audiocommon.ko
 mtk-scp-ultra.ko
 mtk-scp-vow.ko
@@ -68,6 +72,7 @@ mtk-vcu.ko
 mtk-vow.ko
 pmic_temp.ko
 powerhal_cpu_ctrl.ko
+rs4_rfc_ta.ko
 rs4_tee_sched.ko
 sc8548_charger.ko
 sc8950.ko

@@ -22,6 +22,7 @@
 #include <linux/gpio.h>
 
 #include "charger_class.h"
+#include "sc8548_rfc.h"
 
 /* SC8548 Register Map (exact from RS4 5.10 sc8548_charger.ko disassembly) */
 #define SC8548_REG_VBATOVP		0x00
@@ -134,6 +135,7 @@ struct sc8548_chip {
 	struct i2c_client *client;
 	struct mutex i2c_rw_lock;
 	struct mutex irq_complete;
+	bool rfc_ready;		/* D+/D- confirmed as an RFC adapter: pass-through allowed */
 
 	u8 dev_id;
 	bool is_master;
@@ -150,6 +152,8 @@ struct sc8548_chip {
 
 	bool chg_enabled;
 };
+
+static const struct charger_ops sc8548_chg_ops;
 
 static int sc8548_read_byte(struct sc8548_chip *sc, u8 reg, u8 *data)
 {
@@ -591,11 +595,146 @@ static int sc8548_plug_out(struct charger_device *chg_dev)
 {
 	struct sc8548_chip *sc = charger_get_data(chg_dev);
 
+	sc->rfc_ready = false;
 	sc8548_write_byte(sc, SC8548_REG_DPDM1, 0x00);
 	sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x00);
 	sc8548_write_byte(sc, SC8548_REG_3D, 0x00);
 	return sc8548_update_bits(sc, SC8548_REG_ADCCTRL, SC8548_ADC_EN_MASK, 0);
 }
+
+/*
+ * RFC (Transsion/Richtek fast-charge protocol) over D+/D-.
+ *
+ * The RS4 routes D+/D- to the SC8548, which detects the adapter itself (the stock device tree's "switch_built_in_ic") and
+ * can then bridge the I2C bus it sits on to D+/D-, where the adapter answers as an I2C device (rfc_ta, 0x1b). Register
+ * values and delays are the stock 5.10 driver's (sc8548_rfc_detect / sc8548_i2c_trans / sc8548_rfc_reset), for both
+ * device ids.
+ */
+#define SC8548_DPDM_DP(v)		((v) & 0x07)
+#define SC8548_DPDM_DM(v)		(((v) >> 3) & 0x07)
+
+static struct sc8548_chip *sc8548_rfc_chip(struct charger_device *chg_dev)
+{
+	if (IS_ERR_OR_NULL(chg_dev) || chg_dev->ops != &sc8548_chg_ops)
+		return NULL;
+	return charger_get_data(chg_dev);
+}
+
+int sc8548_rfc_reset(struct charger_device *chg_dev)
+{
+	struct sc8548_chip *sc = sc8548_rfc_chip(chg_dev);
+	int ret;
+
+	if (!sc)
+		return -ENODEV;
+	sc->rfc_ready = false;
+	sc8548_write_byte(sc, SC8548_REG_DPDM1, 0x00);
+	sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x00);
+	ret = sc8548_write_byte(sc, SC8548_REG_3D, 0x00);
+	if (sc->is_master)
+		sc8548_update_bits(sc, SC8548_REG_DPDM1, 0xC1, 0xC1);
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(sc8548_rfc_reset);
+
+/* 0 = an RFC adapter answered the D+/D- handshake, -ENXIO = another adapter */
+int sc8548_rfc_detect(struct charger_device *chg_dev)
+{
+	struct sc8548_chip *sc = sc8548_rfc_chip(chg_dev);
+	u8 both = 0, dp_low = 0;
+	bool is_8548;
+	int ret;
+
+	if (!sc)
+		return -ENODEV;
+	is_8548 = sc->dev_id == SC8548_DEVICE_ID;
+
+	/* drive both lines to 3.3 V: both must read back high */
+	ret = sc8548_write_byte(sc, SC8548_REG_DPDM1, 0x01);
+	if (ret < 0)
+		return ret;
+	sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x3F);
+	msleep(20);
+	ret = sc8548_read_byte(sc, SC8548_REG_DPDM3, &both);
+	if (ret < 0)
+		goto fail;
+	if (is_8548 ? (SC8548_DPDM_DP(both) != 6 || SC8548_DPDM_DM(both) != 6) :
+		      (SC8548_DPDM_DP(both) != 5 || SC8548_DPDM_DM(both) != 5)) {
+		ret = -ENXIO;
+		goto fail;
+	}
+
+	/* pull D+ down: a DCP shorts the lines (D- follows), an RFC adapter keeps D- high */
+	if (is_8548)
+		sc8548_write_byte(sc, SC8548_REG_DPDM1, 0x11);
+	sc8548_write_byte(sc, SC8548_REG_DPDM2, is_8548 ? 0x32 : 0x33);
+	msleep(20);
+	ret = sc8548_read_byte(sc, SC8548_REG_DPDM3, &dp_low);
+	if (ret < 0)
+		goto fail;
+	if (is_8548 ? (SC8548_DPDM_DP(dp_low) != 0 || SC8548_DPDM_DM(dp_low) != 6) :
+		      (SC8548_DPDM_DP(dp_low) != 1 || SC8548_DPDM_DM(dp_low) != 5)) {
+		ret = -ENXIO;
+		goto fail;
+	}
+
+	sc8548_write_byte(sc, SC8548_REG_DPDM1, 0x01);
+	sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x3F);
+	sc8548_write_byte(sc, SC8548_REG_3D, 0x10);
+	sc->rfc_ready = true;
+	dev_info(sc->dev, "rfc: adapter on D+/D- (0x%02x 0x%02x)\n", both, dp_low);
+	return 0;
+fail:
+	dev_info(sc->dev, "rfc: no adapter (0x%02x 0x%02x ret %d)\n", both, dp_low, ret);
+	sc8548_rfc_reset(chg_dev);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(sc8548_rfc_detect);
+
+/*
+ * Bridge the I2C bus to D+/D- and back. While bridged, i2c_rw_lock stays held: nothing else may talk to the SC8548, and
+ * the caller must end with sc8548_rfc_bridge_end() from the same task.
+ */
+int sc8548_rfc_bridge_begin(struct charger_device *chg_dev)
+{
+	struct sc8548_chip *sc = sc8548_rfc_chip(chg_dev);
+	int ret;
+
+	if (!sc)
+		return -ENODEV;
+	if (!sc->rfc_ready)
+		return -ENOTCONN;
+	ret = sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x17);
+	if (ret < 0)
+		return ret;
+	if (sc->dev_id == SC8548_DEVICE_ID) {
+		usleep_range(20000, 25000);
+		ret = sc8548_write_byte(sc, SC8548_REG_3D, 0xC1);
+	} else {
+		ret = sc8548_write_byte(sc, SC8548_REG_3D, 0x30);
+	}
+	if (ret < 0) {
+		sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x3F);
+		return ret;
+	}
+	mutex_lock(&sc->i2c_rw_lock);
+	udelay(100);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(sc8548_rfc_bridge_begin);
+
+void sc8548_rfc_bridge_end(struct charger_device *chg_dev)
+{
+	struct sc8548_chip *sc = sc8548_rfc_chip(chg_dev);
+
+	if (!sc)
+		return;
+	mutex_unlock(&sc->i2c_rw_lock);
+	sc8548_write_byte(sc, SC8548_REG_3D, sc->dev_id == SC8548_DEVICE_ID ? 0x40 : 0x10);
+	sc8548_write_byte(sc, SC8548_REG_DPDM2, 0x3F);
+	udelay(100);
+}
+EXPORT_SYMBOL_GPL(sc8548_rfc_bridge_end);
 
 static int sc8548_enable_otg(struct charger_device *chg_dev, bool en)
 {

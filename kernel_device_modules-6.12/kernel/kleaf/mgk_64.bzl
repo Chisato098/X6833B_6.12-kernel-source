@@ -1131,6 +1131,7 @@ mtk_kleaf_device_modules = [
     "//kernel_device_modules-{}/drivers/power/supply:rt9490-charger".format(kernel_version),
     "//kernel_device_modules-{}/drivers/power/supply:rt9758-charger".format(kernel_version),
     "//kernel_device_modules-{}/drivers/power/supply:rt9759".format(kernel_version),
+    "//kernel_device_modules-{}/drivers/power/supply:rs4_rfc_ta".format(kernel_version),
     "//kernel_device_modules-{}/drivers/power/supply:sc8548_charger".format(kernel_version),
     "//kernel_device_modules-{}/drivers/power/supply:sc8950".format(kernel_version),
     "//kernel_device_modules-{}/drivers/regulator:mt6315-regulator".format(kernel_version),

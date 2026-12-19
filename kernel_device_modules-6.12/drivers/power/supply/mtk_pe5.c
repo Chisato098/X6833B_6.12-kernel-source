@@ -12,8 +12,10 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/thermal.h>
 #include <linux/wait.h>
 #include "mtk_charger_algorithm_class.h"
+#include "mtk_disp_notify.h"
 #include "mtk_pe5.h"
 
 static int log_level = PE50_INFO_LEVEL;
@@ -75,6 +77,8 @@ static const char *const pe50_algo_state_name[PE50_ALGO_STATE_MAX] = {
 };
 
 /* If there's no property in dts, these values will be applied */
+#define PE50_VBAT_CV_MAX	4500	/* mV */
+
 static const struct pe50_algo_desc algo_desc_defval = {
 	.polling_interval = 500,
 	.vbat_cv = 4350,
@@ -114,6 +118,8 @@ static const struct pe50_algo_desc algo_desc_defval = {
 	.tswchg_level_def = {0, 0, 0, 5, 25, 55, 60, 65, 70},
 	.tswchg_curlmt = {-1, -1, -1, 200, 0, 200, 300, 400, -1},
 	.tswchg_recovery_area = 3,
+	.tpcb_level_def = {0, 0, 0, 0, 25, 100, 110, 120, 125},
+	.tpcb_recovery_area = 3,
 	.ifod_threshold = 200,
 	.rsw_min = 20,
 	.ircmp_rbat = 40,
@@ -710,7 +716,11 @@ out:
  * 4. TA's temperature
  * 5. Battery's temperature
  * 6. Divider charger's temperature
+ * 7. Board temperature
+ * 8. Display on (the user is holding a phone that is heating itself)
  */
+static bool pe50_lcd_on = true;
+
 static inline int pe50_get_ita_lmt(struct pe50_algo_info *info)
 {
 	struct pe50_algo_data *data = info->data;
@@ -726,10 +736,15 @@ static inline int pe50_get_ita_lmt(struct pe50_algo_info *info)
 	ita = min(ita, ita_lmt - desc->tta_curlmt[data->tta_level]);
 	ita = min(ita, ita_lmt - desc->tbat_curlmt[data->tbat_level]);
 	ita = min(ita, ita_lmt - desc->tdvchg_curlmt[data->tdvchg_level]);
-	PE50_INFO("ita(org,tta,tbat,tdvchg,prlmt,throt)=%d(%d,%d,%d,%d,%d,%d)\n",
+	ita = min(ita, ita_lmt - desc->tpcb_curlmt[data->tpcb_level]);
+	if (desc->lcd_on_ita && READ_ONCE(pe50_lcd_on))
+		ita = min(ita, (int)desc->lcd_on_ita);
+	PE50_INFO("ita(org,tta,tbat,tdvchg,tpcb,lcd,prlmt,throt)=%d(%d,%d,%d,%d,%d,%d,%d,%d)\n",
 		 ita, ita_lmt, desc->tta_curlmt[data->tta_level],
 		 desc->tbat_curlmt[data->tbat_level],
-		 desc->tdvchg_curlmt[data->tdvchg_level], data->ita_pwr_lmt,
+		 desc->tdvchg_curlmt[data->tdvchg_level],
+		 desc->tpcb_curlmt[data->tpcb_level],
+		 READ_ONCE(pe50_lcd_on) ? (int)desc->lcd_on_ita : 0, data->ita_pwr_lmt,
 		 data->input_current_limit);
 	mutex_unlock(&data->ext_lock);
 	return ita < 0 ? 0 : ita;
@@ -3187,6 +3202,53 @@ static bool pe50_check_tswchg_level(struct pe50_algo_info *info,
 	return true;
 }
 
+/*
+ * Check the board temperature level (the AP NTC), as the RS4's stock PE5.0 does
+ * return false if it is over max or cannot be read
+ */
+static bool pe50_check_tpcb_level(struct pe50_algo_info *info,
+				  struct pe50_stop_info *sinfo)
+{
+	static struct thermal_zone_device *tz;
+	int ret, tpcb;
+	struct pe50_algo_data *data = info->data;
+	struct pe50_algo_desc *desc = info->desc;
+	struct pe50_thermal_data tdata = {
+		.name = "tpcb",
+		.temp_level_def = desc->tpcb_level_def,
+		.curlmt = desc->tpcb_curlmt,
+		.temp_level = &data->tpcb_level,
+		.recovery_area = desc->tpcb_recovery_area,
+	};
+
+	if (IS_ERR_OR_NULL(tz))
+		tz = thermal_zone_get_zone_by_name("ap_ntc");
+	ret = IS_ERR_OR_NULL(tz) ? -ENODEV : thermal_zone_get_temp(tz, &tpcb);
+	if (ret < 0) {
+		PE50_ERR("get tpcb fail(%d)\n", ret);
+		return false;
+	}
+	tdata.temp = tpcb / 1000;
+	return pe50_check_thermal_level(info, &tdata);
+}
+
+static int pe50_disp_notifier(struct notifier_block *nb, unsigned long event, void *data)
+{
+	int *blank = data;
+
+	if (!blank)
+		return NOTIFY_DONE;
+	if (event == MTK_DISP_EARLY_EVENT_BLANK && *blank == MTK_DISP_BLANK_POWERDOWN)
+		WRITE_ONCE(pe50_lcd_on, false);
+	else if (event == MTK_DISP_EVENT_BLANK && *blank == MTK_DISP_BLANK_UNBLANK)
+		WRITE_ONCE(pe50_lcd_on, true);
+	return NOTIFY_OK;
+}
+
+static struct notifier_block pe50_disp_nb = {
+	.notifier_call = pe50_disp_notifier,
+};
+
 struct pe50_safety_check_fn_desc {
 	bool (*fn)(struct pe50_algo_info *info,
 		   struct pe50_stop_info *sinfo);
@@ -3205,6 +3267,7 @@ static struct pe50_safety_check_fn_desc fn_descs[] = {
 	{pe50_check_tta_level, false},
 	{pe50_check_tdvchg_level, false},
 	{pe50_check_tswchg_level, true},
+	{pe50_check_tpcb_level, false},
 	{pe50_check_eoc, false},
 };
 
@@ -3282,6 +3345,7 @@ static void pe50_algo_data_partial_reset(struct pe50_algo_info *info)
 	data->tta_level = PE50_THERMAL_NORMAL;
 	data->tdvchg_level = PE50_THERMAL_NORMAL;
 	data->tswchg_level = PE50_THERMAL_NORMAL;
+	data->tpcb_level = PE50_THERMAL_NORMAL;
 	mutex_lock(&data->ext_lock);
 	data->input_current_limit = -1;
 	data->cv_limit = -1;
@@ -3943,19 +4007,35 @@ struct pe50_dtprop {
 	size_t sz;
 };
 
+/*
+ * The board's own values are in the stock overlay under the 5.10 names ("vbat_cv"); the 6.12 names ("vbat-cv") in the base
+ * tree are MediaTek's reference board. Same rule as mtk_charger.c: the underscore name wins when it is there.
+ */
+static const char *pe50_dt_name(struct device_node *np, const char *name, char *buf, size_t sz)
+{
+	char *c;
+
+	if (strscpy(buf, name, sz) < 0)
+		return name;
+	for (c = buf; *c; c++)
+		if (*c == '-')
+			*c = '_';
+	return of_property_present(np, buf) ? buf : name;
+}
+
 static inline void pe50_parse_dt_u32(struct device_node *np, void *desc,
 				     const struct pe50_dtprop *props,
 				     int prop_cnt)
 {
+	char buf[32];
 	int i;
-	int ret = 0;
 
+	/* a missing property keeps its default and must not hide the ones after it */
 	for (i = 0; i < prop_cnt; i++) {
 		if (unlikely(!props[i].name))
 			continue;
-		ret = of_property_read_u32(np, props[i].name, desc + props[i].offset);
-		if (ret < 0)
-			return;
+		of_property_read_u32(np, pe50_dt_name(np, props[i].name, buf, sizeof(buf)),
+				     desc + props[i].offset);
 	}
 }
 
@@ -3963,36 +4043,55 @@ static inline void pe50_parse_dt_u32_arr(struct device_node *np, void *desc,
 					 const struct pe50_dtprop *props,
 					 int prop_cnt)
 {
+	char buf[32];
 	int i;
-	int ret = 0;
 
 	for (i = 0; i < prop_cnt; i++) {
 		if (unlikely(!props[i].name))
 			continue;
-		ret = of_property_read_u32_array(np, props[i].name,
+		of_property_read_u32_array(np, pe50_dt_name(np, props[i].name, buf, sizeof(buf)),
 					   desc + props[i].offset, props[i].sz);
-		if (ret < 0)
-			return;
 	}
 }
 
-static inline int __of_property_read_s32_array(const struct device_node *np,
-					       const char *propname,
-					       s32 *out_values, size_t sz)
+/*
+ * Transsion's 5.10 thermal tables have 17 levels where this driver has 9: eight more "cool" steps between VERY_COOL and
+ * NORMAL, unused on the RS4 (25 C, limit 0). Keep the 4 cold levels, NORMAL and the 4 hot ones.
+ */
+#define PE50_THERMAL_MAX_510	17
+
+static int __of_property_read_s32_array(const struct device_node *np,
+					const char *propname,
+					s32 *out_values, size_t sz)
 {
-	return of_property_read_u32_array(np, propname, (u32 *)out_values, sz);
+	s32 tbl[PE50_THERMAL_MAX_510];
+	int ret;
+
+	if (sz != PE50_THERMAL_MAX ||
+	    of_property_count_u32_elems(np, propname) != PE50_THERMAL_MAX_510)
+		return of_property_read_u32_array(np, propname, (u32 *)out_values, sz);
+
+	ret = of_property_read_u32_array(np, propname, (u32 *)tbl, PE50_THERMAL_MAX_510);
+	if (ret < 0)
+		return ret;
+	memcpy(out_values, tbl, (PE50_THERMAL_NORMAL + 1) * sizeof(s32));
+	memcpy(out_values + PE50_THERMAL_WARM,
+	       tbl + PE50_THERMAL_MAX_510 - (PE50_THERMAL_MAX - PE50_THERMAL_WARM),
+	       (PE50_THERMAL_MAX - PE50_THERMAL_WARM) * sizeof(s32));
+	return 0;
 }
 
 static inline void pe50_parse_dt_s32_arr(struct device_node *np, void *desc,
 					 const struct pe50_dtprop *props,
 					 int prop_cnt)
 {
+	char buf[32];
 	int i;
 
 	for (i = 0; i < prop_cnt; i++) {
 		if (unlikely(!props[i].name))
 			continue;
-		__of_property_read_s32_array(np, props[i].name,
+		__of_property_read_s32_array(np, pe50_dt_name(np, props[i].name, buf, sizeof(buf)),
 					     desc + props[i].offset,
 					     props[i].sz);
 	}
@@ -4025,6 +4124,8 @@ static const struct pe50_dtprop pe50_dtprops_u32[] = {
 	PE50_DT_VALPROP("tbat-recovery-area", tbat_recovery_area),
 	PE50_DT_VALPROP("tdvchg-recovery-area", tdvchg_recovery_area),
 	PE50_DT_VALPROP("tswchg-recovery-area", tswchg_recovery_area),
+	PE50_DT_VALPROP("tpcb-recovery-area", tpcb_recovery_area),
+	PE50_DT_VALPROP("lcd-on-ita", lcd_on_ita),
 	PE50_DT_VALPROP("ifod-threshold", ifod_threshold),
 	PE50_DT_VALPROP("rsw-min", rsw_min),
 	PE50_DT_VALPROP("ircmp-rbat", ircmp_rbat),
@@ -4050,6 +4151,8 @@ static const struct pe50_dtprop pe50_dtprops_s32_array[] = {
 	PE50_DT_VALPROP_ARR("tdvchg-curlmt", tdvchg_curlmt, PE50_THERMAL_MAX),
 	PE50_DT_VALPROP_ARR("tswchg-level-def", tswchg_level_def, PE50_THERMAL_MAX),
 	PE50_DT_VALPROP_ARR("tswchg-curlmt", tswchg_curlmt, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tpcb-level-def", tpcb_level_def, PE50_THERMAL_MAX),
+	PE50_DT_VALPROP_ARR("tpcb-curlmt", tpcb_curlmt, PE50_THERMAL_MAX),
 };
 
 static int pe50_parse_dt(struct pe50_algo_info *info)
@@ -4068,13 +4171,10 @@ static int pe50_parse_dt(struct pe50_algo_info *info)
 	data = info->data;
 	memcpy(desc, &algo_desc_defval, sizeof(*desc));
 
-	ret = of_property_count_strings(np, "support-ta");
-	if (ret < 0) {
-		nondash_flag = 1;
-		ret = of_property_count_strings(np, "support_ta");
-		if (ret < 0)
-			return ret;
-	}
+	nondash_flag = of_property_present(np, "support_ta");
+	ret = of_property_count_strings(np, nondash_flag ? "support_ta" : "support-ta");
+	if (ret < 0)
+		return ret;
 
 	desc->support_ta_cnt = ret;
 	desc->support_ta = devm_kzalloc(info->dev, ret * sizeof(char *),
@@ -4105,6 +4205,17 @@ static int pe50_parse_dt(struct pe50_algo_info *info)
 		desc->swchg_aicr = 0;
 		desc->swchg_ichg = 0;
 	}
+	/*
+	 * The stock 4530 mV belongs to its fast-full-charge tables (dv2_ffc_*: a higher voltage that ends at a higher
+	 * current). Those are not implemented here, so stop at the cell's normal charge voltage.
+	 */
+	desc->vbat_cv = min(desc->vbat_cv, (u32)PE50_VBAT_CV_MAX);
+	PE50_INFO("cv %u, soc %u-%u, ita %u/%u/%u/%u, lcd %u, tbat stop %d..%d, tpcb %d/%d/%d\n",
+		  desc->vbat_cv, desc->start_soc_min, desc->start_soc_max,
+		  desc->ita_level[0], desc->ita_level[1], desc->ita_level[2], desc->ita_level[3],
+		  desc->lcd_on_ita, desc->tbat_level_def[PE50_THERMAL_VERY_COLD],
+		  desc->tbat_level_def[PE50_THERMAL_VERY_HOT], desc->tpcb_level_def[PE50_THERMAL_WARM],
+		  desc->tpcb_level_def[PE50_THERMAL_VERY_WARM], desc->tpcb_level_def[PE50_THERMAL_HOT]);
 
 	if (of_property_read_u32(np, "vbat_threshold", &val) >= 0)
 		data->vbat_threshold = val;
@@ -4168,6 +4279,8 @@ static int pe50_probe(struct platform_device *pdev)
 		goto err;
 	}
 	chg_alg_dev_set_drvdata(info->alg, info);
+	if (mtk_disp_notifier_register("pe50", &pe50_disp_nb) < 0)
+		PE50_ERR("no display notifier: the display-on limit stays on\n");
 
 	dev_info(info->dev, "%s successfully\n", __func__);
 	return 0;
@@ -4186,6 +4299,7 @@ static void pe50_remove(struct platform_device *pdev)
 
 	if (info) {
 		data = info->data;
+		mtk_disp_notifier_unregister(&pe50_disp_nb);
 		atomic_set(&data->stop_thread, 1);
 		pe50_wakeup_algo_thread(data);
 		kthread_stop(data->task);

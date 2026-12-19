@@ -500,10 +500,16 @@ int pe50_hal_get_soc(struct chg_alg_device *alg, u32 *soc)
 	union power_supply_propval val = {0,};
 	struct pe50_hal *hal = chg_alg_dev_get_drv_hal_data(alg);
 
-	if (IS_ERR_OR_NULL(hal->bat_psy))
+	/*
+	 * On 6.12 the "gauge" phandle is "mtk-gauge", which has no capacity property (-EINVAL): every PE5.0 poll ended in
+	 * ALG_INIT_FAIL. The state of charge is in "battery" (the battery manager), as pe50_get_tbat() already knows.
+	 */
+	if (IS_ERR_OR_NULL(hal->bat_manager_psy))
+		hal->bat_manager_psy = power_supply_get_by_name("battery");
+	if (IS_ERR_OR_NULL(hal->bat_manager_psy))
 		goto out;
 
-	ret = power_supply_get_property(hal->bat_psy,
+	ret = power_supply_get_property(hal->bat_manager_psy,
 					POWER_SUPPLY_PROP_CAPACITY, &val);
 	if (ret < 0) {
 		PE50_ERR("get soc fail(%d)\n", ret);

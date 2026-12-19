@@ -350,8 +350,10 @@ define_mgk_ddk_ko(
         ":charger_class",
         ":mtk_charger_algorithm_class",
         ":mtk_charger_framework",
+        "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2:mtk_disp_notify".format(kernel_version),
     ],
     copts = [
+        "-I$(DEVICE_MODULES_PATH)/drivers/gpu/drm/mediatek/mediatek_v2",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/power_throttling",
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/typec/tcpc/inc",
@@ -519,6 +521,7 @@ define_mgk_ddk_ko(
     name = "sc8548_charger",
     srcs = [
         "sc8548_charger.c",
+        "sc8548_rfc.h",
     ],
     includes = ["."],
     ko_deps = [
@@ -526,6 +529,29 @@ define_mgk_ddk_ko(
         ":charger_class",
         ":mtk_charger_algorithm_class",
         ":mtk_charger_framework",
+    ],
+    copts = [
+        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include",
+        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/power_throttling",
+        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/typec/tcpc/inc",
+        "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/usb/usb20/",
+        "-I$(DEVICE_MODULES_PATH)/drivers/power/supply/ufcs",
+    ],
+)
+
+define_mgk_ddk_ko(
+    name = "rs4_rfc_ta",
+    srcs = [
+        "rs4_rfc_ta.c",
+        "sc8548_rfc.h",
+    ],
+    includes = ["."],
+    ko_deps = [
+        ":adapter_class",
+        ":charger_class",
+        ":mtk_charger_algorithm_class",
+        ":mtk_charger_framework",
+        ":sc8548_charger",
     ],
     copts = [
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include",
