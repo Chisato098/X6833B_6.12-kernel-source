@@ -136,6 +136,7 @@ enum mtk_codec_type {
 	VDEC_H264,
 	VDEC_H265,
 	VDEC_HEIF,
+	VDEC_H266,	/* unused here, but v3avpud counts it: VP8 is 5, VP9 is 6 */
 	VDEC_VP8,
 	VDEC_VP9,
 	VDEC_MPEG4,
