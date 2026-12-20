@@ -2911,9 +2911,13 @@ static void __exit imgsensor_exit(void)
 #ifdef NEED_LATE_INITCALL
 	late_initcall(imgsensor_init);
 #else
-	module_init(imgsensor_init);
+	extern int ext_ldo_init(void);
+extern void ext_ldo_exit(void);
+static int __init kj7_imgsensor_init(void) { ext_ldo_init(); return imgsensor_init(); }
+static void __exit kj7_imgsensor_exit(void) { imgsensor_exit(); ext_ldo_exit(); }
+module_init(kj7_imgsensor_init);
 #endif
-module_exit(imgsensor_exit);
+module_exit(kj7_imgsensor_exit);
 
 MODULE_DESCRIPTION("image sensor driver");
 MODULE_AUTHOR("Mediatek");

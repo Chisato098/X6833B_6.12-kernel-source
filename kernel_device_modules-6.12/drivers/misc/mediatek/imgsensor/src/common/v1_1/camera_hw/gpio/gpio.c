@@ -30,8 +30,8 @@ struct GPIO_PINCTRL gpio_pinctrl_list_cam[
 	{"vcamois_off"},
 	{"ldo_vcamio_1"},
 	{"ldo_vcamio_0"},
-	{"avdd1_gpio_1"},
-	{"avdd1_gpio_0"},
+	{"ldo_vs2pmu_1"},
+	{"ldo_vs2pmu_0"},
 };
 
 /* for mipi switch platform */

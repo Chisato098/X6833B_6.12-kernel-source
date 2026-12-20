@@ -43,7 +43,11 @@ define_mgk_ddk_ko(
         "common/v1_1/seninf_clk.c",
         "common/v1_1/seninf.c",
     ] + [
-        "rs4_imgsensor_project.c",
+        "kj7_imgsensor_project.c",
+        "kj7_cam_ext_ldo.c",
+        "common/v1_1/s5khm6sx_mipi_raw/s5khm6sxmipiraw_Sensor.c",
+        "common/v1_1/gc32e1_mipi_raw/mot_bogota_gc32e1mipi_Sensor.c",
+        "common/v1_1/gc02m1_mipi_raw/gc02m1mipiraw_Sensor.c",
     ] + [
         "common/v1_1/n3d_fsync/n3d.c",
         "common/v1_1/n3d_fsync/n3d_clk.c",
