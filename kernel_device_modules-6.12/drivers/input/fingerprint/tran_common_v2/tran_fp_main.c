@@ -705,6 +705,7 @@ static long silead_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long a
 		}
 		break;
 	case 0x1a: /* SIFP_IOC_WAKELOCK */
+	case 0x1b: /* silfp_dev_wakelock */
 		if (arg) {
 			u8 wl = 0;
 			if (copy_from_user(&wl, (void __user *)arg, sizeof(wl)))
@@ -713,7 +714,7 @@ static long silead_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long a
 				__pm_wakeup_event(fp->tran_wakelock, msecs_to_jiffies(1500));
 		}
 		break;
-	case 0x1b: /* SIFP_IOC_PWDN */
+	case 0x1c: /* silfp_dev_pwdn */
 		if (arg) {
 			u8 mode = 0;
 			if (copy_from_user(&mode, (void __user *)arg, sizeof(mode))) {
@@ -728,13 +729,6 @@ static long silead_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long a
 			} else {
 				fp->power_onoff(fp, true);
 			}
-		}
-		break;
-	case 0x1c: /* SIFP_IOC_SET_FEATURE */
-		if (arg) {
-			u8 feat = 0;
-			if (copy_from_user(&feat, (void __user *)arg, sizeof(feat)))
-				retval = -EFAULT;
 		}
 		break;
 	default:

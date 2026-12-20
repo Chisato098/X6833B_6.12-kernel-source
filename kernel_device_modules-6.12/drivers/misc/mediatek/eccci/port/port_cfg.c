@@ -332,9 +332,11 @@ static struct port_t md_ccci_ports[] = {
 	{CCCI_WIFI_TX, CCCI_WIFI_RX, 1, 1, 0xFF, 0xFF,
 		MD1_NORMAL_HIF, PORT_F_WITH_CHAR_NODE,
 		&char_port_ops, 31, "ccci_wifi_proxy",},
+#if 0 /* KJ7 5.10 modem firmware does not support CCCI_VTS (channel 190/0xbe) */
 	{CCCI_VTS_TX, CCCI_VTS_RX, 3, 3, 0xFF, 0xFF,
 		MD1_NORMAL_HIF, PORT_F_WITH_CHAR_NODE,
 		&char_port_ops, 32, "ccci_vts",},
+#endif
 	{CCCI_MD_DIRC_TX, CCCI_MD_DIRC_RX, 1, 1, 0xFF, 0xFF,
 		MD1_NORMAL_HIF, PORT_F_WITH_CHAR_NODE,
 		&char_port_ops, 33, "ccci_0_200",},
@@ -730,9 +732,11 @@ struct port_t ccci_runtime_cfg_port[] = {
 	{CCCI_WIFI_TX, CCCI_WIFI_RX, 1, 1, 0xFF, 0xFF,
 		MD1_NORMAL_HIF, PORT_F_WITH_CHAR_NODE,
 		&char_port_ops, 31, "ccci_wifi_proxy",},
+#if 0 /* KJ7 5.10 modem firmware does not support CCCI_VTS (channel 190/0xbe) */
 	{CCCI_VTS_TX, CCCI_VTS_RX, 3, 3, 0xFF, 0xFF,
 		MD1_NORMAL_HIF, PORT_F_WITH_CHAR_NODE,
 		&char_port_ops, 32, "ccci_vts",},
+#endif
 
 	{CCCI_IKERAW_TX, CCCI_IKERAW_RX, 1, 1, 0xFF, 0xFF,
 		MD1_NORMAL_HIF, PORT_F_WITH_CHAR_NODE,
