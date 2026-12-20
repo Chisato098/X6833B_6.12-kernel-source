@@ -13752,7 +13752,7 @@ static int mtk_dsi_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
 		panel_ext = mtk_dsi_get_panel_ext(comp);
 
 #if defined(CUSTOMER_USE_SIMPLE_API)
-		mtk_crtc->set_lcm_scn = SET_LCM_HBM_CMD;
+		mtk_crtc->set_lcm_scn = handle ? SET_LCM_HBM_CMD : SET_LCM_DISP_ON;
 
 		if ((panel_ext && panel_ext->funcs &&
 		      panel_ext->funcs->hbm_set_lcm_cmdq))
@@ -15475,12 +15475,17 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 	{},
 };
 
-static bool g_tran_lcm_hbm_state;
+bool g_tran_lcm_hbm_state;
+static int g_tran_lcm_hbm_result;
 
 static ssize_t lcm_hbm_state_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
-	return scnprintf(buf, PAGE_SIZE, "%d\n", g_tran_lcm_hbm_state ? 1 : 0);
+	if (g_tran_lcm_hbm_result > 0)
+		return scnprintf(buf, PAGE_SIZE, "0xOK\n");
+	if (g_tran_lcm_hbm_result < 0)
+		return scnprintf(buf, PAGE_SIZE, "0xFA\n");
+	return scnprintf(buf, PAGE_SIZE, "0\n");
 }
 
 static ssize_t lcm_hbm_state_store(struct device *dev,
@@ -15489,18 +15494,49 @@ static ssize_t lcm_hbm_state_store(struct device *dev,
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 	unsigned long val = 0;
+	bool en, state = false;
 	int ret;
 
 	ret = kstrtoul(buf, 0, &val);
 	if (ret)
 		return ret;
 
-	g_tran_lcm_hbm_state = (val != 0);
-	if (dsi && dsi->ddp_comp.mtk_crtc)
-		mtk_drm_crtc_set_panel_hbm(&dsi->ddp_comp.mtk_crtc->base,
-					    g_tran_lcm_hbm_state);
+	en = (val != 0);
+	if (!(dsi && dsi->ddp_comp.mtk_crtc &&
+	      dsi->ddp_comp.funcs && dsi->ddp_comp.funcs->io_cmd)) {
+		g_tran_lcm_hbm_state = false;
+		g_tran_lcm_hbm_result = en ? -1 : 0;
+		return count;
+	}
 
-	pr_info("[DISP] %s: val=%d\n", __func__, g_tran_lcm_hbm_state ? 1 : 0);
+	if (!dsi->ddp_comp.mtk_crtc->enabled) {
+		g_tran_lcm_hbm_state = false;
+		g_tran_lcm_hbm_result = en ? -1 : 0;
+		pr_info("[DISP] %s: skip, slept\n", __func__);
+		return count;
+	}
+
+	dsi->ddp_comp.funcs->io_cmd(&dsi->ddp_comp, NULL, DSI_HBM_SET, &en);
+	dsi->ddp_comp.funcs->io_cmd(&dsi->ddp_comp, NULL, DSI_HBM_GET_STATE, &state);
+
+	if (en) {
+		if (state) {
+			char *env_ext[2] = { "TRAN_FULL_HBM_EVENT=FULL_HBM_SET", NULL };
+
+			g_tran_lcm_hbm_state = true;
+			g_tran_lcm_hbm_result = 1;
+			kobject_uevent_env(&dev->kobj, KOBJ_CHANGE, env_ext);
+		} else {
+			g_tran_lcm_hbm_state = false;
+			g_tran_lcm_hbm_result = -1;
+		}
+	} else {
+		g_tran_lcm_hbm_state = false;
+		g_tran_lcm_hbm_result = 0;
+	}
+
+	pr_info("[DISP] %s: req=%d state=%d res=%d\n",
+		__func__, en ? 1 : 0, state ? 1 : 0, g_tran_lcm_hbm_result);
 	return count;
 }
 

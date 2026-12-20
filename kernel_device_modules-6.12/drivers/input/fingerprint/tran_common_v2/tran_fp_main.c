@@ -695,6 +695,15 @@ static long silead_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long a
 				retval = -EFAULT;
 		}
 		break;
+	case 0x15: /* SIFP_IOC_GET_VER */
+		if (arg && _IOC_SIZE(cmd) > 0) {
+			static const char ver[] = "6.12";
+			size_t n = min_t(size_t, _IOC_SIZE(cmd), sizeof(ver));
+
+			if (copy_to_user((void __user *)arg, ver, n))
+				retval = -EFAULT;
+		}
+		break;
 	case 0x1a: /* SIFP_IOC_WAKELOCK */
 		if (arg) {
 			u8 wl = 0;
@@ -702,6 +711,30 @@ static long silead_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long a
 				retval = -EFAULT;
 			else if (wl)
 				__pm_wakeup_event(fp->tran_wakelock, msecs_to_jiffies(1500));
+		}
+		break;
+	case 0x1b: /* SIFP_IOC_PWDN */
+		if (arg) {
+			u8 mode = 0;
+			if (copy_from_user(&mode, (void __user *)arg, sizeof(mode))) {
+				retval = -EFAULT;
+			} else if (mode == 2) {
+				fp->power_onoff(fp, false);
+				msleep(10);
+				fp->power_onoff(fp, true);
+				fp->reset(fp, fp->inter_delay, fp->post_delay);
+			} else if (mode == 1) {
+				fp->power_onoff(fp, false);
+			} else {
+				fp->power_onoff(fp, true);
+			}
+		}
+		break;
+	case 0x1c: /* SIFP_IOC_SET_FEATURE */
+		if (arg) {
+			u8 feat = 0;
+			if (copy_from_user(&feat, (void __user *)arg, sizeof(feat)))
+				retval = -EFAULT;
 		}
 		break;
 	default:
