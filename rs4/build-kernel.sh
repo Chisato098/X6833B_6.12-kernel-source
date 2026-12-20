@@ -44,7 +44,7 @@ fi
 [[ -z "$REF" || -f "$REF" ]] || die "--ref $REF not found"
 
 # ── brand (device.conf of itel-rs4-kernel) ─────────────────────────────────
-RELEASE_TAG="Ujang-X-Hinojoburi"; KB_USER="riza"; KB_HOST="Ujang-X-HinojoburiKernel"
+RELEASE_TAG="RoryKernel-$(git -C "$SRC" rev-parse --short=8 HEAD 2>/dev/null || echo local)"; KB_USER="eronesoul"; KB_HOST="ServerHive"
 VER="$(awk -F' = ' '/^VERSION/{v=$2}/^PATCHLEVEL/{p=$2}/^SUBLEVEL/{s=$2} END{print v"."p"."s}' "$SRC/Makefile")"
 EXPECT_REL="$VER-$RELEASE_TAG"
 
