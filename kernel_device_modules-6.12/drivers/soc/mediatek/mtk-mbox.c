@@ -557,9 +557,9 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 			irq_temp = irq_temp | (0x1 << pin_recv->pin_index);
 			/*check user buf*/
 			if (!pin_recv->pin_buf) {
-				pr_err("[MBOX Error]null ptr dev=%s ipi_id=%d",
+				pr_err_ratelimited("[MBOX Error]null ptr dev=%s ipi_id=%d, drop unregistered IPI\n",
 					mbdev->name, pin_recv->chan_id);
-				BUG_ON(1);
+				continue;
 			}
 			if (minfo->opt == MBOX_OPT_QUEUE_DIR ||
 			 minfo->opt == MBOX_OPT_QUEUE_SMEM) {
@@ -674,6 +674,8 @@ skip:
 			continue;
 		/*recv irq trigger*/
 		if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
+			if (!pin_recv->pin_buf)
+				continue;
 			/*notify task*/
 			if (mbdev->ipi_cb) {
 				mbdev->ipi_cb(pin_recv, mbdev->ipi_priv);

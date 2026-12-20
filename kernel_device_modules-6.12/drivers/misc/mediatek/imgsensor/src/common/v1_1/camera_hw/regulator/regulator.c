@@ -116,13 +116,6 @@ static enum IMGSENSOR_RETURN regulator_set(
 	int reg_type_offset;
 	atomic_t             *enable_cnt;
 
-	if (pin == IMGSENSOR_HW_PIN_AVDD1 || pin == IMGSENSOR_HW_PIN_DVDD1) {
-		if (pin_state != IMGSENSOR_HW_PIN_STATE_LEVEL_0)
-			single_ldo_control(pin, regulator_voltage[pin_state - IMGSENSOR_HW_PIN_STATE_LEVEL_0]);
-		else
-			single_ldo_disable(pin);
-		return IMGSENSOR_RETURN_SUCCESS;
-	}
 	if (pin > IMGSENSOR_HW_PIN_DOVDD   ||
 	    pin < IMGSENSOR_HW_PIN_AVDD    ||
 	    pin_state < IMGSENSOR_HW_PIN_STATE_LEVEL_0 ||
@@ -168,6 +161,13 @@ static enum IMGSENSOR_RETURN regulator_set(
 		PK_INFO("[Regulator %s] sensor_idx = %d, pin = %d, voltage = %d\n",
 				pin_state != IMGSENSOR_HW_PIN_STATE_LEVEL_0 ? "on" : "off",
 				sensor_idx, pin, regulator_voltage[pin_state - IMGSENSOR_HW_PIN_STATE_LEVEL_0]);
+	} else if (pin == IMGSENSOR_HW_PIN_AVDD || pin == IMGSENSOR_HW_PIN_AVDD1 ||
+		   pin == IMGSENSOR_HW_PIN_AFVDD || pin == IMGSENSOR_HW_PIN_DVDD ||
+		   pin == IMGSENSOR_HW_PIN_DVDD1) {
+		if (pin_state != IMGSENSOR_HW_PIN_STATE_LEVEL_0)
+			single_ldo_control(pin, regulator_voltage[pin_state - IMGSENSOR_HW_PIN_STATE_LEVEL_0]);
+		else
+			single_ldo_disable(pin);
 	} else {
 		PK_DBG("regulator == NULL %d %d %d\n",
 				reg_type_offset,

@@ -143,6 +143,8 @@ struct tran_fp_data {
 	int tran_fp_sched;
 
 	struct miscdevice miscdev;
+	struct miscdevice silead_miscdev;
+	struct fasync_struct *silead_async;
 	int pwr_num;
 	struct work_struct work_queue;
 	struct workqueue_struct *wqueue;

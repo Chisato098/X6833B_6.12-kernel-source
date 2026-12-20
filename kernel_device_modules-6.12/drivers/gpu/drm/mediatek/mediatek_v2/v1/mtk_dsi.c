@@ -15475,6 +15475,37 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 	{},
 };
 
+static bool g_tran_lcm_hbm_state;
+
+static ssize_t lcm_hbm_state_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", g_tran_lcm_hbm_state ? 1 : 0);
+}
+
+static ssize_t lcm_hbm_state_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+	unsigned long val = 0;
+	int ret;
+
+	ret = kstrtoul(buf, 0, &val);
+	if (ret)
+		return ret;
+
+	g_tran_lcm_hbm_state = (val != 0);
+	if (dsi && dsi->ddp_comp.mtk_crtc)
+		mtk_drm_crtc_set_panel_hbm(&dsi->ddp_comp.mtk_crtc->base,
+					    g_tran_lcm_hbm_state);
+
+	pr_info("[DISP] %s: val=%d\n", __func__, g_tran_lcm_hbm_state ? 1 : 0);
+	return count;
+}
+
+static DEVICE_ATTR_RW(lcm_hbm_state);
+
 static int mtk_dsi_probe(struct platform_device *pdev)
 {
 	struct mtk_dsi *dsi;
@@ -15685,6 +15716,8 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, dsi);
+	if (device_create_file(&pdev->dev, &dev_attr_lcm_hbm_state))
+		dev_warn(dev, "Failed to create lcm_hbm_state sysfs\n");
 
 	ret = component_add(&pdev->dev, &mtk_dsi_component_ops);
 	if (ret != 0) {
@@ -15713,6 +15746,8 @@ error:
 static void mtk_dsi_remove(struct platform_device *pdev)
 {
 	struct mtk_dsi *dsi = platform_get_drvdata(pdev);
+
+	device_remove_file(&pdev->dev, &dev_attr_lcm_hbm_state);
 
 #if IS_ENABLED(CONFIG_ENABLE_DSI_HOTPLUG)
 	kthread_stop(dsi->hotplug_task);

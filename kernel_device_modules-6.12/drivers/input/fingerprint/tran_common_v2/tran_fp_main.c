@@ -312,6 +312,7 @@ static long tran_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 			mutex_unlock(&tran_fp_datap->release_lock);
 			sysfs_remove_group(&tran_fp_datap->tran_fp_dev->dev.kobj, &tran_fp_attribute_group);
 			misc_deregister(&tran_fp_datap->miscdev);
+	misc_deregister(&tran_fp_datap->silead_miscdev);
 			list_del(&tran_fp_datap->device_entry);
 			tran_fp_datap->power_onoff(tran_fp_datap, false);
 			tran_fp_get_power_val(tran_fp_datap, &power_val);
@@ -469,7 +470,12 @@ static ssize_t vendor_name_show(struct kobject *kobj, struct kobj_attribute *att
 static ssize_t vendor_name_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n)
 {
 	mutex_lock(&vendor_name_lock);
-	TRAN_FP_INFO("[%s]has not been implemented.\n", __func__);
+	if (g_tran_fp_datap && n > 0) {
+		size_t len = min_t(size_t, n, sizeof(g_tran_fp_datap->vendor_name) - 1);
+		memcpy(g_tran_fp_datap->vendor_name, buf, len);
+		g_tran_fp_datap->vendor_name[len] = '\0';
+		strim(g_tran_fp_datap->vendor_name);
+	}
 	mutex_unlock(&vendor_name_lock);
 	return n;
 }
@@ -578,6 +584,153 @@ static const struct file_operations tran_fp_fops = {
 };
 
 
+
+static const u8 silead_dev_init_data[48] = {
+	0x00, 0x08, 0x64, 0x00, 0x00, 0x12, 0x7a, 0x00,
+	0x2f, 0x64, 0x65, 0x76, 0x2f, 0x73, 0x70, 0x69,
+	0x64, 0x65, 0x76, 0x30, 0x2e, 0x30, 0x00, 0x00,
+	0x1e, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0x11,
+	0x51, 0x1e, 0xad, 0x0d, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
+static int silead_fp_open(struct inode *inode, struct file *filp)
+{
+	if (!g_tran_fp_datap)
+		return -ENODEV;
+	filp->private_data = g_tran_fp_datap;
+	nonseekable_open(inode, filp);
+	TRAN_FP_INFO("silead_fp_open\n");
+	return 0;
+}
+
+static int silead_fp_release(struct inode *inode, struct file *filp)
+{
+	struct tran_fp_data *fp = filp->private_data;
+	if (fp && fp->silead_async)
+		fasync_helper(-1, filp, 0, &fp->silead_async);
+	filp->private_data = NULL;
+	return 0;
+}
+
+static int silead_fp_fasync(int fd, struct file *filp, int mode)
+{
+	struct tran_fp_data *fp = filp->private_data;
+	if (!fp)
+		return -ENODEV;
+	return fasync_helper(fd, filp, mode, &fp->silead_async);
+}
+
+static long silead_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct tran_fp_data *fp = filp->private_data;
+	long retval = 0;
+	u8 nr;
+
+	if (!fp)
+		return -ENODEV;
+	if (_IOC_TYPE(cmd) != 's')
+		return tran_fp_ioctl(filp, cmd, arg);
+
+	nr = _IOC_NR(cmd);
+	mutex_lock(&fp->buf_lock);
+	switch (nr) {
+	case 0x00: /* SF_IOC_INIT */
+	case 0x21: /* SF_IOC_REQUEST_IRQ */
+		if (!g_tran_fp_req_irq_times && fp->irq) {
+			retval = request_threaded_irq(fp->irq, NULL, tran_irq,
+				IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+				"silead_fp_irq", fp);
+			if (retval == 0) {
+				g_tran_fp_req_irq_times = 1;
+				enable_irq_wake(fp->irq);
+			}
+		}
+		break;
+	case 0x01: /* SF_IOC_DEINIT */
+		if (g_tran_fp_req_irq_times && fp->irq) {
+			disable_irq_wake(fp->irq);
+			free_irq(fp->irq, fp);
+			g_tran_fp_req_irq_times = 0;
+		}
+		break;
+	case 0x02: /* SF_IOC_RESET */
+	case 0x50: /* SF_IOC_SET_RESET_OUTPUT */
+		fp->reset(fp, fp->inter_delay, fp->post_delay);
+		break;
+	case 0x03: /* SF_IOC_ENABLE_IRQ */
+		fp->enable_irq(fp);
+		break;
+	case 0x04: /* SF_IOC_DISABLE_IRQ */
+		fp->disable_irq(fp);
+		break;
+	case 0x05: /* SF_IOC_ENABLE_SPI_CLK */
+	case 0x17:
+		fp->spi_clk_on(fp);
+		break;
+	case 0x06: /* SF_IOC_DISABLE_SPI_CLK */
+	case 0x18:
+		fp->spi_clk_off(fp);
+		break;
+	case 0x07: /* power + clk on */
+		fp->power_onoff(fp, true);
+		fp->spi_clk_on(fp);
+		break;
+	case 0x08: /* power + clk off */
+		fp->spi_clk_off(fp);
+		fp->power_onoff(fp, false);
+		break;
+	case 0x0a: /* SIFP_IOC_SCR_STATUS */
+		if (arg) {
+			u8 scr = fp->fb_status ? 0 : 1;
+			if (copy_to_user((void __user *)arg, &scr, sizeof(scr)))
+				retval = -EFAULT;
+		}
+		break;
+	case 0x0f: /* SIFP_IOC_GET_VER */
+	case 0x10: /* SIFP_IOC_INIT_DEV */
+		if (arg && _IOC_SIZE(cmd) >= sizeof(silead_dev_init_data)) {
+			if (copy_to_user((void __user *)arg, silead_dev_init_data,
+					 sizeof(silead_dev_init_data)))
+				retval = -EFAULT;
+		}
+		break;
+	case 0x1a: /* SIFP_IOC_WAKELOCK */
+		if (arg) {
+			u8 wl = 0;
+			if (copy_from_user(&wl, (void __user *)arg, sizeof(wl)))
+				retval = -EFAULT;
+			else if (wl)
+				__pm_wakeup_event(fp->tran_wakelock, msecs_to_jiffies(1500));
+		}
+		break;
+	default:
+		TRAN_FP_INFO("silead_fp_ioctl: cmd=0x%x nr=0x%x\n", cmd, nr);
+		break;
+	}
+	mutex_unlock(&fp->buf_lock);
+	return retval;
+}
+
+#ifdef CONFIG_COMPAT
+static long silead_fp_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	return silead_fp_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+}
+#else
+#define silead_fp_compat_ioctl NULL
+#endif
+
+static const struct file_operations silead_fp_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = silead_fp_ioctl,
+	.compat_ioctl = silead_fp_compat_ioctl,
+	.open = silead_fp_open,
+	.release = silead_fp_release,
+	.poll = tran_fp_poll,
+	.fasync = silead_fp_fasync,
+};
+
 static int  tran_fp_probe(struct spi_device *tran_fp_dev)
 {
 	struct tran_fp_data	*tran_fp_datap;
@@ -661,6 +814,13 @@ static int  tran_fp_probe(struct spi_device *tran_fp_dev)
 		goto sys_fp_node_create_err;
 	}
 			TRAN_FP_INFO("[tran] sysfs_create_group");
+	if (tran_fp_datap->vendor_name[0] == '\0')
+		strscpy(tran_fp_datap->vendor_name, "silead", sizeof(tran_fp_datap->vendor_name));
+	tran_fp_datap->silead_miscdev.minor = MISC_DYNAMIC_MINOR;
+	tran_fp_datap->silead_miscdev.name = "silead_fp";
+	tran_fp_datap->silead_miscdev.fops = &silead_fp_fops;
+	if (misc_register(&tran_fp_datap->silead_miscdev))
+		TRAN_FP_ERROR("silead_fp misc_register failed\n");
 	status = misc_register(&tran_fp_datap->miscdev);
 	if (status < 0) {
 		TRAN_FP_ERROR(" misc_register failed");
@@ -733,6 +893,7 @@ proc_init_err:
 		list_del(&tran_fp_datap->device_entry);
 		mutex_unlock(&device_list_lock);
 		misc_deregister(&tran_fp_datap->miscdev);
+	misc_deregister(&tran_fp_datap->silead_miscdev);
 
 misc_register_err:
 		sysfs_remove_group(fp_sys_kobj, &vendor_attr_group);
@@ -796,6 +957,7 @@ static void tran_fp_remove(struct spi_device * spi)
 	tran_proc_deinit(tran_fp_datap);
 	sysfs_remove_group(&tran_fp_datap->miscdev.this_device->kobj, &tran_fp_attribute_group);
 	misc_deregister(&tran_fp_datap->miscdev);
+	misc_deregister(&tran_fp_datap->silead_miscdev);
 	sysfs_remove_group(fp_sys_kobj, &vendor_attr_group);
 	kobject_del(fp_sys_kobj);
 	devm_pinctrl_put(tran_fp_datap->tran_pinctrl);
