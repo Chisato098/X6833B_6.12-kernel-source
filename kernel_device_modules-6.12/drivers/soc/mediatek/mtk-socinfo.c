@@ -26,7 +26,9 @@ static int __init mediatek_socinfo_init(void)
 	attrs->family = "Mediatek";
 
 	np = of_find_node_by_path("/");
-	of_property_read_string(np, "model", &attrs->soc_id);
+	of_property_read_string(np, "model", &attrs->machine);
+	if (of_property_read_string(np, "model-external-name", &attrs->soc_id))
+		of_property_read_string(np, "model", &attrs->soc_id);
 	of_node_put(np);
 
 	soc_dev = soc_device_register(attrs);

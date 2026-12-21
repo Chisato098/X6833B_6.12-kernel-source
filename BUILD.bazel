@@ -265,9 +265,7 @@ common_kernel(
     ddk_headers_archive = ":kernel_aarch64_ddk_headers_archive",
     ddk_module_headers = [":all_headers_aarch64"],
     defconfig = "arch/arm64/configs/gki_defconfig",
-    # itel RS4 mtk612 shim: the device kernel is gki_defconfig + this fragment (itel-rs4-kernel
-    # config/vanilla_defconfig); modules must build against the same configuration.
-    post_defconfig_fragments = ["rs4_vanilla_defconfig"],
+    post_defconfig_fragments = ["arch/arm64/configs/kj7_gki.fragment"],
     extra_dist = [
         ":test_mappings_zip",
         ":tests_zip_arm64",
