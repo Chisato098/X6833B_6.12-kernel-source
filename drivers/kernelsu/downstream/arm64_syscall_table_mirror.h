@@ -106,6 +106,8 @@ scan:
 	pr_info("%s: tgt 0x%lx to new_page: 0x%lx in range! (delta: %ld bytes)\n",  __func__, tgt, (uintptr_t)new_page, offset);
 
 	uint32_t new_insn = aarch64_insn_adrp_set_offset(raw_insn, (int32_t)offset);
+	if (new_insn == AARCH64_BREAK_FAULT)
+		return -EINVAL;
 
 	pr_info("%s: new_insn: .inst 0x%lx \n", __func__, new_insn);
 

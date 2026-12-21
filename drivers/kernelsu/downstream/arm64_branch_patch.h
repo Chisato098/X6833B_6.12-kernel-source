@@ -64,8 +64,8 @@ __weak s32 aarch64_get_branch_offset(u32 insn)
 #define BRANCH_TYPE_B_OR_BL	3
 nodiscard static noinline int arm64_branch_patch(uintptr_t target_callsite, ptrdiff_t target_width, uintptr_t symbol_addr, uintptr_t hook_addr, uint8_t type)
 {
-	if (!target_callsite || !symbol_addr) {
-		pr_info("%s: no callsite or symbol addr specified!\n", __func__);
+	if (!target_callsite || !symbol_addr || !hook_addr) {
+		pr_info("%s: no callsite, symbol addr, or hook addr specified!\n", __func__);
 		return -EINVAL;
 	}
 
@@ -135,6 +135,9 @@ start_scan:
 		insn = aarch64_insn_gen_branch_imm(curr_addr, hook_addr, AARCH64_INSN_BRANCH_LINK);
 	else
 		insn = aarch64_insn_gen_branch_imm(curr_addr, hook_addr, AARCH64_INSN_BRANCH_NOLINK);
+
+	if (insn == AARCH64_BREAK_FAULT)
+		return -EINVAL;
 
 	void *arr_addr[] = { (void*)curr_addr };
 	uint32_t arr_insn[] = { insn };

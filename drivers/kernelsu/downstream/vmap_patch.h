@@ -60,8 +60,9 @@ nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)
 	uintptr_t base = addr & PAGE_MASK;
 	uintptr_t offset = addr & ~PAGE_MASK;
 
-	struct page *page = phys_to_page(__pa(base));
-	if (!page)
+	struct page *page = is_vmalloc_or_module_addr((void *)base) ?
+		vmalloc_to_page((void *)base) : phys_to_page(__pa(base));
+	if (!page || !pfn_valid(page_to_pfn(page)))
 		return -EFAULT;
 
 	void *writable_addr = vmap(&page, 1, VM_MAP, PAGE_KERNEL);

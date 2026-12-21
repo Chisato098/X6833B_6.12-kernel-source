@@ -62,7 +62,8 @@ asmlinkage long hook_aarch64_execve(const struct pt_regs *regs)
 	void ***argv = (void ***)&regs->regs[1];
 	void ***envp = (void ***)&regs->regs[2];
 
-	ksu_handle_sys_execve(filename, argv, envp);
+	if (ksu_handle_sys_execve(filename, argv, envp))
+		return 0;
 	return __arm64_sys_execve(regs);
 }
 
@@ -76,7 +77,8 @@ asmlinkage long hook_aarch64_execveat(const struct pt_regs *regs)
 	void ***envp = (void ***)&regs->regs[3];
 	int *flags = (int *)&regs->regs[4];
 
-	ksu_handle_sys_execveat(fd, filename, argv, envp, flags);
+	if (ksu_handle_sys_execveat(fd, filename, argv, envp, flags))
+		return 0;
 	return __arm64_sys_execveat(regs);
 }
 
@@ -146,7 +148,8 @@ asmlinkage long hook_armeabi_execve(const struct pt_regs *regs)
 	void ***argv = (void ***)&regs->regs[1];
 	void ***envp = (void ***)&regs->regs[2];
 
-	ksu_handle_sys_execve(filename, argv, envp);
+	if (ksu_handle_sys_execve(filename, argv, envp))
+		return 0;
 	return __arm64_compat_sys_execve(regs);
 }
 
@@ -160,7 +163,8 @@ asmlinkage long hook_armeabi_execveat(const struct pt_regs *regs)
 	void ***envp = (void ***)&regs->regs[3];
 	int *flags = (int *)&regs->regs[4];
 
-	ksu_handle_sys_execveat(fd, filename, argv, envp, flags);
+	if (ksu_handle_sys_execveat(fd, filename, argv, envp, flags))
+		return 0;
 	return __arm64_compat_sys_execveat(regs);
 }
 

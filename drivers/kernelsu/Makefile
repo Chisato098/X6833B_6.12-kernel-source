@@ -3,6 +3,10 @@
 obj-$(CONFIG_KSU) := kernelsu.o
 kernelsu-y := ksu.o
 
+UBSAN_SANITIZE_ksu.o := n
+KASAN_SANITIZE_ksu.o := n
+KCSAN_SANITIZE_ksu.o := n
+
 CFLAGS_ksu.o += -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include
 CFLAGS_ksu.o += -I$(objtree)/security/selinux
 
@@ -131,8 +135,20 @@ endif
 ifneq ($(CONFIG_KSU_DEBUG),y)
 # strip, remove tracing / profiling
 # comment out if proper backtrace is needed
-CFLAGS_ksu.o += -g0 -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer
+CFLAGS_ksu.o += -g0
+ifneq ($(CONFIG_UNWIND_PATCH_PAC_INTO_SCS),y)
+ifneq ($(CONFIG_DYNAMIC_SCS),y)
+CFLAGS_ksu.o += -fno-unwind-tables -fno-asynchronous-unwind-tables
+endif
+endif
+ifneq ($(CONFIG_FRAME_POINTER),y)
+CFLAGS_ksu.o += -fomit-frame-pointer
 CFLAGS_ksu.o += $(call cc-option, -momit-leaf-frame-pointer)
+endif
+
+# disable machine function splitting so branch-link stubs stay contiguous
+CFLAGS_REMOVE_ksu.o += -fsplit-machine-functions
+CFLAGS_ksu.o += $(call cc-option, -fno-split-machine-functions) $(call cc-option, -fno-reorder-blocks-and-partition)
 
 # no profiling
 CFLAGS_REMOVE_ksu.o += $(CC_FLAGS_FTRACE)

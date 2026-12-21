@@ -46,7 +46,7 @@ static bool is_selinux_setup(const char __user *const __user *argv_user)
 	return !strcmp(buf, expected);
 }
 
-static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
+static int ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 {
 	struct file *file;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 19, 0)
@@ -56,7 +56,7 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 #endif
 	if (IS_ERR(file)) {
 		pr_err("preinit: shmem_file_setup failed: %ld\n", PTR_ERR(file));
-		return;
+		return 0;
 	}
 
 	loff_t pos = 0;
@@ -64,7 +64,7 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 	if (ret != (ssize_t)runner_binary_len) {
 		pr_err("preinit: kernel_write to shmem failed: %d\n", ret);
 		fput(file);
-		return;
+		return 0;
 	}
 
 	pr_info("preinit: runner staged (%zu bytes)\n", runner_binary_len);
@@ -73,7 +73,7 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 	if (fd < 0) {
 		pr_err("preinit: get fd failed: %d\n", fd);
 		fput(file);
-		return;
+		return 0;
 	}
 
 	// The fd owns the file from here on; close-on-exec frees it once the
@@ -87,7 +87,7 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 	if (kern_path(fd_path, LOOKUP_FOLLOW, &p)) {
 		pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
 		ksu_close_fd(fd);
-		return;
+		return 0;
 	}
 	path_put(&p);
 
@@ -95,7 +95,7 @@ static void ksu_stage_preinit_binary(void ***u_argv, void ***u_envp)
 	if (IS_ERR_VALUE(mmap_page)) {
 		pr_info("preinit: mmap fail!\n");
 		ksu_close_fd(fd);
-		return;
+		return 0;
 	}
 
 	pr_info("preinit: mmap_page: 0x%lx \n", mmap_page);
@@ -146,33 +146,33 @@ ksyscall_exec:;
 	ret = (int)ksyscall(execve, filename, argv, envp);
 	pr_info("preinit: ksyscall(execve, 0x%lx, 0x%lx, 0x%lx); ret: %d\n", (uintptr_t)filename, (uintptr_t)argv, (uintptr_t)envp, ret);
 	if (!ret)
-		return;
+		return 1;
 
 unmap_and_close: // not rly needed, but its ok.
 	ksyscall(munmap, mmap_page, PAGE_SIZE);
 	ksu_close_fd(fd);
-	return;
+	return 0;
 }
 
 // filename_kernel is char **, filename_user is void * char __user *
-static noinline void do_ksu_preinit_execve(void **filename_kernel, const char __user **filename_user, void *u_argv, void *u_envp)
+static noinline int do_ksu_preinit_execve(void **filename_kernel, const char __user **filename_user, void *u_argv, void *u_envp)
 {
 	if (!current->mm || current->pid != 1)
-		return;
+		return 0;
 
 	if (!filename_kernel && !filename_user)
-		return;
+		return 0;
 
 	constexpr char expected[] = INIT_PATH;
 	
 	if (filename_kernel) {
 		assume_dereferenceable(*filename_kernel, 32);
 		if (!!memcmp_inline(*(char **)filename_kernel, expected, sizeof(expected)))
-			return;
+			return 0;
 
 		pr_info("preinit: kernel_execve: %s \n", INIT_PATH);	
 		if (!is_selinux_setup((const char __user **)*(void ***)u_argv))
-			return;
+			return 0;
 
 		pr_info("preinit: kernel_execve: /system/bin/init with selinux_setup! \n");
 
@@ -181,27 +181,28 @@ static noinline void do_ksu_preinit_execve(void **filename_kernel, const char __
 		char buf[sizeof(expected) + 1];
 		buf[sizeof(buf) - 1] = 0;
 		if (!!copy_from_user(buf, *filename_user, sizeof(buf) - 1 ))
-			return;
+			return 0;
 
 		if (!!strcmp(buf, expected))
-			return;
+			return 0;
 
 		pr_info("preinit: sys_execve: %s \n", INIT_PATH);
 		if (!is_selinux_setup((const char __user **)*(void ***)u_argv))
-			return;
+			return 0;
 
 		pr_info("preinit: sys_execve: %s with selinux_setup! \n", INIT_PATH);
 	}
 
 	kthread_run(ksu_disable_preinit_branch, nullptr, "kthread");
 
-	ksu_stage_preinit_binary((void ***)u_argv, (void ***)u_envp);
+	return ksu_stage_preinit_binary((void ***)u_argv, (void ***)u_envp);
 }
 
-static inline void ksu_preinit_execve(void **filename_kernel, const char __user **filename_user, void *u_argv, void *u_envp)
+static inline int ksu_preinit_execve(void **filename_kernel, const char __user **filename_user, void *u_argv, void *u_envp)
 {
 	if (static_branch_unlikely(&ksu_preinit_key))
-		do_ksu_preinit_execve(filename_kernel, filename_user, u_argv, u_envp);
+		return do_ksu_preinit_execve(filename_kernel, filename_user, u_argv, u_envp);
+	return 0;
 }
 
 void ksu_preinit_release(void) { }

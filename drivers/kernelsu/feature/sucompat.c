@@ -304,30 +304,31 @@ ksyscall_exec:;
 #endif
 }
 
-static __always_inline void ksu_sucompat_user_execve(const char __user **filename_user, void *restrict argv, void *restrict envp, const char *syscall_name)
+static __always_inline int ksu_sucompat_user_execve(const char __user **filename_user, void *restrict argv, void *restrict envp, const char *syscall_name)
 {
 	ksu_adb_root_execve(nullptr, filename_user, envp);
-	ksu_preinit_execve(nullptr, filename_user, argv, envp);
+	if (ksu_preinit_execve(nullptr, filename_user, argv, envp))
+		return 1;
 
 	if (!is_su_allowed((const void **)filename_user))
-		return;
+		return 0;
 
 	ksu_sulog_emit_sucompat_pre(nullptr, *filename_user, argv);
 	if (!is_user_filename_su(filename_user))
-		return;
+		return 0;
 
 	if (!!escape_with_root_profile())
-		return;
+		return 0;
 
 	write_sulog('x');
 	ksu_sulog_emit_sucompat_post(nullptr, *filename_user, argv);
 	if (!ksyscall_execve_ksud(syscall_name, argv, envp))
-		return;
+		return 1;
 
 	// failure path
 	pr_info("su_compat: %s su->sh!%s\n", syscall_name, (is_compat_task()) ? " [compat]" : "" );
 	*filename_user = sh_user_path();
-	return;
+	return 0;
 }
 
 static __always_inline void ksu_sucompat_user_common(const char __user **filename_user, const char *syscall_name)
@@ -365,15 +366,13 @@ SUCOMPAT_HOOK_TYPE ksu_handle_stat(int *dfd, const char __user **filename_user, 
 // sys_execve, compat_sys_execve
 SUCOMPAT_HOOK_TYPE ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *envp)
 {
-	ksu_sucompat_user_execve(filename_user, argv, envp, "sys_execve");
-	return 0;
+	return ksu_sucompat_user_execve(filename_user, argv, envp, "sys_execve");
 }
 
 // sys_execveat, compat_sys_execveat
 SUCOMPAT_HOOK_TYPE ksu_handle_sys_execveat(int *fd, const char __user **filename_user, void *argv, void *envp, int *flags)
 {
-	ksu_sucompat_user_execve(filename_user, argv, envp, "sys_execveat");
-	return 0;
+	return ksu_sucompat_user_execve(filename_user, argv, envp, "sys_execveat");
 }
 
 static __always_inline bool is_kernel_filename_su(const char **filename)

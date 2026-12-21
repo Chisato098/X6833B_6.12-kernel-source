@@ -269,6 +269,25 @@ nodiscard static int arm64_branch_patch_trampolined(uintptr_t callsite, ptrdiff_
 	return arm64_b_or_bl_patch(callsite, size, symbol_addr, trampoline);
 }
 
+nodiscard static int arm64_bl_patch_trampolined(uintptr_t callsite, ptrdiff_t size, uintptr_t symbol_addr, uintptr_t target, bool is_kernel)
+{
+	int ret = arm64_bl_patch(callsite, size, symbol_addr, target);
+	if (ret != -ERANGE)
+		return ret;
+
+	uintptr_t trampoline = 0x0;
+
+	if (is_kernel)
+		trampoline = create_landing_pad_kernel(target);
+	else
+		trampoline = create_landing_pad_local(target);
+
+	if (!trampoline)
+		return ret;
+
+	return arm64_bl_patch(callsite, size, symbol_addr, trampoline);
+}
+
 // caller is resposnible for zero initing trampoline
 nodiscard static int arm64_branch_patch_trampolined_reusable(uintptr_t *trampoline, uintptr_t callsite, uintptr_t symbol_addr, uintptr_t target_hook)
 {
