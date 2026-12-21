@@ -4332,6 +4332,9 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+bool g_tran_lcm_hbm_state;
+static int g_tran_lcm_hbm_result;
+
 static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 {
 	DDPDBG("%s +\n", __func__);
@@ -4358,6 +4361,8 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 		pm_runtime_put_sync(dsi->host.dev);
 	}
 #endif
+	g_tran_lcm_hbm_state = false;
+	g_tran_lcm_hbm_result = 0;
 	DDPDBG("%s -\n", __func__);
 }
 
@@ -15475,8 +15480,7 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 	{},
 };
 
-bool g_tran_lcm_hbm_state;
-static int g_tran_lcm_hbm_result;
+
 
 static ssize_t lcm_hbm_state_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
@@ -15509,10 +15513,16 @@ static ssize_t lcm_hbm_state_store(struct device *dev,
 		return count;
 	}
 
-	if (!dsi->ddp_comp.mtk_crtc->enabled) {
+	if (!dsi->ddp_comp.mtk_crtc->enabled ||
+	    (en && (dsi->doze_enabled ||
+		    (dsi->encoder.crtc && dsi->encoder.crtc->state &&
+		     mtk_dsi_doze_state(dsi))))) {
 		g_tran_lcm_hbm_state = false;
 		g_tran_lcm_hbm_result = en ? -1 : 0;
-		pr_info("[DISP] %s: skip, slept\n", __func__);
+		pr_info("[DISP] %s: skip, slept/doze (en=%d crtc=%d doze=%d)\n",
+			__func__, en ? 1 : 0,
+			dsi->ddp_comp.mtk_crtc->enabled ? 1 : 0,
+			dsi->doze_enabled ? 1 : 0);
 		return count;
 	}
 
