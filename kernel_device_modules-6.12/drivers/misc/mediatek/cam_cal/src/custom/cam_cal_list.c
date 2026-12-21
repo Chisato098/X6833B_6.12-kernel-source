@@ -17,6 +17,9 @@ extern unsigned int gc08a8_read_region(struct i2c_client *client,
 	unsigned int addr, unsigned char *data, unsigned int size);
 
 struct stCAM_CAL_LIST_STRUCT g_camCalList[] = {
+	{0x1AD6, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K}, /* S5KHM6SX */
+	{0x32E1, 0xA2, Common_read_region, MAX_EEPROM_SIZE_16K}, /* GC32E1 */
+	{0x02E0, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K}, /* GC02M1 */
 	{HI5022Q_SENSOR_ID, 0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},
 	{S5KJN1_SENSOR_ID,  0xA0, Common_read_region, MAX_EEPROM_SIZE_16K},
 	{GC08A8_SENSOR_ID,  0xA0, gc08a8_read_region, 0},

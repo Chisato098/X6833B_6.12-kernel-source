@@ -293,7 +293,7 @@ static inline int retrieve_index(struct i2c_client *client,
 	const char *node_name = client->dev.of_node->name;
 	const size_t prefix_len = strlen(DEV_NODE_NAME_PREFIX);
 
-	if (strncmp(node_name, DEV_NODE_NAME_PREFIX, prefix_len) == 0 &&
+	if ((strncmp(node_name, DEV_NODE_NAME_PREFIX, prefix_len) == 0 || strncmp(node_name, "camera_eeprom", prefix_len) == 0) &&
 	    kstrtouint(node_name + prefix_len, 10, index) == 0) {
 		must_log("index = %u\n", *index);
 		return 0;

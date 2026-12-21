@@ -448,8 +448,8 @@ static struct SET_PD_BLOCK_INFO_T imgsensor_fullsizecrop_pd_info = {
 
 
 #define RWB_ID_OFFSET 0x0F73
-#define EEPROM_READ_ID  0xA4
-#define EEPROM_WRITE_ID   0xA5
+#define EEPROM_READ_ID  0xA0
+#define EEPROM_WRITE_ID   0xA1
 
 
 
