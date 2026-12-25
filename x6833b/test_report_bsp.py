@@ -34,6 +34,29 @@ class BspReportTest(unittest.TestCase):
         modules = REPORT["inventory"]([self.root / "dist", self.root / "staging"])
         return REPORT["dependency_order"](["ufs_mediatek_dbg", "phy_mtk_ufs"], modules, MAGIC)
 
+    def test_board_aliases_and_panel_extension(self):
+        self.assertNotIn("panel-x6833b", REPORT["DEVELOPMENT_ROOTS"])
+        names = set(map(REPORT["module_name"], REPORT["BOARD_ROOTS"]))
+        self.assertEqual(names, REPORT["BOARD_COMPATIBLES"].keys())
+        check = REPORT["check_board_bindings"]
+        aliases = tuple("of:N*T*C" + s for s in REPORT["BOARD_COMPATIBLES"]["panel_x6833b"])
+        panel = self.root / "panel-x6833b.ko"
+        check([REPORT["Module"](panel, MAGIC, ("mtk_panel_ext",), aliases)])
+        with self.assertRaisesRegex(ValueError, "missing DT alias"):
+            check([REPORT["Module"](panel, MAGIC, ("mtk_panel_ext",), aliases[:-1])])
+        with self.assertRaisesRegex(ValueError, "missing MediaTek"):
+            check([REPORT["Module"](panel, MAGIC, (), aliases)])
+
+    def test_hx_alias_and_firmware(self):
+        touch = self.root / "x6833b-nvt.ko"
+        aliases = ("of:N*T*Cinfinix,x6833b-nvt", "spi:x6833b-nvt")
+        check = REPORT["check_board_bindings"]
+        check([REPORT["Module"](touch, MAGIC, (), aliases, ("novatek_ts_fw.bin",))])
+        with self.assertRaisesRegex(ValueError, "unexpected HX"):
+            check([REPORT["Module"](touch, MAGIC, (), aliases, ("novatek_ts_fw_boe_6.bin",))])
+        with self.assertRaisesRegex(ValueError, "unexpected HX"):
+            check([REPORT["Module"](touch, MAGIC, (), aliases[:1], ("novatek_ts_fw.bin",))])
+
     def test_gki_base_selection(self):
         # Keep the USB consumers with their signed provider. The two shorter
         # module names below still come from the MediaTek build.

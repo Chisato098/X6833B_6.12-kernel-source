@@ -120,7 +120,14 @@ check_peripherals() {
     expect "$irq" interrupt-parent x "$pio"
     expect "$irq" interrupts u '1 4'
 
-    expect "$spi" compatible s 'novatek,NVT-ts-spi tchip,ilitek'
+    if [[ $variant == running ]]; then
+        expect "$spi" compatible s 'novatek,NVT-ts-spi tchip,ilitek'
+    else
+        expect "$spi" compatible s infinix,x6833b-nvt
+        expect "$spi" panel x "$(fdtget -t x "$dtb" "$first" phandle)"
+        expect "$spi" interrupt-parent x "$pio"
+        expect "$spi" interrupts u '9 2'
+    fi
     expect "$spi" reg u 0
     expect "$spi" spi-max-frequency u 8000000
     expect "$spi" novatek,swrst-n8-addr x 3f0fe
@@ -137,7 +144,11 @@ check_peripherals() {
     expect "$gate" reg x 11
     expect "$gate" id u 6
     expect "$gate" gate-power-gpios x "$pio c 0"
-    expect "$bias" compatible s mediatek,i2c_lcd_bias
+    if [[ $variant == running ]]; then
+        expect "$bias" compatible s mediatek,i2c_lcd_bias
+    else
+        expect "$bias" compatible s infinix,x6833b-lcd-bias
+    fi
     expect "$bias" reg x 3e
     expect "$leds" compatible s mediatek,pwm-leds
     expect "$leds/backlight" pwms x "$pwm 0 99d9"
@@ -176,7 +187,9 @@ check_peripherals() {
     done
     if [[ $variant == merged ]]; then
         expect "$spi" firmware-name s novatek_ts_fw.bin
-        expect "$first" infinix,lcd-bias x "$(fdtget -t x "$dtb" "$bias" phandle)"
+        for node in "$first" "$other"; do
+            expect "$node" infinix,lcd-bias x "$(fdtget -t x "$dtb" "$bias" phandle)"
+        done
         for node in "$nfc" "$spi" /touch "$first" "$other" "$bias" "$leds" /soc/dsi_te; do
             expect "$node" status s disabled
         done

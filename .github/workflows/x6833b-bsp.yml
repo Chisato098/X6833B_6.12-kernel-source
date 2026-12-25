@@ -73,6 +73,12 @@ jobs:
           rs4/setup-modules-ws.sh --kws "$RUNNER_TEMP/kleaf" --mws "$RUNNER_TEMP/mtk" 2>&1 | tee -a "$RUNNER_TEMP/x6833b-report/workspace.log"
           df -h "$RUNNER_TEMP"
 
+      - name: Test X6833B HX touch reports with synthetic data
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -fsanitize-trap=undefined \
+            "$RUNNER_TEMP/mtk/kernel/x6833b-board/tests/test_x6833b_touch.c" -o "$RUNNER_TEMP/test-touch"
+          "$RUNNER_TEMP/test-touch"
+
       - name: Build MediaTek 6.12 modules with Kleaf KMI checks
         run: |
           set -o pipefail

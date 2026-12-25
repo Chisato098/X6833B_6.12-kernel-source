@@ -19,7 +19,11 @@ dest="$ws/x6833b-board-$rev"
 if [[ ! -d $dest ]]; then
     stage=$(mktemp -d "$ws/.x6833b-board.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
-    git -C "$repo" archive "$rev" -- flashlight/flashlights-aw36515 nfc/pn553 | tar -xf - -C "$stage"
+    git -C "$repo" archive "$rev" -- display/x6833b flashlight/flashlights-aw36515 nfc/pn553 \
+        touchscreen/x6833b tests/test_x6833b_touch.c | tar -xf - -C "$stage"
+    test -s "$stage/touchscreen/x6833b/BUILD.bazel"
+    test -s "$stage/tests/test_x6833b_touch.c"
+    test -s "$stage/display/x6833b/BUILD.bazel"
     test -s "$stage/flashlight/flashlights-aw36515/BUILD.bazel"
     test -s "$stage/nfc/pn553/BUILD.bazel"
     [[ -z $(find "$stage" -name '*.ko' -print -quit) ]]

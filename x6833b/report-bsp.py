@@ -26,7 +26,16 @@ STORAGE_ROOTS = (
     "mt6397", "mt6358-regulator", "phy-mtk-ufs", "rpmb", "ufs-mediatek-dbg",
     "ufs-mediatek-mod",
 )
-BOARD_ROOTS = ("flashlight", "flashlights-aw36515", "nfc_i2c")
+DEVELOPMENT_ROOTS = ("flashlight", "flashlights-aw36515", "nfc_i2c")
+BOARD_ROOTS = DEVELOPMENT_ROOTS + ("panel-x6833b", "x6833b-nvt")
+BOARD_COMPATIBLES = {
+    "flashlight": ("mediatek,flashlight_core",),
+    "flashlights_aw36515": ("awinic,aw36515", "mediatek,flashlights_aw36515"),
+    "nfc_i2c": ("nxp,pn544",),
+    "x6833b_nvt": ("infinix,x6833b-nvt",),
+    "panel_x6833b": ("nt36672e,fhdp,dsi,vdo,hx,hx,120hz,x6833b",
+                     "ili7807s,fhdp,dsi,vdo,txd,boe,120hz,x6833b", "infinix,x6833b-lcd-bias"),
+}
 MODULE_NAME = re.compile(r"[a-zA-Z0-9_.+-]+")
 
 
@@ -35,6 +44,8 @@ class Module:
     path: Path
     vermagic: str
     depends: tuple[str, ...]
+    aliases: tuple[str, ...] = ()
+    firmware: tuple[str, ...] = ()
 
     @property
     def release(self):
@@ -75,7 +86,22 @@ def read_module(path):
     depends = tuple(module_name(dep) for dep in info["depends"].split(",") if dep)
     if any(not MODULE_NAME.fullmatch(dep) for dep in depends):
         raise ValueError(f"{path}: invalid dependency name")
-    return Module(path, vermagic, depends)
+    aliases = re.findall(r"^\s*\[\s*[0-9a-fA-F]+\]\s+alias=(.*)$", result.stdout, re.MULTILINE)
+    firmware = re.findall(r"^\s*\[\s*[0-9a-fA-F]+\]\s+firmware=(.*)$", result.stdout, re.MULTILINE)
+    return Module(path, vermagic, depends, tuple(aliases), tuple(firmware))
+
+
+def check_board_bindings(selected):
+    for mod in selected:
+        name = module_name(mod.path.name)
+        for compatible in BOARD_COMPATIBLES.get(name, ()):
+            if f"of:N*T*C{compatible}" not in mod.aliases:
+                raise ValueError(f"{mod.path.name}: missing DT alias for {compatible}")
+        if name == "x6833b_nvt" and (mod.firmware != ("novatek_ts_fw.bin",) or
+                                     "spi:x6833b-nvt" not in mod.aliases):
+            raise ValueError(f"{mod.path.name}: unexpected HX firmware or SPI alias")
+        if name == "panel_x6833b" and "mtk_panel_ext" not in mod.depends:
+            raise ValueError(f"{mod.path.name}: missing MediaTek panel extension dependency")
 
 
 def inventory(roots):
@@ -166,6 +192,8 @@ def check_group(label, roots, modules, magic, versions, bundle):
     if errors:
         raise ValueError("\n".join(errors))
     selected = [choose_module(name, modules, magic) for name in order]
+    if label == "board":
+        check_board_bindings(selected)
     count, errors = check_versions(selected, versions)
     if errors:
         raise ValueError(f"{label}: {len(errors)} ABI errors\n" + "\n".join(errors[:80]))
@@ -179,7 +207,7 @@ def check_development(dist):
     modules = inventory([dist / "modules"])
     release = (dist / "kernel.release").read_text().strip()
     magics = {m.vermagic for group in modules.values() for m in group}
-    roots = list(map(module_name, BOARD_ROOTS))
+    roots = list(map(module_name, DEVELOPMENT_ROOTS))
     if (len(magics) != 1 or not next(iter(magics)).startswith(release + " ")
             or set(roots) != modules.keys()):
         raise ValueError("development module inventory or vermagic differs from the selected build")
@@ -188,6 +216,7 @@ def check_development(dist):
     if errors:
         raise ValueError("\n".join(errors))
     selected = [choose_module(name, modules, magic) for name in order]
+    check_board_bindings(selected)
     count, errors = check_versions(selected, read_symvers(dist / "kernel.Module.symvers"))
     if errors:
         raise ValueError("\n".join(errors))
