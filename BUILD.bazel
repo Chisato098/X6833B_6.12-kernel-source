@@ -3487,4 +3487,5 @@ pkg_zip(
 
 exports_files([
     "Makefile",
+    "gki/aarch64/symbols/base",
 ])
