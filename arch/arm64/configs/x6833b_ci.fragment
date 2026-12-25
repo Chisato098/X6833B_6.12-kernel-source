@@ -1,0 +1,16 @@
+# X6833B development build: use one configuration for the image and modules.
+CONFIG_LOCALVERSION="-x6833b-dev"
+# CONFIG_LOCALVERSION_AUTO is not set
+# CONFIG_KSU is not set
+# CONFIG_RUST is not set
+# CONFIG_AUTOFDO_CLANG is not set
+# CONFIG_LTO_CLANG is not set
+CONFIG_LTO_NONE=y
+# CONFIG_GENDWARFKSYMS is not set
+CONFIG_GENKSYMS=y
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_DEBUG_INFO_BTF is not set
+CONFIG_MODULES=y
+CONFIG_MODVERSIONS=y
+CONFIG_MODULE_SIG=y
+CONFIG_MODULE_SIG_ALL=y
