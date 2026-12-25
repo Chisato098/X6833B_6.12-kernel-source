@@ -36,6 +36,7 @@ cp "$out/Module.symvers" "$dist/kernel.Module.symvers"
 cp "$out/include/config/kernel.release" "$dist/"
 if [[ -n $modules ]]; then
     "$modules/scripts/build_x6833b_modules.sh" "$root" "$out" "$dist/modules"
+    cp "$out/certs/signing_key.x509" "$dist/module-cert.x509"
 fi
 
 {

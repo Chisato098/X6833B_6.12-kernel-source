@@ -10,6 +10,9 @@ on:
       - build/bazel_mgk_rules/**
       - arch/arm64/configs/x6833b_kleaf.fragment
       - kernel_device_modules-6.12/**
+      - x6833b/board-modules.rev
+      - x6833b/check-dt.sh
+      - x6833b/module_abi.py
       - x6833b/report-bsp.py
       - x6833b/test_report_bsp.py
       - x6833b/stock/**
@@ -41,7 +44,8 @@ jobs:
           df -h "$RUNNER_TEMP"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends device-tree-compiler kmod \
-            build-essential clang bc bison flex git lz4 rsync unzip zip libelf-dev libssl-dev cpio
+            build-essential clang bc bison flex git lz4 rsync unzip zip libelf-dev libssl-dev cpio \
+            openssl python3-pyelftools zstd
           repo_dir="$RUNNER_TEMP/git-repo"
           git init -q "$repo_dir"
           git -C "$repo_dir" fetch -q --depth=1 https://gerrit.googlesource.com/git-repo 16f1a021f00cb62b8cc8b46e60b4a62060a37dac
@@ -55,8 +59,9 @@ jobs:
           test -s rs4/kleaf-78aac6a9-mtk.patch
           test -s rs4/kernel-6.12-gen5-lists.patch
           mkdir -p "$RUNNER_TEMP/x6833b-report"
+          cp x6833b/board-modules.rev "$RUNNER_TEMP/x6833b-report/"
           x6833b/check-dt.sh "$RUNNER_TEMP/x6833b-report/device-tree"
-          python3 -B -m unittest discover -s x6833b -p test_report_bsp.py
+          /usr/bin/python3 -B -m unittest discover -s x6833b -p test_report_bsp.py
           grep -Fx "$(grep '^CONFIG_LOCALVERSION=' arch/arm64/configs/x6833b_kleaf.fragment)" \
             kernel_device_modules-6.12/kernel/configs/x6833b_mt6789_overlay.config
           python3 x6833b/report-bsp.py --check-inventory | tee "$RUNNER_TEMP/x6833b-report/stock-inventory.txt"
@@ -73,18 +78,47 @@ jobs:
           set -o pipefail
           mtk="$RUNNER_TEMP/mtk/kernel"
           rs4/build-modules.sh --mws "$mtk" --jobs "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/x6833b-report/bsp-build.log"
-      - name: Check UFS and compare modules with stock V908
+
+      - name: Check staged GKI signatures, storage ABI and V908 module coverage
+        id: validate
         run: |
           set -o pipefail
           dist="$RUNNER_TEMP/mtk/kernel/out/rs4/KLEAF_OBJ/dist"
-          ack="$dist/kernel_device_modules-6.12/mgk_64_k612.ack"
-          archive="$ack/modules_staging_dir.tar.gz"
+          find "$dist" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/x6833b-report/dist-files.txt"
+          archive=$(find "$dist" -type f -path '*/mgk_64_k612.ack/modules_staging_dir.tar.gz')
           test -s "$archive"
           stage="$RUNNER_TEMP/x6833b-staging"
           mkdir -p "$stage"
           tar -xf "$archive" -C "$stage" --wildcards './lib/modules/*/kernel/*.ko'
-          python3 x6833b/report-bsp.py "$dist" --in-tree "$stage" \
+          /usr/bin/python3 -B x6833b/report-bsp.py "$dist" --in-tree "$stage" \
+            --bundle "$RUNNER_TEMP/x6833b-bsp" 2>&1 \
             | tee "$RUNNER_TEMP/x6833b-report/bsp-coverage.txt"
+          cp -r "$RUNNER_TEMP/x6833b-report/device-tree" "$RUNNER_TEMP/x6833b-bsp/"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/x6833b-bsp/kernel.rev"
+          tar --zstd -cf "$RUNNER_TEMP/x6833b-bsp.tar.zst" -C "$RUNNER_TEMP" x6833b-bsp
+          (cd "$RUNNER_TEMP" && sha256sum x6833b-bsp.tar.zst > x6833b-bsp.tar.zst.sha256)
+
+      - name: Upload verified BSP components for offline testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6833b-6.12-bsp-offline
+          path: ${{ runner.temp }}/x6833b-bsp.tar.zst*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Keep public build inputs for diagnosing validation failures
+        if: ${{ failure() && steps.validate.outcome == 'failure' }}
+        run: |
+          dist="$RUNNER_TEMP/mtk/kernel/out/rs4/KLEAF_OBJ/dist"
+          if [[ -s $RUNNER_TEMP/x6833b-bsp/module-cert.x509 ]]; then
+            cp "$RUNNER_TEMP/x6833b-bsp/module-cert.x509" "$RUNNER_TEMP/x6833b-report/"
+          fi
+          cd "$dist"
+          find . -type f \( -name '*.ko' -o -name vmlinux.symvers -o -name Image.gz \
+            -o -name modules_staging_dir.tar.gz -o -name kernel_aarch64_dot_config \
+            -o -name 'modules.builtin*' \) -print0 \
+            | tar --zstd -cf "$RUNNER_TEMP/x6833b-report/unverified-components.tar.zst" --null -T -
 
       - name: Upload device tree and BSP build report
         if: ${{ always() }}

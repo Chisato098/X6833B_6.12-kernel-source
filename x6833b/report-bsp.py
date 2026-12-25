@@ -2,8 +2,12 @@
 """Compare X6833B stock module lists with the modules actually built by Kleaf."""
 
 import argparse
+import ast
+import gzip
+import hashlib
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -15,6 +19,14 @@ from pathlib import Path
 STOCK = Path(__file__).resolve().parent / "stock"
 LISTS = ("vendor_boot.load", "vendor_boot.load.recovery", "vendor_dlkm.load")
 UFS = {"phy-mtk-ufs.ko", "ufs-mediatek-mod.ko", "ufs-mediatek-dbg.ko"}
+# DT providers are implicit: they need not appear in the consumer's .modinfo.
+STORAGE_ROOTS = (
+    "clk-common", "clk-mt6789", "pinctrl-mtk-v2", "pinctrl-mt6789",
+    "reset-ti-syscon", "mtk-scpsys", "mtk-scpsys-mt6789", "mtk-pmic-wrap",
+    "mt6397", "mt6358-regulator", "phy-mtk-ufs", "rpmb", "ufs-mediatek-dbg",
+    "ufs-mediatek-mod",
+)
+BOARD_ROOTS = ("flashlight", "flashlights-aw36515", "nfc_i2c")
 MODULE_NAME = re.compile(r"[a-zA-Z0-9_.+-]+")
 
 
@@ -80,7 +92,7 @@ def inventory(roots):
     return modules
 
 
-def dependency_order(roots, modules, vermagic):
+def dependency_order(roots, modules, vermagic, group="UFS"):
     """Return module names in dependency order and problems found in the graph."""
     visiting, visited, problems = set(), set(), set()
     order = []
@@ -109,7 +121,7 @@ def dependency_order(roots, modules, vermagic):
         order.append(name)
 
     for name in roots:
-        visit(name, "UFS")
+        visit(name, group)
     return order, sorted(problems)
 
 
@@ -127,16 +139,143 @@ def compare_load_order(stock, order, modules, vermagic):
     return absent, inversions
 
 
+def signed_gki_paths():
+    # Keep a single list of base-module overrides in the actual Kleaf rule.
+    rule = STOCK.parents[1] / "build/bazel_mgk_rules/mgk.bzl"
+    source = rule.read_text().split("_X6833B_ACK_BASE_MODULES = ", 1)[1].split("\n]", 1)[0]
+    paths = ast.literal_eval(source + "\n]")
+    if not paths or len(paths) != len(set(paths)):
+        raise ValueError("missing or duplicate signed GKI paths")
+    return paths
+
+
+def choose_module(name, modules, magic):
+    matches = [mod for mod in modules[name] if mod.vermagic == magic]
+    if not matches:
+        raise ValueError(f"{name}: no module with vermagic {magic!r}")
+    if len(matches) > 1 and len({hashlib.sha256(mod.path.read_bytes()).digest()
+                                 for mod in matches}) != 1:
+        raise ValueError(f"{name}: refusing ambiguous modules with different contents")
+    return matches[0]
+
+
+def check_group(label, roots, modules, magic, versions, bundle):
+    from module_abi import check_versions
+
+    order, errors = dependency_order(map(module_name, roots), modules, magic, label)
+    if errors:
+        raise ValueError("\n".join(errors))
+    selected = [choose_module(name, modules, magic) for name in order]
+    count, errors = check_versions(selected, versions)
+    if errors:
+        raise ValueError(f"{label}: {len(errors)} ABI errors\n" + "\n".join(errors[:80]))
+    print(f"{label}: {len(selected)} modules, {count} matching symbol versions")
+    (bundle / f"{label}.order").write_text("".join(f"{m.path.name}\n" for m in selected))
+
+
+def check_development(dist):
+    from module_abi import check_versions, read_symvers, verify_signatures
+
+    modules = inventory([dist / "modules"])
+    release = (dist / "kernel.release").read_text().strip()
+    magics = {m.vermagic for group in modules.values() for m in group}
+    roots = list(map(module_name, BOARD_ROOTS))
+    if (len(magics) != 1 or not next(iter(magics)).startswith(release + " ")
+            or set(roots) != modules.keys()):
+        raise ValueError("development module inventory or vermagic differs from the selected build")
+    magic = next(iter(magics))
+    order, errors = dependency_order(roots, modules, magic, "development")
+    if errors:
+        raise ValueError("\n".join(errors))
+    selected = [choose_module(name, modules, magic) for name in order]
+    count, errors = check_versions(selected, read_symvers(dist / "kernel.Module.symvers"))
+    if errors:
+        raise ValueError("\n".join(errors))
+    verify_signatures([m.path for m in selected], (dist / "module-cert.x509").read_bytes())
+    print(f"{release}: {len(selected)} signed development modules, {count} matching symbol versions")
+
+
+def bundle_bsp(dist, stage, modules, magic, lists, bundle):
+    from module_abi import kernel_certificate, read_symvers, verify_signatures
+
+    release = magic.split()[0]
+    if "x6833b-bsp" not in release or "modversions" not in magic.split():
+        raise ValueError(f"expected an X6833B BSP with symbol versions: {magic}")
+    bases = list(dist.rglob("vmlinux.symvers"))
+    if len(bases) != 1:
+        raise ValueError(f"expected exactly one base kernel vmlinux.symvers: {bases}")
+    base = bases[0].parent
+    cert = kernel_certificate(base / "vmlinux", base / "System.map")
+    bundle.mkdir(parents=True, exist_ok=False)
+    (bundle / "module-cert.x509").write_bytes(cert)
+    with gzip.open(base / "Image.gz", "rb") as stream:
+        image = stream.read()
+    if image[56:60] != b"ARM\x64" or f"Linux version {release} ".encode() not in image:
+        raise ValueError(f"Image.gz is not an arm64 kernel for {release}")
+    if cert not in image:
+        raise ValueError("Image.gz does not contain the vmlinux module certificate")
+    config = (base / "kernel_aarch64_dot_config").read_text().splitlines()
+    for key in ("ARM64", "MODULES", "MODVERSIONS", "SCSI_UFSHCD", "SCSI_UFSHCD_PLATFORM",
+                "SCSI_UFS_CRYPTO", "BLK_DEV_DM", "DM_VERITY", "DM_DEFAULT_KEY", "F2FS_FS", "EXT4_FS"):
+        if f"CONFIG_{key}=y" not in config:
+            raise ValueError(f"missing early boot option CONFIG_{key}=y")
+    signed = [stage / "lib/modules" / release / "kernel" / path for path in signed_gki_paths()]
+    for path in signed:
+        mod = read_module(path)
+        if mod is None or mod.vermagic != magic:
+            raise ValueError(f"{path}: expected a matching signed arm64 module")
+    verify_signatures(signed, cert)
+    print(f"GKI: {len(signed)} staged signatures verified against the base kernel certificate")
+    versions = read_symvers(bases[0])
+    (bundle / "kernel.release").write_text(release + "\n")
+    for filename in ("Image.gz", "vmlinux.symvers", "modules.builtin", "modules.builtin.modinfo"):
+        shutil.copyfile(base / filename, bundle / filename)
+    shutil.copyfile(base / "kernel_aarch64_dot_config", bundle / "kernel.config")
+    shutil.copyfile(STOCK.parent / "board-modules.rev", bundle / "board-modules.rev")
+    check_group("storage", STORAGE_ROOTS, modules, magic, versions, bundle)
+    check_group("board", BOARD_ROOTS, modules, magic, versions, bundle)
+    # These are coverage reports for review. A matching name alone does not qualify a driver.
+    for name, stock in lists.items():
+        roots = [module_name(m) for m in stock if any(c.vermagic == magic for c in modules.get(module_name(m), ()))]
+        order, issues = dependency_order(roots, modules, magic, name)
+        (bundle / f"{name}.missing").write_text("".join(f"{m}\n" for m in stock if module_name(m) not in roots))
+        if issues:
+            print(f"{name}: unresolved metadata dependencies: {', '.join(issues)}")
+            continue
+        selected = [choose_module(item, modules, magic) for item in order]
+        (bundle / f"{name}.candidates").write_text("".join(f"{m.path.name}\n" for m in selected))
+        print(f"{name}: {len(roots)} available roots, {len(order)} including dependencies")
+    dest = bundle / "modules"
+    dest.mkdir()
+    for name in sorted(modules):
+        if any(mod.vermagic == magic for mod in modules[name]):
+            mod = choose_module(name, modules, magic)
+            shutil.copyfile(mod.path, dest / mod.path.name)
+    (bundle / "README.txt").write_text(
+        "X6833B MediaTek BSP for offline analysis only. No boot images.\n"
+        "storage.order covers UFS and DT providers; board.order covers selected board drivers.\n"
+        "*.candidates are filename and dependency comparisons. Do not use them as modules.load.\n"
+        "Device probing, ramdisk placement, vendor ABI and hardware testing remain pending.\n")
+    print(f"Retained {len(list(dest.iterdir()))} modules for {release} in the offline BSP bundle.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dist", type=Path, nargs="?")
     parser.add_argument("--in-tree", type=Path, action="append", default=[])
     parser.add_argument("--check-inventory", action="store_true")
+    parser.add_argument("--bundle", type=Path, help="Verify ABI and signatures and retain BSP outputs for offline analysis")
+    parser.add_argument("--development", action="store_true", help="Check only the signed development artifacts")
     args = parser.parse_args()
     if args.check_inventory == (args.dist is not None):
         parser.error("supply either --check-inventory or a BSP dist directory")
-    if args.check_inventory and args.in_tree:
-        parser.error("--in-tree requires a BSP dist directory")
+    if args.development:
+        if args.in_tree or args.bundle or args.check_inventory:
+            parser.error("--development requires just the development dist directory")
+        check_development(args.dist)
+        return 0
+    if (args.check_inventory and args.in_tree) or (args.bundle and len(args.in_tree) != 1):
+        parser.error("--bundle requires a BSP dist directory and one --in-tree staging directory")
 
     lists = {name: read_list(name) for name in LISTS}
     for name, modules in lists.items():
@@ -176,14 +315,20 @@ def main():
             additional, inversions = compare_load_order(lists[name], order, modules, vermagic)
             print(f"  {name} lacks these dependency load entries: {', '.join(additional) or 'none'}")
             print(f"  {name} lists consumers before dependencies: {', '.join(inversions) or 'none'}")
-    for name, modules in lists.items():
-        matches = [module for module in modules if found[module]]
-        print(f"\n{name}: {len(matches)}/{len(modules)} exact filename matches")
-        for module in modules:
+    for name, stock in lists.items():
+        matches = [module for module in stock if found[module]]
+        print(f"\n{name}: {len(matches)}/{len(stock)} exact filename matches")
+        for module in stock:
             if not found[module]:
                 print(f"  missing: {module}")
-    print("\nThis checks module metadata; symbol versions, probe order and hardware still require validation.")
-    return int(len(releases) != 1 or not all(found[name] for name in UFS) or bool(problems))
+    if len(releases) != 1 or not all(found[name] for name in UFS) or problems:
+        return 1
+    if args.bundle:
+        bundle_bsp(args.dist, args.in_tree[0], modules, vermagic, lists, args.bundle)
+    else:
+        print("\nMetadata only. Use --bundle to check the storage and board ABI and staged signatures.")
+    print("Probe order and hardware still require validation.")
+    return 0
 
 
 if __name__ == "__main__":

@@ -4991,6 +4991,15 @@ def _transsion_mt6789_overlay_adjust():
 
 _transsion_mt6789_overlay_adjust()
 
+def _x6833b_board_modules():
+    if "x6833b_mt6789_overlay.config" in DEFCONFIG_OVERLAYS.split(" "):
+        mgk_64_kleaf_device_modules.extend([
+            "//x6833b-board/flashlight/flashlights-aw36515:flashlights-aw36515",
+            "//x6833b-board/nfc/pn553:nfc_i2c",
+        ])
+
+_x6833b_board_modules()
+
 def _rs4_lts_adjust():
     # rs4-lts v1 -- itel RS4 6.12-lts out-of-tree modules & cam_cal pruning.
     if "rs4_mt6789_overlay.config" in DEFCONFIG_OVERLAYS:

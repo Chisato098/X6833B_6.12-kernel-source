@@ -38,7 +38,7 @@ phandle() {
 }
 
 check_ufs() {
-    local dtb=$1 infra top reset vemc
+    local dtb=$1 infra top reset vemc rst_node pwrap pmic
     infra=$(phandle "$dtb" infracfg_ao_clk)
     top=$(phandle "$dtb" topckgen_clk)
     reset=$(phandle "$dtb" infracfg_rst)
@@ -51,10 +51,23 @@ check_ufs() {
     [[ $(fdtget -t x "$dtb" "$ufs" clocks) == "$infra 2f $infra 2b $infra 2a $infra 29 $infra 30 $top 27" ]]
     [[ $(fdtget "$dtb" "$ufs" reset-names) == 'hci_rst unipro_rst crypto_rst' ]]
     [[ $(fdtget -t x "$dtb" "$ufs" resets) == "$reset 1 $reset 2 $reset 3" ]]
+    rst_node=$(fdtget "$dtb" /__symbols__ infracfg_rst)
+    [[ $(fdtget "$dtb" "$rst_node" compatible) == ti,syscon-reset ]]
+    [[ $(fdtget -t x "$dtb" "$rst_node" ti,reset-bits) == '120 0 124 0 0 0 1c 130 f 134 f 0 0 1c 140 7 144 7 0 0 1c 150 15 154 15 0 0 1c' ]]
+    pwrap=$(fdtget "$dtb" /__symbols__ pwrap)
+    pmic=$(fdtget "$dtb" /__symbols__ pmic)
+    [[ $(fdtget "$dtb" "$pwrap" compatible) == mediatek,mt6789-pwrap ]]
+    [[ $(fdtget -t x "$dtb" "$pwrap" clocks) == "$infra 1 $infra 0 $top 18 $top 88" ]]
+    [[ $(fdtget "$dtb" "$pmic" compatible) == mediatek,mt6366 ]]
+    [[ $(fdtget -t x "$dtb" "$pmic" interrupt-parent) == "$(phandle "$dtb" pio)" ]]
+    [[ $(fdtget -t u "$dtb" "$pmic" interrupts) == '137 4 137 0' ]]
+    [[ $vemc == "$pmic/"* ]]
+    [[ $(fdtget "$dtb" "${vemc%/*}" compatible) == mediatek,mt6358-regulator ]]
     [[ $(fdtget -t x "$dtb" "$ufs" vcc-supply) == "$(phandle "$dtb" mt6358_vemc_reg)" ]]
     [[ $(fdtget "$dtb" "$vemc" regulator-name) == vemc ]]
     [[ $(fdtget -t u "$dtb" "$vemc" regulator-min-microvolt) == 2900000 ]]
     [[ $(fdtget -t u "$dtb" "$vemc" regulator-max-microvolt) == 3300000 ]]
+    [[ $(fdtget -t u "$dtb" "$vemc" regulator-enable-ramp-delay) == 60 ]]
     fdtget "$dtb" "$vemc" regulator-always-on >/dev/null
 }
 
@@ -64,8 +77,115 @@ check_storage_hosts() {
     [[ $(fdtget "$dtb" /soc/mmc@11240000 status) == okay ]]
 }
 
+check_peripherals() {
+    local dtb=$1 variant=$2 pio nfc irq spi dsi first other bias gate leds pwm target node
+    local label pin name i ep1 ep2 state
+    pio=$(phandle "$dtb" pio)
+    nfc=/soc/i2c@11015000/nfc_nxp@28
+    irq=$nfc
+    spi=/soc/spi1@11010000/touch@0
+    dsi=/soc/dsi@14013000
+    first=$dsi/panel1@0
+    other=$dsi/panel2@1
+    bias=/soc/i2c@1101a000/i2c_lcd_bias@3e
+    gate=/soc/i2c@1101a000/gate_ic@11
+    leds=$(fdtget "$dtb" /__symbols__ mtk_leds)
+    pwm=$(phandle "$dtb" disp_pwm)
+    if [[ $variant == running ]]; then
+        # V908 describes the IRQ separately and names channel 1 panel2@0.
+        irq=${nfc%/*}/irq_nfc
+        other=$dsi/panel2@0
+    fi
+
+    expect() {
+        local actual
+        actual=$(fdtget -t "$3" "$dtb" "$1" "$2")
+        if [[ $actual != "$4" ]]; then
+            echo "$variant: $1 $2: expected '$4', got '$actual'" >&2
+            return 1
+        fi
+    }
+
+    for node in "${nfc%/*}" "${bias%/*}" /soc/i2c@11eb3000; do
+        expect "$node" clock-frequency u 400000
+    done
+    for node in "${bias%/*}" /soc/i2c@11eb3000; do
+        fdtget "$dtb" "$node" mediatek,use-open-drain >/dev/null
+    done
+    expect "$nfc" compatible s nxp,pn544
+    expect "$nfc" reg x 28
+    expect "$nfc" nxp,pn544-irq x "$pio 1 0"
+    expect "$nfc" nxp,pn544-ven x "$pio 2c 0"
+    expect "$nfc" nxp,pn544-fw-dwnld x "$pio a 0"
+    expect "$irq" interrupt-parent x "$pio"
+    expect "$irq" interrupts u '1 4'
+
+    expect "$spi" compatible s 'novatek,NVT-ts-spi tchip,ilitek'
+    expect "$spi" reg u 0
+    expect "$spi" spi-max-frequency u 8000000
+    expect "$spi" novatek,swrst-n8-addr x 3f0fe
+    expect "$spi" novatek,spi-rd-fast-addr x 3f310
+    for name in novatek touch; do
+        expect "$spi" "$name,reset-gpio" x "$pio 98 0"
+        expect "$spi" "$name,irq-gpio" x "$pio 9 0"
+    done
+    expect /touch interrupt-parent x "$pio"
+    expect /touch interrupts u '9 2'
+    expect /soc/dsi_te interrupt-parent x "$pio"
+    expect /soc/dsi_te interrupts u '83 1'
+    expect "$gate" compatible s mediatek,gate-ic-i2c
+    expect "$gate" reg x 11
+    expect "$gate" id u 6
+    expect "$gate" gate-power-gpios x "$pio c 0"
+    expect "$bias" compatible s mediatek,i2c_lcd_bias
+    expect "$bias" reg x 3e
+    expect "$leds" compatible s mediatek,pwm-leds
+    expect "$leds/backlight" pwms x "$pwm 0 99d9"
+    expect "$leds/backlight" pwm-names s lcd-backlight
+    expect "$leds/backlight" max-brightness u 4095
+    expect "$leds/backlight" max-hw-brightness u 4095
+    expect "$first" compatible s nt36672e,fhdp,dsi,vdo,hx,hx,120hz,x6833b
+    expect "$first" reg u 0
+    expect "$other" compatible s ili7807s,fhdp,dsi,vdo,txd,boe,120hz,x6833b
+    expect "$other" reg u 1
+    for node in "$first" "$other"; do
+        expect "$node" reset-gpios x "$pio 55 0"
+        expect "$node" bias-gpios x "$pio 37 0 $pio 38 0 $pio 36 0"
+    done
+    ep1=$dsi/ports/port/endpoint
+    ep2=$first/port/endpoint
+    expect "$ep1" remote-endpoint x "$(fdtget -t x "$dtb" "$ep2" phandle)"
+    expect "$ep2" remote-endpoint x "$(fdtget -t x "$dtb" "$ep1" phandle)"
+
+    i=0
+    for name in lcm_rst_out{0,1}_gpio lcd_bias_enp{0,1}_gpio lcd_bias_enn{0,1}_gpio; do
+        ((++i))
+        case "$name" in
+            lcm_rst*) pin=5500 ;;
+            lcd_bias_enp*) pin=3700 ;;
+            lcd_bias_enn*) pin=3800 ;;
+        esac
+        node="$(fdtget "$dtb" /__symbols__ pio)/$name"
+        expect "$node/pins_cmd_dat" pinmux x "$pin"
+        if ((i % 2)); then state=output-low; else state=output-high; fi
+        fdtget "$dtb" "$node/pins_cmd_dat" "$state" >/dev/null
+        target=$(fdtget -t x "$dtb" "$node" phandle)
+        for label in mtkfb dispsys_config; do
+            expect "$(fdtget "$dtb" /__symbols__ "$label")" "pinctrl-$i" x "$target"
+        done
+    done
+    if [[ $variant == merged ]]; then
+        expect "$spi" firmware-name s novatek_ts_fw.bin
+        expect "$first" infinix,lcd-bias x "$(fdtget -t x "$dtb" "$bias" phandle)"
+        for node in "$nfc" "$spi" /touch "$first" "$other" "$bias" "$leds" /soc/dsi_te; do
+            expect "$node" status s disabled
+        done
+    fi
+}
+
 check_ufs "$merged"
 check_storage_hosts "$merged"
+check_peripherals "$merged" merged
 if [[ -n $stock ]]; then
     python3 "$root/x6833b/gauge-source.py" "$stock" > "$tmp/stock-gauge.dtsi"
     cmp "$tmp/stock-gauge.dtsi" "$dts/mediatek/x6833b_gauge.dtsi"
@@ -74,5 +194,6 @@ fi
 if [[ -n $running ]]; then
     check_ufs "$running"
     check_storage_hosts "$running"
+    check_peripherals "$running" running
 fi
-echo 'X6833B overlay, fuel gauge, and UFS and MMC bindings validated.'
+echo 'X6833B overlay, fuel gauge, storage, panel, backlight, touch and NFC bindings validated.'

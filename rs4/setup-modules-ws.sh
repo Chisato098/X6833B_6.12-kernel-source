@@ -74,6 +74,10 @@ ln -sfn "$MWS/ack-6.12.38" kernel-6.12
 ln -sfn "$SRC/kernel_device_modules-6.12" kernel_device_modules-6.12
 ln -sfn "$SRC/vendor/mediatek/kernel_modules" vendor/mediatek/kernel_modules
 
+if [[ " ${X6833B_BSP_OVERLAYS:-} " == *" x6833b_mt6789_overlay.config "* ]]; then
+  bash "$SRC/rs4/x6833b-board.sh" "$MWS"
+fi
+
 mkdir -p out/rs4/KERNEL_OBJ
 python3 kernel_device_modules-6.12/scripts/gen_build_config.py --kernel-defconfig mediatek-bazel_defconfig \
   --kernel-defconfig-overlays "${X6833B_BSP_OVERLAYS:-entry_level.config rs4_mt6789_overlay.config}" --kernel-build-config-overlays "" \

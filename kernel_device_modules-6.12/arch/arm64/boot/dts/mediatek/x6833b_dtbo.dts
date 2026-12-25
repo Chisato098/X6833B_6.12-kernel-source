@@ -38,6 +38,8 @@
 &i2c9 {
 	#address-cells = <1>;
 	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
 
 	strobe_main@63 {
 		compatible = "awinic,aw36515", "mediatek,strobe_main";
@@ -62,3 +64,4 @@
 };
 
 #include "x6833b_gauge.dtsi"
+#include "x6833b_peripherals.dtsi"

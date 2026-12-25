@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* X6833B Android 14 V908. Keep pending peripherals quiescent during bring-up. */
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&i2c3 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc_nxp@28 {
+		compatible = "nxp,pn544";
+		reg = <0x28>;
+		nxp,pn544-irq = <&pio 1 GPIO_ACTIVE_HIGH>;
+		nxp,pn544-ven = <&pio 44 GPIO_ACTIVE_HIGH>;
+		nxp,pn544-fw-dwnld = <&pio 10 GPIO_ACTIVE_HIGH>;
+		/* V908's separate irq_nfc node described this same line. */
+		interrupt-parent = <&pio>;
+		interrupts = <1 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+};
+
+&spi1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	touch@0 {
+		compatible = "novatek,NVT-ts-spi", "tchip,ilitek";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		novatek,swrst-n8-addr = <0x3f0fe>;
+		novatek,spi-rd-fast-addr = <0x3f310>;
+		novatek,reset-gpio = <&pio 152 GPIO_ACTIVE_HIGH>;
+		novatek,irq-gpio = <&pio 9 GPIO_ACTIVE_HIGH>;
+		touch,reset-gpio = <&pio 152 GPIO_ACTIVE_HIGH>;
+		touch,irq-gpio = <&pio 9 GPIO_ACTIVE_HIGH>;
+		firmware-name = "novatek_ts_fw.bin";
+		status = "disabled";
+	};
+};
+
+&touch {
+	interrupt-parent = <&pio>;
+	interrupts = <9 IRQ_TYPE_EDGE_FALLING>;
+	status = "disabled";
+};
+
+&i2c6 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+	/* The MT6789 base already supplies gate_ic@11 (RT4831, GPIO 12). */
+	x6833b_lcd_bias: i2c_lcd_bias@3e {
+		compatible = "mediatek,i2c_lcd_bias";
+		reg = <0x3e>;
+		status = "disabled";
+	};
+};
+
+&mtk_leds {
+	compatible = "mediatek,pwm-leds";
+	status = "disabled";
+
+	backlight {
+		led_mode = <5>;
+		pwm_config = <3 0 0 0 0>;
+		pwms = <&disp_pwm 0 39385>;
+		pwm-names = "lcd-backlight";
+		max-brightness = <4095>;
+		max-hw-brightness = <4095>;
+	};
+};
+
+&pio {
+	x6833b_disp_default: dispdefault {};
+	x6833b_rst_low: lcm_rst_out0_gpio {
+		pins_cmd_dat { pinmux = <0x5500>; slew-rate = <1>; output-low; };
+	};
+	x6833b_rst_high: lcm_rst_out1_gpio {
+		pins_cmd_dat { pinmux = <0x5500>; slew-rate = <1>; output-high; };
+	};
+	x6833b_enp_low: lcd_bias_enp0_gpio {
+		pins_cmd_dat { pinmux = <0x3700>; slew-rate = <1>; output-low; };
+	};
+	x6833b_enp_high: lcd_bias_enp1_gpio {
+		pins_cmd_dat { pinmux = <0x3700>; slew-rate = <1>; output-high; };
+	};
+	x6833b_enn_low: lcd_bias_enn0_gpio {
+		pins_cmd_dat { pinmux = <0x3800>; slew-rate = <1>; output-low; };
+	};
+	x6833b_enn_high: lcd_bias_enn1_gpio {
+		pins_cmd_dat { pinmux = <0x3800>; slew-rate = <1>; output-high; };
+	};
+	x6833b_te: lcm_dsi_te {
+		pins_cmd_dat { pinmux = <0x5301>; };
+	};
+};
+
+/* Keep the 6.12 helper options. The 5.10 helper-value array is positional. */
+#define X6833B_DISP_PINS \
+	pinctrl-names = "dispdefault", "lcm_rst_out0_gpio", "lcm_rst_out1_gpio", \
+			"lcd_bias_enp0_gpio", "lcd_bias_enp1_gpio", \
+			"lcd_bias_enn0_gpio", "lcd_bias_enn1_gpio", "mode_te_te"; \
+	pinctrl-0 = <&x6833b_disp_default>; \
+	pinctrl-1 = <&x6833b_rst_low>; \
+	pinctrl-2 = <&x6833b_rst_high>; \
+	pinctrl-3 = <&x6833b_enp_low>; \
+	pinctrl-4 = <&x6833b_enp_high>; \
+	pinctrl-5 = <&x6833b_enn_low>; \
+	pinctrl-6 = <&x6833b_enn_high>; \
+	pinctrl-7 = <&x6833b_te>
+
+&mtkfb {
+	X6833B_DISP_PINS;
+};
+
+&dispsys_config {
+	X6833B_DISP_PINS;
+};
+#undef X6833B_DISP_PINS
+
+&dsi_te {
+	interrupt-parent = <&pio>;
+	interrupts = <83 IRQ_TYPE_EDGE_RISING>;
+	status = "disabled";
+};
+
+&dsi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel1@0 {
+		compatible = "nt36672e,fhdp,dsi,vdo,hx,hx,120hz,x6833b";
+		reg = <0>;
+		reset-gpios = <&pio 85 GPIO_ACTIVE_HIGH>;
+		bias-gpios = <&pio 55 GPIO_ACTIVE_HIGH>, <&pio 56 GPIO_ACTIVE_HIGH>,
+			     <&pio 54 GPIO_ACTIVE_HIGH>;
+		infinix,lcd-bias = <&x6833b_lcd_bias>;
+		status = "disabled";
+
+		port {
+			x6833b_panel_in: endpoint {
+				remote-endpoint = <&x6833b_dsi_out>;
+			};
+		};
+	};
+
+	/* Alternate SKU: the running V908 graph selects the channel 0 HX panel. */
+	panel2@1 {
+		compatible = "ili7807s,fhdp,dsi,vdo,txd,boe,120hz,x6833b";
+		reg = <1>;
+		reset-gpios = <&pio 85 GPIO_ACTIVE_HIGH>;
+		bias-gpios = <&pio 55 GPIO_ACTIVE_HIGH>, <&pio 56 GPIO_ACTIVE_HIGH>,
+			     <&pio 54 GPIO_ACTIVE_HIGH>;
+		infinix,lcd-bias = <&x6833b_lcd_bias>;
+		status = "disabled";
+	};
+
+	ports {
+		port {
+			x6833b_dsi_out: endpoint {
+				remote-endpoint = <&x6833b_panel_in>;
+			};
+		};
+	};
+};

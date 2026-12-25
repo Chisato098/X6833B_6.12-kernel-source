@@ -1,11 +1,14 @@
 """Exercise the BSP report with relocatable AArch64 ELF fixtures."""
 
 import runpy
+import struct
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from module_abi import (SIGNATURE, check_versions, kernel_certificate, parse_versions,
+                        read_symvers, split_signature, verify_signatures)
 
 REPORT = runpy.run_path(str(Path(__file__).with_name("report-bsp.py")))
 MAGIC = "6.12.121-x6833b-bsp SMP preempt mod_unload modversions aarch64"
@@ -61,6 +64,77 @@ class BspReportTest(unittest.TestCase):
         self.module("staging", "phy-mtk-ufs.ko")
         _, errors = self.dependency_order()
         self.assertIn("phy_mtk_ufs: built copies disagree on dependencies", errors)
+
+    def test_imports_both_version_formats(self):
+        base = struct.pack("<Q56s", 42, b"module_layout")
+        long_name = "x" * 70
+        names = b"module_layout\0" + long_name.encode() + b"\0\0"
+        crcs = struct.pack("<II", 42, 1234)
+        for basic in (base, b""):
+            self.assertEqual(parse_versions(basic, names, crcs),
+                             {"module_layout": 42, long_name: 1234})
+        for args in ((base[:-1], b"", b""), (base, names, crcs[:4]),
+                     (base, names, struct.pack("<II", 43, 1234)), (b"", b"", b"")):
+            with self.assertRaises(ValueError):
+                parse_versions(*args)
+
+    def test_versions_use_only_actual_providers(self):
+        symvers = self.root / "Module.symvers"
+        symvers.write_text("0x1234 module_layout vmlinux EXPORT_SYMBOL\n"
+                           "0x5678 foo missing/provider EXPORT_SYMBOL_GPL\n")
+        versions = read_symvers(symvers)
+        self.assertNotIn("foo", versions)
+
+        def build(name, extra, depends=()):
+            path = self.root / f"{name}.ko"
+            asm = '.section __versions,"a"\n.quad 0x1234\n.asciz "module_layout"\n.balign 64\n' + extra
+            subprocess.run(["clang", "--target=aarch64-linux-gnu", "-x", "assembler", "-c", "-",
+                            "-o", path], check=True, input=asm, text=True)
+            return REPORT["Module"](path, MAGIC, depends)
+
+        provider = build("source", '.section __kcrctab_gpl,"a"\n__crc_foo:\n.long 0x5678\n')
+        use = '.quad 0x5678\n.asciz "foo"\n.balign 64\n.text\nbl foo\n'
+        consumer = build("sink", use, ("source",))
+        self.assertEqual(check_versions([provider, consumer], versions), (3, []))
+        self.assertIn("no preceding provider", check_versions([consumer], versions)[1][0])
+        undeclared = build("undeclared", use)
+        self.assertIn("undeclared dependency", check_versions([provider, undeclared], versions)[1][0])
+        mismatch = build("wrong", use.replace("0x5678", "0x7777"), ("source",))
+        self.assertIn("needs 0x00007777", check_versions([provider, mismatch], versions)[1][0])
+        unversioned = build("unversioned", '.text\nbl foo\n')
+        self.assertIn("unversioned imports", check_versions([provider, unversioned], versions)[1][0])
+
+    def test_kernel_signer_and_module_content(self):
+        key, cert, der = (self.root / n for n in ("test.key", "test.pem", "test.x509"))
+        subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-subj", "/CN=temporary BSP test/", "-days", "1", "-out", cert,
+                        "-keyout", key], check=True, stderr=subprocess.PIPE)
+        subprocess.run(["openssl", "x509", "-in", cert, "-outform", "DER", "-out", der], check=True)
+        # Recreate only the public certificate layout of certs/system_certificates.S.
+        vmlinux, system_map = self.root / "vmlinux", self.root / "System.map"
+        asm = ('.section .rodata,"a"\n.globl system_certificate_list\nsystem_certificate_list:\n'
+               f'.incbin "{der}"\n.balign 8\n.globl module_cert_size\nmodule_cert_size:\n'
+               '.quad module_cert_size - system_certificate_list\n')
+        subprocess.run(["clang", "-nostdlib", "-static", "-Wl,-e,system_certificate_list",
+                        "-x", "assembler", "-", "-o", vmlinux], input=asm, text=True, check=True)
+        with system_map.open("wb") as out:
+            subprocess.run(["nm", vmlinux], check=True, stdout=out)
+        public = kernel_certificate(vmlinux, system_map)
+        self.assertTrue(public.startswith(der.read_bytes()))
+        body = b"test module contents"
+        sig = subprocess.run(["openssl", "cms", "-sign", "-binary", "-noattr", "-nocerts",
+                              "-signer", cert, "-inkey", key, "-outform", "DER"],
+                             input=body, check=True, stdout=subprocess.PIPE).stdout
+        trailer = sig + struct.pack(">8sI", b"\0\0\2", len(sig)) + SIGNATURE
+        module = self.root / "gki.ko"
+        module.write_bytes(body + trailer)
+        verify_signatures([module], public)
+        module.write_bytes(body + b"different" + trailer)
+        with self.assertRaises(ValueError):
+            verify_signatures([module], public)
+        for invalid in (body, body + SIGNATURE, trailer):
+            with self.assertRaises(ValueError):
+                split_signature(invalid)
 
 
 if __name__ == "__main__":
