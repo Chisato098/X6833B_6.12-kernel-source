@@ -24,7 +24,8 @@ make O="$out" gki_defconfig
 scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" arch/arm64/configs/x6833b_ci.fragment
 make O="$out" olddefconfig
 for value in 'CONFIG_ARM64=y' 'CONFIG_MODULES=y' 'CONFIG_MODVERSIONS=y' \
-    'CONFIG_MODULE_SIG_ALL=y' 'CONFIG_GENKSYMS=y' '# CONFIG_KSU is not set'; do
+    'CONFIG_MODULE_SIG_ALL=y' 'CONFIG_GENKSYMS=y' 'CONFIG_CPU_FREQ_GOV_REFLEX=y' \
+    '# CONFIG_KSU is not set'; do
     grep -Fxq "$value" "$out/.config" || { echo "Missing config: $value" >&2; exit 1; }
 done
 make -j"${JOBS:-$(nproc)}" O="$out" Image.gz modules
