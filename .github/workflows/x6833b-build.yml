@@ -1,0 +1,73 @@
+name: X6833B Linux 6.12 development build
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules_repository:
+        description: 'Board modules repository (owner/name); leave empty for kernel and DT only'
+        type: string
+        required: false
+      modules_commit:
+        description: 'Full 40-character Git SHA from the board modules repository'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  development:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      LLVM: '-19'
+      DTS_CPP: clang-19
+    steps:
+      - name: Check out kernel source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: kernel
+
+      - name: Validate module repository and commit
+        env:
+          MODULES_REPO: ${{ inputs.modules_repository }}
+          MODULES_COMMIT: ${{ inputs.modules_commit }}
+        run: |
+          if [[ -z "$MODULES_REPO" && -z "$MODULES_COMMIT" ]]; then exit 0; fi
+          [[ "$MODULES_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$MODULES_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]] || {
+            echo 'Supply both an owner/name repository and a full 40-character Git SHA.' >&2
+            exit 1
+          }
+
+      - name: Check out pinned board modules
+        if: ${{ inputs.modules_repository != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.modules_repository }}
+          ref: ${{ inputs.modules_commit }}
+          token: ${{ secrets.X6833B_MODULES_TOKEN || github.token }}
+          persist-credentials: false
+          path: board-modules
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang-19 lld-19 llvm-19 make bc bison flex device-tree-compiler \
+            libelf-dev libssl-dev libzstd-dev openssl kmod cpio rsync zstd
+
+      - name: Build kernel and selected modules
+        env:
+          MODULES_REPO: ${{ inputs.modules_repository }}
+        run: |
+          args=()
+          if [[ -n "$MODULES_REPO" ]]; then args+=("$GITHUB_WORKSPACE/board-modules"); fi
+          kernel/x6833b/build-development.sh "$RUNNER_TEMP/x6833b-out" "$GITHUB_WORKSPACE/dist" "${args[@]}"
+
+      - name: Upload development artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6833b-6.12-development
+          path: dist/
+          if-no-files-found: error

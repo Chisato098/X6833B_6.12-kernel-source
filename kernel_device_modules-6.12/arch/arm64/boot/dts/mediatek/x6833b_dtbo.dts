@@ -1,0 +1,55 @@
+/dts-v1/;
+/plugin/;
+
+/* Initial X6833B overlay, derived from the V908 partition device trees. */
+&{/} {
+	model-external-name = "Infinix X6833B";
+};
+
+&pio {
+	x6833b_aw_default: aw36515default {};
+
+	x6833b_aw_high: aw36515hwen_high {
+		pins_cmd_dat {
+			pinmux = <0x9d00>;
+			slew-rate = <1>;
+			output-high;
+		};
+	};
+
+	x6833b_aw_low: aw36515hwen_low {
+		pins_cmd_dat {
+			pinmux = <0x9d00>;
+			slew-rate = <1>;
+			output-low;
+		};
+	};
+};
+
+&i2c9 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	strobe_main@63 {
+		compatible = "awinic,aw36515", "mediatek,strobe_main";
+		reg = <0x63>;
+		status = "okay";
+	};
+};
+
+&odm {
+	flashlight {
+		compatible = "mediatek,flashlight_core";
+	};
+
+	flashlights_aw36515 {
+		compatible = "mediatek,flashlights_aw36515";
+		pinctrl-names = "aw36515default", "aw36515hwen_high", "aw36515hwen_low";
+		pinctrl-0 = <&x6833b_aw_default>;
+		pinctrl-1 = <&x6833b_aw_high>;
+		pinctrl-2 = <&x6833b_aw_low>;
+		status = "okay";
+	};
+};
+
+#include "x6833b_gauge.dtsi"

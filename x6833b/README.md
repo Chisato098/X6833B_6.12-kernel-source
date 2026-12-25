@@ -1,0 +1,22 @@
+# Infinix X6833B Linux 6.12 development port
+
+This branch starts at `RapStuff/android_kernel_tecno_mt6789@53dbd6ba4b2c635a96ecb40e736e121e31a0d14b` (Linux 6.12.121). The X6833B device data was read from slot `_a` on V908, Android 14, MT6789. Raw images, the running device tree, and vendor binaries remain outside this repository.
+
+| KJ7 reference | X6833B adaptation |
+| --- | --- |
+| `94114ef76746` (board DTBO) | `x6833b_dtbo.dts` targets the MT6789 6.12 base and adds the X6833B AW36515 I²C and pinctrl nodes. |
+| `a67d2deac9f6` (fuel gauge) | `x6833b_gauge.dtsi` uses the profiles from the X6833B `vendor_boot` DTB, preserving the 6.12 gauge's binding and phandles. |
+| `bd561bfbc3dd` (GKI fragment and board identification) | The development workflow uses `x6833b_ci.fragment` and sets `model-external-name` to `Infinix X6833B`. The workflow disables KernelSU and uses its own development configuration. |
+| `d7a2f3f55dde` and `53dbd6ba4b2c` (KJ7 cameras) | The branch retains the KJ7 history. X6833B's sensor list, power sequences and EEPROM integration still need a device-specific port. |
+
+## GitHub Actions
+
+Run **X6833B Linux 6.12 development build** from the Actions tab. For the kernel and device trees alone, leave both inputs empty. To include the companion modules, supply its `owner/repo` and full commit SHA. A private companion repository requires an `X6833B_MODULES_TOKEN` Actions secret with read access to that repository.
+
+The workflow uses Ubuntu 24.04 and LLVM 19. It builds the GKI-based development kernel and tests application of the board overlay to the MediaTek 6.12 base. With the companion repository, it also builds the AW36515 and its MediaTek flashlight core using the same kernel configuration and symbol versions. It does not run the full MediaTek Kleaf BSP build or assemble Android boot images.
+
+## Validation and remaining work
+
+`x6833b/check-dt.sh OUTPUT_DIR [STOCK_BASE_DTB]` compiles the DTB and DTBO and checks the merged device tree. Pass the extracted X6833B stock DTB to also verify the generated gauge source.
+
+The active panel on the inspected phone is NT36672E (1080 × 2460); stock also ships ILI7807S. Both X6833B panel drivers, Transsion touch and Goodix variants, NXP NFC, camera, and the Android first-stage and vendor module lists still need integration and testing. The stock overlay references `hvdcp20` and `tc30`, which have no corresponding labels in the 6.12 base. Charger policy and the SC8548/RT9471 bindings are pending review. The overlay only enables the X6833B peripherals listed above as implemented. A successful workflow run produces development artifacts; they are unsuitable for flashing to either slot.
