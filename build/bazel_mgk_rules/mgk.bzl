@@ -42,6 +42,9 @@ _X6833B_ACK_BASE_MODULES = [
     "drivers/block/zram/zram.ko",
     "drivers/bluetooth/hci_uart.ko",
     "drivers/net/usb/cdc_ether.ko",
+    # Both import GKI-private usbnet_cdc_* symbols from cdc_ether.
+    "drivers/net/usb/cdc_ncm.ko",
+    "drivers/net/usb/r8153_ecm.ko",
     "drivers/usb/class/cdc-acm.ko",
     "drivers/usb/serial/usbserial.ko",
     "fs/netfs/netfs.ko",

@@ -1,5 +1,5 @@
 # Kleaf (AOSP kernel/build) 78aac6a9 (2025-05-30) -> the copy in the Samsung SM-A175F kernel drop that MediaTek's
-# mgk_64_k612 rules were built with: these six hunks are the whole difference (blob-compared against the AOSP
+# mgk_64_k612 rules were built with. The first six hunks reproduce the drop (blob-compared against the AOSP
 # history, best of 1,878 commits since 2025; the drop also omits two test .gitignore files). Apache-2.0.
 diff --git a/BUILD.bazel b/BUILD.bazel
 index 62e18d5c..bb10f7bf 100644
@@ -93,3 +93,24 @@ index 5f2e08fe..8b030ff0 100644
              echo 'source "'"${{mod_kconfig_rel}}"'"' >> ${{kconfig_ext_dir}}/Kconfig.ext
          done
      )
+# X6833B: preserve signed GKI modules whose names end with a different module name.
+diff --git a/kleaf/impl/kernel_build.bzl b/kleaf/impl/kernel_build.bzl
+--- a/kleaf/impl/kernel_build.bzl
++++ b/kleaf/impl/kernel_build.bzl
+@@ -2779,5 +2779,11 @@ def _repack_modules_staging_archive(
+-        # Filter out device-customized modules that has the same name as GKI modules
+-        base_modules=$(tar tf {base_archive} | grep '[.]ko$' || true)
+-        for module in $(cat {all_module_basenames_file}); do
+-          base_modules=$(echo "${{base_modules}}" | grep -v "${{module}}"'$' || true)
+-        done
++        # Compare whole basenames. A kunit.ko override must not remove wrapfd_kunit.ko.
++        declare -A overridden=()
++        while IFS= read -r module; do
++            if [[ -n "$module" ]]; then overridden["$module"]=1; fi
++        done < {all_module_basenames_file}
++        base_modules=$(tar tf {base_archive} | while IFS= read -r path; do
++            name=${{path##*/}}
++            if [[ "$name" == *.ko && -z "${{overridden[$name]:-}}" ]]; then
++                echo "$path"
++            fi
++        done)

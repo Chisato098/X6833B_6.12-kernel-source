@@ -34,6 +34,19 @@ class BspReportTest(unittest.TestCase):
         modules = REPORT["inventory"]([self.root / "dist", self.root / "staging"])
         return REPORT["dependency_order"](["ufs_mediatek_dbg", "phy_mtk_ufs"], modules, MAGIC)
 
+    def test_gki_base_selection(self):
+        # Keep the USB consumers with their signed provider. The two shorter
+        # module names below still come from the MediaTek build.
+        paths = REPORT["signed_gki_paths"]()
+        names = {Path(p).name for p in paths}
+        self.assertEqual(len(names), len(paths))
+        self.assertTrue({"cdc_ether.ko", "cdc_ncm.ko", "r8153_ecm.ko",
+                         "wrapfd_kunit.ko", "ieee802154_6lowpan.ko"} <= names)
+        self.assertFalse({"kunit.ko", "6lowpan.ko"} & names)
+        base = (Path(__file__).resolve().parents[1] / "modules.bzl").read_text()
+        for path in paths:
+            self.assertIn(f'"{path}"', base)
+
     def test_transitive_dependencies_across_dist_and_staging(self):
         self.module("dist", "ufs-mediatek-dbg.ko", "ufs_mediatek_mod")
         self.module("dist", "ufs-mediatek-mod.ko", "ufshcd_core,phy_mtk_ufs")
