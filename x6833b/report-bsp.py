@@ -26,6 +26,15 @@ STORAGE_ROOTS = (
     "mt6397", "mt6358-regulator", "phy-mtk-ufs", "rpmb", "ufs-mediatek-dbg",
     "ufs-mediatek-mod",
 )
+# V908 mounts /, /vendor, /vendor_dlkm and /odm_dlkm as EROFS, /metadata as
+# ext4 and /data as compressed F2FS with inline encryption and fs-verity.
+BOOT_CONFIG = (
+    "ARM64", "MODULES", "MODVERSIONS", "BLK_DEV_INITRD", "RD_LZ4", "EFI_PARTITION",
+    "SCSI", "BLK_DEV_SD", "SCSI_UFSHCD", "SCSI_UFSHCD_PLATFORM", "SCSI_UFS_CRYPTO",
+    "BLK_DEV_DM", "DM_VERITY", "DM_DEFAULT_KEY", "BLK_INLINE_ENCRYPTION", "FS_ENCRYPTION",
+    "FS_ENCRYPTION_INLINE_CRYPT", "FS_VERITY", "EROFS_FS", "EROFS_FS_SECURITY", "EROFS_FS_ZIP",
+    "EXT4_FS", "EXT4_FS_SECURITY", "F2FS_FS", "F2FS_FS_SECURITY", "F2FS_FS_COMPRESSION",
+)
 DEVELOPMENT_ROOTS = ("flashlight", "flashlights-aw36515", "nfc_i2c")
 BOARD_ROOTS = DEVELOPMENT_ROOTS + ("panel-x6833b", "x6833b-nvt")
 BOARD_COMPATIBLES = {
@@ -201,6 +210,22 @@ def check_group(label, roots, modules, magic, versions, bundle):
     (bundle / f"{label}.order").write_text("".join(f"{m.path.name}\n" for m in selected))
 
 
+def check_boot_config(config):
+    required = {f"CONFIG_{key}=y" for key in BOOT_CONFIG}
+    missing = sorted(required.difference(config))
+    if missing:
+        raise ValueError("missing built-in V908 options: " + ", ".join(missing))
+
+
+def check_image(path, release, cert):
+    with gzip.open(path, "rb") as stream:
+        image = stream.read()
+    if image[56:60] != b"ARM\x64" or f"Linux version {release} ".encode() not in image:
+        raise ValueError(f"{path} is not an arm64 kernel for {release}")
+    if not cert or cert not in image:
+        raise ValueError(f"{path} does not contain the module certificate")
+
+
 def check_development(dist):
     from module_abi import check_versions, read_symvers, verify_signatures
 
@@ -220,7 +245,10 @@ def check_development(dist):
     count, errors = check_versions(selected, read_symvers(dist / "kernel.Module.symvers"))
     if errors:
         raise ValueError("\n".join(errors))
-    verify_signatures([m.path for m in selected], (dist / "module-cert.x509").read_bytes())
+    cert = (dist / "module-cert.x509").read_bytes()
+    check_image(dist / "Image.gz", release, cert)
+    check_boot_config((dist / "kernel.config").read_text().splitlines())
+    verify_signatures([m.path for m in selected], cert)
     print(f"{release}: {len(selected)} signed development modules, {count} matching symbol versions")
 
 
@@ -237,17 +265,8 @@ def bundle_bsp(dist, stage, modules, magic, lists, bundle):
     cert = kernel_certificate(base / "vmlinux", base / "System.map")
     bundle.mkdir(parents=True, exist_ok=False)
     (bundle / "module-cert.x509").write_bytes(cert)
-    with gzip.open(base / "Image.gz", "rb") as stream:
-        image = stream.read()
-    if image[56:60] != b"ARM\x64" or f"Linux version {release} ".encode() not in image:
-        raise ValueError(f"Image.gz is not an arm64 kernel for {release}")
-    if cert not in image:
-        raise ValueError("Image.gz does not contain the vmlinux module certificate")
-    config = (base / "kernel_aarch64_dot_config").read_text().splitlines()
-    for key in ("ARM64", "MODULES", "MODVERSIONS", "SCSI_UFSHCD", "SCSI_UFSHCD_PLATFORM",
-                "SCSI_UFS_CRYPTO", "BLK_DEV_DM", "DM_VERITY", "DM_DEFAULT_KEY", "F2FS_FS", "EXT4_FS"):
-        if f"CONFIG_{key}=y" not in config:
-            raise ValueError(f"missing early boot option CONFIG_{key}=y")
+    check_image(base / "Image.gz", release, cert)
+    check_boot_config((base / "kernel_aarch64_dot_config").read_text().splitlines())
     signed = [stage / "lib/modules" / release / "kernel" / path for path in signed_gki_paths()]
     for path in signed:
         mod = read_module(path)

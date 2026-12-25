@@ -1,5 +1,6 @@
 """Exercise the BSP report with relocatable AArch64 ELF fixtures."""
 
+import gzip
 import runpy
 import struct
 import subprocess
@@ -33,6 +34,23 @@ class BspReportTest(unittest.TestCase):
     def dependency_order(self):
         modules = REPORT["inventory"]([self.root / "dist", self.root / "staging"])
         return REPORT["dependency_order"](["ufs_mediatek_dbg", "phy_mtk_ufs"], modules, MAGIC)
+
+    def test_boot_filesystems_and_image(self):
+        config = {f"CONFIG_{key}=y" for key in REPORT["BOOT_CONFIG"]}
+        check = REPORT["check_boot_config"]
+        check(config)
+        for option in ("EROFS_FS", "FS_ENCRYPTION_INLINE_CRYPT", "SCSI_UFS_CRYPTO", "F2FS_FS_COMPRESSION"):
+            with self.assertRaisesRegex(ValueError, option):
+                check(config - {f"CONFIG_{option}=y"} | {f"CONFIG_{option}=m"})
+        path = self.root / "Image.gz"
+        release = MAGIC.split()[0]
+        cert = b"test public certificate"
+        path.write_bytes(gzip.compress(bytes(56) + b"ARM\x64" + f"Linux version {release} ".encode() + cert))
+        check_image = REPORT["check_image"]
+        check_image(path, release, cert)
+        for bad_release, bad_cert in [(release + "x", cert), (release, b"other"), (release, b"")]:
+            with self.assertRaises(ValueError):
+                check_image(path, bad_release, bad_cert)
 
     def test_board_aliases_and_panel_extension(self):
         self.assertNotIn("panel-x6833b", REPORT["DEVELOPMENT_ROOTS"])
