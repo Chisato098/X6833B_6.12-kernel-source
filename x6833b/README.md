@@ -11,7 +11,7 @@ This branch starts at `RapStuff/android_kernel_tecno_mt6789@53dbd6ba4b2c635a96ec
 
 ## GitHub Actions
 
-Run **X6833B Linux 6.12 development build** from the Actions tab. For the kernel and device trees alone, leave both inputs empty. To include the companion modules, supply its `owner/repo` and full commit SHA. A private companion repository requires an `X6833B_MODULES_TOKEN` Actions secret with read access to that repository.
+Changes to the build workflow or X6833B development files on `x6833b-6.12` trigger **X6833B Linux 6.12 development build** with the companion modules commit pinned in the workflow. To run it from the Actions tab, leave both inputs empty for a kernel and device-tree build or supply the companion repository's `owner/repo` and full commit SHA. A private companion repository requires an `X6833B_MODULES_TOKEN` Actions secret with read access to that repository.
 
 The workflow uses Ubuntu 24.04 and LLVM 19. It builds the GKI-based development kernel and tests application of the board overlay to the MediaTek 6.12 base. With the companion repository, it also builds the AW36515 and its MediaTek flashlight core using the same kernel configuration and symbol versions. It does not run the full MediaTek Kleaf BSP build or assemble Android boot images.
 

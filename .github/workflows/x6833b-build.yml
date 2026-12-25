@@ -1,6 +1,13 @@
 name: X6833B Linux 6.12 development build
 
 on:
+  push:
+    branches: [x6833b-6.12]
+    paths:
+      - .github/workflows/x6833b-build.yml
+      - x6833b/**
+      - arch/arm64/configs/x6833b_ci.fragment
+      - kernel_device_modules-6.12/arch/arm64/boot/dts/mediatek/x6833b_*
   workflow_dispatch:
     inputs:
       modules_repository:
@@ -22,6 +29,8 @@ jobs:
     env:
       LLVM: '-19'
       DTS_CPP: clang-19
+      MODULES_REPO: ${{ github.event_name == 'push' && 'Chisato098/X6833B_6.12-kernel-modules' || inputs.modules_repository }}
+      MODULES_COMMIT: ${{ github.event_name == 'push' && 'fdbb6ee732ca3ad8e2aa8e5cfd8e0813f6014393' || inputs.modules_commit }}
     steps:
       - name: Check out kernel source
         uses: actions/checkout@v4
@@ -30,9 +39,6 @@ jobs:
           path: kernel
 
       - name: Validate module repository and commit
-        env:
-          MODULES_REPO: ${{ inputs.modules_repository }}
-          MODULES_COMMIT: ${{ inputs.modules_commit }}
         run: |
           if [[ -z "$MODULES_REPO" && -z "$MODULES_COMMIT" ]]; then exit 0; fi
           [[ "$MODULES_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$MODULES_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]] || {
@@ -41,11 +47,11 @@ jobs:
           }
 
       - name: Check out pinned board modules
-        if: ${{ inputs.modules_repository != '' }}
+        if: ${{ env.MODULES_REPO != '' }}
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.modules_repository }}
-          ref: ${{ inputs.modules_commit }}
+          repository: ${{ env.MODULES_REPO }}
+          ref: ${{ env.MODULES_COMMIT }}
           token: ${{ secrets.X6833B_MODULES_TOKEN || github.token }}
           persist-credentials: false
           path: board-modules
@@ -58,8 +64,6 @@ jobs:
             libelf-dev libssl-dev libzstd-dev openssl kmod cpio rsync zstd
 
       - name: Build kernel and selected modules
-        env:
-          MODULES_REPO: ${{ inputs.modules_repository }}
         run: |
           args=()
           if [[ -n "$MODULES_REPO" ]]; then args+=("$GITHUB_WORKSPACE/board-modules"); fi
