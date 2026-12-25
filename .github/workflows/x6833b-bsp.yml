@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: x6833b-bsp-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   mtk6789:
     runs-on: ubuntu-24.04
@@ -46,6 +50,8 @@ jobs:
 
       - name: Validate X6833B overlay and stock module lists
         run: |
+          test -s rs4/kleaf-78aac6a9-mtk.patch
+          test -s rs4/kernel-6.12-gen5-lists.patch
           mkdir -p "$RUNNER_TEMP/x6833b-report"
           x6833b/check-dt.sh "$RUNNER_TEMP/x6833b-report/device-tree"
           python3 x6833b/report-bsp.py --check-inventory | tee "$RUNNER_TEMP/x6833b-report/stock-inventory.txt"

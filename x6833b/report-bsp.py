@@ -30,7 +30,7 @@ def inventory(dist, names):
         if path.name not in names or "unstripped" in path.relative_to(dist).parts:
             continue
         data = path.read_bytes()
-        if data[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", data, 18)[0] != 183:
+        if len(data) < 20 or data[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", data, 18)[0] != 183:
             continue
         release = RELEASE.search(data)
         if release:

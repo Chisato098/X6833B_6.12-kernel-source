@@ -1,0 +1,95 @@
+# Kleaf (AOSP kernel/build) 78aac6a9 (2025-05-30) -> the copy in the Samsung SM-A175F kernel drop that MediaTek's
+# mgk_64_k612 rules were built with: these six hunks are the whole difference (blob-compared against the AOSP
+# history, best of 1,878 commits since 2025; the drop also omits two test .gitignore files). Apache-2.0.
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 62e18d5c..bb10f7bf 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -419,6 +419,9 @@ py_binary(
+     name = "abi_verify_ksymtab",
+     srcs = ["abi/verify_ksymtab.py"],
+     main = "abi/verify_ksymtab.py",
++    data = [
++        "abi/abi_greylist",
++    ],
+     visibility = ["//visibility:public"],
+     deps = [":symbol_extraction"],
+ )
+diff --git a/_setup_env.sh b/_setup_env.sh
+index 7c260f40..796759d4 100644
+--- a/_setup_env.sh
++++ b/_setup_env.sh
+@@ -106,6 +106,9 @@ export MODULES_ARCHIVE=modules.tar.gz
+ 
+ export TZ=UTC
+ export LC_ALL=C
++if [ ! -d ${ROOT_DIR}/${KERNEL_DIR}/.git ]; then
++  SOURCE_DATE_EPOCH=`date "+%s"`
++fi
+ if [ -z "${SOURCE_DATE_EPOCH}" ]; then
+   if [[ -n "${KLEAF_SOURCE_DATE_EPOCHS}" ]]; then
+     export SOURCE_DATE_EPOCH=$(extract_git_metadata "${KLEAF_SOURCE_DATE_EPOCHS}" "${KERNEL_DIR}" SOURCE_DATE_EPOCH)
+diff --git a/abi/abi_greylist b/abi/abi_greylist
+new file mode 100644
+index 00000000..b2cd07f7
+--- /dev/null
++++ b/abi/abi_greylist
+@@ -0,0 +1,5 @@
++#
++# Following symbols must be loaded on second stage
++# All symbols should be separated by new line
++#
++
+diff --git a/abi/extract_symbols.py b/abi/extract_symbols.py
+index 8c7f600c..b8e9fbc4 100755
+--- a/abi/extract_symbols.py
++++ b/abi/extract_symbols.py
+@@ -136,6 +136,9 @@ def create_symbol_list(symbol_list, undefined_symbols, exported,
+   symbol_counter = collections.Counter(
+       itertools.chain.from_iterable(undefined_symbols.values()))
+ 
++  if os.path.isfile(symbol_list):
++    os.chmod(symbol_list, 0o666)
++
+   with open(symbol_list, "w") as wl:
+ 
+     common_symbols = [
+diff --git a/abi/verify_ksymtab.py b/abi/verify_ksymtab.py
+index e1b1b2cc..e388ff6e 100755
+--- a/abi/verify_ksymtab.py
++++ b/abi/verify_ksymtab.py
+@@ -70,6 +70,22 @@ def main():
+   # List of symbols defined in the raw_kmi_symbol_list
+   kmi_symbols = symbol_extraction.read_symbol_list(args.raw_kmi_symbol_list)
+ 
++  # [MX_BSP] abi_greylist
++  grey_list = os.path.join(os.path.dirname(sys.argv[0]), "abi_greylist")
++  if os.path.isfile(grey_list):
++    with open(grey_list) as s:
++      print('** abi greylist **')
++      for line in s:
++        l = line.rstrip('\n').split(None, 1)
++        if not l or l[0] == '#':
++          continue
++        removed_symbol = l[0]
++        if removed_symbol in kmi_symbols:
++          print(removed_symbol)
++          kmi_symbols.remove(removed_symbol)
++        else:
++          print(f"{removed_symbol} is not in kmi symbol")
++
+   # Set difference to get elements in symbol list but not in ksymtab
+   missing_ksymtab_symbols = set(kmi_symbols) - set(ksymtab_symbols)
+   if missing_ksymtab_symbols:
+diff --git a/kleaf/impl/ddk/ddk_config/create_kconfig_ext_step.bzl b/kleaf/impl/ddk/ddk_config/create_kconfig_ext_step.bzl
+index 5f2e08fe..8b030ff0 100644
+--- a/kleaf/impl/ddk/ddk_config/create_kconfig_ext_step.bzl
++++ b/kleaf/impl/ddk/ddk_config/create_kconfig_ext_step.bzl
+@@ -89,6 +89,7 @@ _COPY_KCONFIG_TO_KCONFIG_EXT_CMD = """
+     (
+         for kconfig in $(cat ${{combined_kconfig_depset_file}}); do
+             mod_kconfig_rel=$(realpath ${{ROOT_DIR}} --relative-to ${{ROOT_DIR}}/${{KERNEL_DIR}})/${{kconfig}}
++            chmod +w ${{kconfig_ext_dir}}/Kconfig.ext
+             echo 'source "'"${{mod_kconfig_rel}}"'"' >> ${{kconfig_ext_dir}}/Kconfig.ext
+         done
+     )

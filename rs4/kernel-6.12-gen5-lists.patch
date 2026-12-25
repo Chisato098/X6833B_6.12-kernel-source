@@ -1,0 +1,47 @@
+--- a/modules.bzl	2026-12-07 13:18:42.955785198 +0000
++++ b/modules.bzl	2026-12-07 13:18:42.957785192 +0000
+@@ -83,6 +83,7 @@
+     "net/rfkill/rfkill.ko",
+     "net/tipc/tipc.ko",
+     "net/tipc/tipc_diag.ko",
++    "net/tls/tls.ko",
+     "net/vmw_vsock/vmw_vsock_virtio_transport.ko",
+ ]
+ 
+@@ -101,7 +102,6 @@
+     "drivers/char/hw_random/cctrng.ko",
+     "drivers/misc/open-dice.ko",
+     "drivers/ptp/ptp_kvm.ko",
+-    "drivers/virt/halla/exynos-hvm.ko",
+ ]
+ 
+ _X86_GKI_MODULES_LIST = [
+--- a/BUILD.bazel	2026-12-07 13:18:42.955785198 +0000
++++ b/BUILD.bazel	2026-12-07 13:18:42.959785186 +0000
+@@ -201,7 +201,6 @@
+         "gki/aarch64/symbols/pixel",
+         "gki/aarch64/symbols/pixel_watch",
+         "gki/aarch64/symbols/qcom",
+-        "gki/aarch64/symbols/rockchip",
+         "gki/aarch64/symbols/rtkstb",
+         "gki/aarch64/symbols/rtktv",
+         "gki/aarch64/symbols/tcl",
+@@ -213,7 +212,6 @@
+         "gki/aarch64/symbols/virtual_device",
+         "gki/aarch64/symbols/vivo",
+         "gki/aarch64/symbols/xiaomi",
+-        "gki/aarch64/symbols/zte",
+     ],
+     visibility = ["//visibility:public"],
+ )
+@@ -1803,7 +1801,9 @@
+         "drivers/usb/host/xhci-ext-caps.h",
+         "drivers/usb/host/xhci-port.h",
+         "//build/kernel/kleaf:user_ddk_unsafe_headers",
+-    ],
++    ] + glob([
++        "block/*.h",
++    ]),
+     # The list of include directories where source files can #include headers
+     # from. In other words, these are the `-I` option to the C compiler.
+     # Unsafe include directories are appended to ccflags-y.

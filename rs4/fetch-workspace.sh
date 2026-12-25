@@ -17,7 +17,8 @@ mkdir -p "$WS"; WS="$(readlink -f "$WS")"; cd "$WS"
 [[ -d .repo ]] || repo init -q -u https://android.googlesource.com/kernel/manifest -b cd0692ac8a092d3fc2f6b58fab6b3d5d9a2f8cd8 --depth=1
 # A slow link is not a dead one: git's own 1000 B/s for 60 s abort killed multi-GB clang fetches before.
 export GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=600
-repo sync -c --no-tags --no-superproject --optimized-fetch --retry-fetches=5 -j"$JOBS" -m "$PIN"
+cp "$PIN" .repo/manifests/x6833b-kleaf.xml
+repo sync -c --no-tags --no-superproject --optimized-fetch --retry-fetches=5 -j"$JOBS" -m x6833b-kleaf.xml
 [[ -e common ]] || ln -s "$SRC" common
 [[ "$(readlink -f common)" == "$SRC" ]] || die "$WS/common exists and is not this tree"
 [[ -e .bazelignore || -L .bazelignore ]] || touch .bazelignore
