@@ -14,3 +14,6 @@ CONFIG_MODULES=y
 CONFIG_MODVERSIONS=y
 CONFIG_MODULE_SIG=y
 CONFIG_MODULE_SIG_ALL=y
+
+# Reflex calls internal cpufreq and scheduler functions; match the KJ7 build.
+CONFIG_CPU_FREQ_GOV_REFLEX=y
