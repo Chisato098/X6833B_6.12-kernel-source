@@ -31,7 +31,7 @@ jobs:
       LLVM: '-19'
       DTS_CPP: clang-19
       MODULES_REPO: ${{ github.event_name == 'push' && 'Chisato098/X6833B_6.12-kernel-modules' || inputs.modules_repository }}
-      MODULES_COMMIT: ${{ github.event_name == 'push' && 'fdbb6ee732ca3ad8e2aa8e5cfd8e0813f6014393' || inputs.modules_commit }}
+      MODULES_COMMIT: ${{ inputs.modules_commit }}
     steps:
       - name: Check out kernel source
         uses: actions/checkout@v4
@@ -41,11 +41,15 @@ jobs:
 
       - name: Validate module repository and commit
         run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            MODULES_COMMIT=$(cat kernel/x6833b/board-modules.rev)
+          fi
           if [[ -z "$MODULES_REPO" && -z "$MODULES_COMMIT" ]]; then exit 0; fi
           [[ "$MODULES_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$MODULES_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]] || {
             echo 'Supply both an owner/name repository and a full 40-character Git SHA.' >&2
             exit 1
           }
+          echo "MODULES_COMMIT=$MODULES_COMMIT" >> "$GITHUB_ENV"
 
       - name: Check out pinned board modules
         if: ${{ env.MODULES_REPO != '' }}
@@ -62,13 +66,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             clang-19 lld-19 llvm-19 make bc bison flex device-tree-compiler \
-            libelf-dev libssl-dev libzstd-dev openssl kmod cpio rsync zstd
+            libelf-dev libssl-dev libzstd-dev openssl kmod cpio rsync zstd python3-pyelftools
 
       - name: Build kernel and selected modules
         run: |
           args=()
           if [[ -n "$MODULES_REPO" ]]; then args+=("$GITHUB_WORKSPACE/board-modules"); fi
           kernel/x6833b/build-development.sh "$RUNNER_TEMP/x6833b-out" "$GITHUB_WORKSPACE/dist" "${args[@]}"
+          if [[ -n "$MODULES_REPO" && "$MODULES_COMMIT" == "$(cat kernel/x6833b/board-modules.rev)" ]]; then
+            /usr/bin/python3 -B kernel/x6833b/report-bsp.py --development "$GITHUB_WORKSPACE/dist"
+          fi
 
       - name: Upload development artifacts
         uses: actions/upload-artifact@v4
