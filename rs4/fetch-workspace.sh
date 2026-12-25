@@ -14,11 +14,15 @@ while [[ $# -gt 0 ]]; do case "$1" in --ws) WS="$2"; shift ;; --jobs) JOBS="$2";
 command -v repo >/dev/null || die "repo (https://gerrit.googlesource.com/git-repo) is required"
 PIN="$SRC/rs4/kleaf-workspace.xml"; [[ -f "$PIN" ]] || die "no $PIN"
 mkdir -p "$WS"; WS="$(readlink -f "$WS")"; cd "$WS"
-[[ -d .repo ]] || repo init -q -u https://android.googlesource.com/kernel/manifest -b cd0692ac8a092d3fc2f6b58fab6b3d5d9a2f8cd8 --depth=1
+[[ -d .repo/manifests ]] || repo init -q --repo-url https://gerrit.googlesource.com/git-repo \
+  --repo-rev refs/tags/v2.75 -u https://android.googlesource.com/kernel/manifest \
+  -b cd0692ac8a092d3fc2f6b58fab6b3d5d9a2f8cd8 --depth=1
+[[ "$(git -C .repo/repo rev-parse HEAD)" == 16f1a021f00cb62b8cc8b46e60b4a62060a37dac ]] || \
+  die "unexpected git-repo revision; use a fresh --ws directory"
 # A slow link is not a dead one: git's own 1000 B/s for 60 s abort killed multi-GB clang fetches before.
 export GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=600
 cp "$PIN" .repo/manifests/x6833b-kleaf.xml
-repo sync -c --no-tags --no-superproject --optimized-fetch --retry-fetches=5 -j"$JOBS" -m x6833b-kleaf.xml
+repo sync -c --no-tags --optimized-fetch --retry-fetches=5 -j"$JOBS" -m x6833b-kleaf.xml
 [[ -e common ]] || ln -s "$SRC" common
 [[ "$(readlink -f common)" == "$SRC" ]] || die "$WS/common exists and is not this tree"
 [[ -e .bazelignore || -L .bazelignore ]] || touch .bazelignore

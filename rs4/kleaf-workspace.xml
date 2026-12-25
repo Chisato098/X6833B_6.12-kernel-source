@@ -60,5 +60,4 @@
   <project name="platform/test/dittosuite" path="test/dittosuite" revision="9a5db2c075dab396cd98c91b9331b7d768149c79" upstream="main-kernel-2025" dest-branch="main-kernel-2025"/>
   <project name="toolchain/prebuilts/ndk/r26" path="prebuilts/ndk-r26" revision="e535051ebc04204cec44bde38f62385d63180388" upstream="main-kernel-2025" dest-branch="main-kernel-2025" groups="ddk" clone-depth="1"/>
   
-  <superproject name="kernel/superproject" revision="common-android16-6.12-lts"/>
 </manifest>
