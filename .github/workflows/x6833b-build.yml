@@ -8,6 +8,7 @@ on:
       - x6833b/**
       - arch/arm64/configs/x6833b_ci.fragment
       - kernel_device_modules-6.12/arch/arm64/boot/dts/mediatek/x6833b_*
+      - kernel_device_modules-6.12/drivers/misc/mediatek/flashlight/**
   workflow_dispatch:
     inputs:
       modules_repository:
