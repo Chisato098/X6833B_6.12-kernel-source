@@ -1,0 +1,73 @@
+name: X6833B MediaTek 6.12 BSP build
+
+on:
+  push:
+    branches: [x6833b-6.12]
+    paths:
+      - .github/workflows/x6833b-bsp.yml
+      - rs4/**
+      - BUILD.bazel
+      - arch/arm64/configs/x6833b_kleaf.fragment
+      - kernel_device_modules-6.12/kernel/configs/x6833b_mt6789_overlay.config
+      - x6833b/report-bsp.py
+      - x6833b/stock/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mtk6789:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      X6833B_BSP_OVERLAYS: 'entry_level.config x6833b_mt6789_overlay.config'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Check out the port
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare toolchain dependencies and build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h "$RUNNER_TEMP"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends device-tree-compiler kmod \
+            build-essential clang bc bison flex git lz4 rsync unzip zip libelf-dev libssl-dev cpio
+          repo_dir="$RUNNER_TEMP/git-repo"
+          git init -q "$repo_dir"
+          git -C "$repo_dir" fetch -q --depth=1 https://gerrit.googlesource.com/git-repo 16f1a021f00cb62b8cc8b46e60b4a62060a37dac
+          git -C "$repo_dir" checkout -q FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s "$repo_dir/repo" "$RUNNER_TEMP/bin/repo"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Validate X6833B overlay and stock module lists
+        run: |
+          mkdir -p "$RUNNER_TEMP/x6833b-report"
+          x6833b/check-dt.sh "$RUNNER_TEMP/x6833b-report/device-tree"
+          python3 x6833b/report-bsp.py --check-inventory | tee "$RUNNER_TEMP/x6833b-report/stock-inventory.txt"
+
+      - name: Prepare the pinned MediaTek Kleaf workspace
+        run: |
+          set -o pipefail
+          rs4/fetch-workspace.sh --ws "$RUNNER_TEMP/kleaf" --jobs 4 2>&1 | tee "$RUNNER_TEMP/x6833b-report/workspace.log"
+          rs4/setup-modules-ws.sh --kws "$RUNNER_TEMP/kleaf" --mws "$RUNNER_TEMP/mtk" 2>&1 | tee -a "$RUNNER_TEMP/x6833b-report/workspace.log"
+          df -h "$RUNNER_TEMP"
+
+      - name: Build and check MediaTek 6.12 modules
+        run: |
+          set -o pipefail
+          mtk="$RUNNER_TEMP/mtk/kernel"
+          rs4/build-modules.sh --mws "$mtk" --jobs "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/x6833b-report/bsp-build.log"
+          python3 x6833b/report-bsp.py "$mtk/out/rs4/KLEAF_OBJ/dist" | tee "$RUNNER_TEMP/x6833b-report/bsp-coverage.txt"
+
+      - name: Upload device tree and BSP build report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6833b-6.12-bsp-report
+          path: ${{ runner.temp }}/x6833b-report/
+          if-no-files-found: warn

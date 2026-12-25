@@ -17,6 +17,10 @@ The workflow uses Ubuntu 24.04 and LLVM 19. It builds the GKI-based development 
 
 ## Validation and remaining work
 
+The **X6833B MediaTek 6.12 BSP build** workflow follows the `mgk_64_k612` Kleaf `ack` path from the reference's `141100661c16` commit. Run it from Actions or by pushing changes to the BSP build files. It uses a separate X6833B fragment, the pinned AOSP workspace, and the Transsion MT6789 BSP baseline, then compares built ARM64 modules against the three V908 lists in `x6833b/stock/`. The workflow checks for one matching 6.12 release and all three MediaTek UFS modules, and reports other missing modules. A match does not establish runtime compatibility. The report contains no flashable images and the build does not combine modules from the separate development workflow.
+
+The stock module lists contain names and order only: 169 from the normal boot list, 199 from recovery, and 178 from `vendor_dlkm`. On the inspected phone, `super` and `userdata` are UFS partitions behind the `11270000.ufshci` controller. The 6.12 DTB preserves the stock controller compatible, clock names and reset names. UFS enumeration has yet to be tested on the device.
+
 `x6833b/check-dt.sh OUTPUT_DIR [STOCK_BASE_DTB]` compiles the DTB and DTBO and checks the merged device tree. Pass the extracted X6833B stock DTB to also verify the generated gauge source.
 
 The active panel on the inspected phone is NT36672E (1080 × 2460); stock also ships ILI7807S. Both X6833B panel drivers, Transsion touch and Goodix variants, NXP NFC, camera, and the Android first-stage and vendor module lists still need integration and testing. The stock overlay references `hvdcp20` and `tc30`, which have no corresponding labels in the 6.12 base. Charger policy and the SC8548/RT9471 bindings are pending review. The overlay only enables the X6833B peripherals listed above as implemented. A successful workflow run produces development artifacts; they are unsuitable for flashing to either slot.

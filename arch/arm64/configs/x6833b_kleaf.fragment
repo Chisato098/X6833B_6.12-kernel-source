@@ -1,0 +1,4 @@
+# Keep the GKI ABI settings for the MediaTek Kleaf build.
+CONFIG_LOCALVERSION="-4k-x6833b-bsp"
+CONFIG_CPU_FREQ_GOV_REFLEX=y
+# CONFIG_KSU is not set
