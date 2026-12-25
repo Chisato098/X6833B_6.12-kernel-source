@@ -6,6 +6,15 @@
 	model-external-name = "Infinix X6833B";
 };
 
+/* V908 uses UFS for internal storage. Leave the SD controller available. */
+&mmc0 {
+	status = "disabled";
+};
+
+&mt6358_vemc_reg {
+	regulator-always-on;
+};
+
 &pio {
 	x6833b_aw_default: aw36515default {};
 

@@ -1,4 +1,6 @@
 # Keep the GKI ABI settings for the MediaTek Kleaf build.
 CONFIG_LOCALVERSION="-4k-x6833b-bsp"
 CONFIG_CPU_FREQ_GOV_REFLEX=y
+# Disable the reference's optional scheduler for the stock storage bring-up.
+# CONFIG_MQ_IOSCHED_ADIOS is not set
 # CONFIG_KSU is not set
