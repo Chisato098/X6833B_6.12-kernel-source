@@ -7,9 +7,11 @@ on:
       - .github/workflows/x6833b-bsp.yml
       - rs4/**
       - BUILD.bazel
+      - build/bazel_mgk_rules/**
       - arch/arm64/configs/x6833b_kleaf.fragment
-      - kernel_device_modules-6.12/kernel/configs/x6833b_mt6789_overlay.config
+      - kernel_device_modules-6.12/**
       - x6833b/report-bsp.py
+      - x6833b/test_report_bsp.py
       - x6833b/stock/**
   workflow_dispatch:
 
@@ -54,6 +56,9 @@ jobs:
           test -s rs4/kernel-6.12-gen5-lists.patch
           mkdir -p "$RUNNER_TEMP/x6833b-report"
           x6833b/check-dt.sh "$RUNNER_TEMP/x6833b-report/device-tree"
+          python3 -B -m unittest discover -s x6833b -p test_report_bsp.py
+          grep -Fx "$(grep '^CONFIG_LOCALVERSION=' arch/arm64/configs/x6833b_kleaf.fragment)" \
+            kernel_device_modules-6.12/kernel/configs/x6833b_mt6789_overlay.config
           python3 x6833b/report-bsp.py --check-inventory | tee "$RUNNER_TEMP/x6833b-report/stock-inventory.txt"
 
       - name: Prepare the pinned MediaTek Kleaf workspace
@@ -63,12 +68,23 @@ jobs:
           rs4/setup-modules-ws.sh --kws "$RUNNER_TEMP/kleaf" --mws "$RUNNER_TEMP/mtk" 2>&1 | tee -a "$RUNNER_TEMP/x6833b-report/workspace.log"
           df -h "$RUNNER_TEMP"
 
-      - name: Build and check MediaTek 6.12 modules
+      - name: Build MediaTek 6.12 modules with Kleaf KMI checks
         run: |
           set -o pipefail
           mtk="$RUNNER_TEMP/mtk/kernel"
           rs4/build-modules.sh --mws "$mtk" --jobs "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/x6833b-report/bsp-build.log"
-          python3 x6833b/report-bsp.py "$mtk/out/rs4/KLEAF_OBJ/dist" | tee "$RUNNER_TEMP/x6833b-report/bsp-coverage.txt"
+      - name: Check UFS and compare modules with stock V908
+        run: |
+          set -o pipefail
+          dist="$RUNNER_TEMP/mtk/kernel/out/rs4/KLEAF_OBJ/dist"
+          ack="$dist/kernel_device_modules-6.12/mgk_64_k612.ack"
+          archive="$ack/modules_staging_dir.tar.gz"
+          test -s "$archive"
+          stage="$RUNNER_TEMP/x6833b-staging"
+          mkdir -p "$stage"
+          tar -xf "$archive" -C "$stage" --wildcards './lib/modules/*/kernel/*.ko'
+          python3 x6833b/report-bsp.py "$dist" --in-tree "$stage" \
+            | tee "$RUNNER_TEMP/x6833b-report/bsp-coverage.txt"
 
       - name: Upload device tree and BSP build report
         if: ${{ always() }}

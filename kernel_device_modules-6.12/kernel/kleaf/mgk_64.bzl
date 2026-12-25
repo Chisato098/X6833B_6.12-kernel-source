@@ -4969,16 +4969,15 @@ def get_overlay_modules_list():
 
 get_overlay_modules_list()
 
-def _rs4_overlay_adjust():
-    # rs4-adjust v5 -- itel RS4 (rs4_mt6789_overlay.config). Samsung's A17 hardware layer is the lego list,
-    # emptied in lego.bzl; Samsung's generic software modules stay BUILT (MediaTek drivers in this tree
-    # import their hooks) and enter the RS4 load list only as dependencies, checked by the gate.
-    #  * the Trustonic driver is 510: no FF-A variant, no 700 trusted-UI module.
-    # Remove only what is present (MediaTek's own overlay code may already have removed some).
-    if "rs4_mt6789_overlay.config" in DEFCONFIG_OVERLAYS:
+def _transsion_mt6789_overlay_adjust():
+    # These boards use Trustonic 510 and MediaTek RIL. Keep the MediaTek
+    # drivers and common hooks, excluding the Samsung and FF-A targets below.
+    overlays = DEFCONFIG_OVERLAYS.split(" ")
+    if "rs4_mt6789_overlay.config" in overlays or "x6833b_mt6789_overlay.config" in overlays:
         drop = [
             "//kernel_device_modules-{}/drivers/tee/gud:mcDrvModule-ffa".format(kernel_version),
             "//kernel_device_modules-{}/drivers/tee/gud/700/TlcTui:t-base-tui".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:cpif".format(kernel_version),
         ]
         for m in drop:
             if m in mgk_64_kleaf_device_modules:
@@ -4990,17 +4989,7 @@ def _rs4_overlay_adjust():
                   or "-6.12/block:" in x)]:  # Samsung UFS/SS-monitor helpers and block stats/scheduler
             mgk_64_kleaf_device_modules.remove(m)
 
-_rs4_overlay_adjust()
-
-def _rs4_ccci_adjust():
-    # rs4-ccci v1 -- itel RS4: CCCI without Samsung S-RIL (apply-rs4 item 22). Samsung's cpif needs the
-    # S-RIL-only eccci exports; the RS4 (MediaTek RIL) never loads it.
-    if "rs4_mt6789_overlay.config" in DEFCONFIG_OVERLAYS:
-        m = "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:cpif".format(kernel_version)
-        if m in mgk_64_kleaf_device_modules:
-            mgk_64_kleaf_device_modules.remove(m)
-
-_rs4_ccci_adjust()
+_transsion_mt6789_overlay_adjust()
 
 def _rs4_lts_adjust():
     # rs4-lts v1 -- itel RS4 6.12-lts out-of-tree modules & cam_cal pruning.

@@ -32,5 +32,5 @@ KLEAF_ARGS=(${DEBUG_ARGS:-} ${SANDBOX_ARGS} --config=stamp --repo_manifest="${RO
   --experimental_writable_outputs --allow_ddk_unsafe_headers=1 --workaround_btrfs_b292212788
   "--//build/bazel_mgk_rules:kernel_version=${KERNEL_VERSION_NUM}" --experimental_optimize_ddk_config_actions
   "--user_ddk_unsafe_headers=//${DEVICE_MODULES_DIR}:mtk_use_gki_unsafe_headers" "--jobs=${JOBS}")
-tools/bazel "${KLEAF_OUT[@]}" run "${KLEAF_ARGS[@]}" \
+tools/bazel "${KLEAF_OUT[@]}" run "${KLEAF_ARGS[@]}" --//build/kernel/kleaf:kmi_symbol_list_violations_check=true \
   "//${DEVICE_MODULES_DIR}:${PROJECT}_${build_scope}_dist.${MODE}" -- "--dist_dir=${OUT_DIR}/dist"

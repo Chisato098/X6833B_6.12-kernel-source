@@ -34,6 +34,23 @@ _GENERATED_HEADERS_FOR_MODULE = [
     "security/selinux/av_permissions.h",
 ]
 
+# The X6833B mixed build also compiles these GKI modules. Use the signed
+# copies from the 6.12.121 base in the staging archive: the unsigned copies
+# import GKI-internal symbols (see X6833B BSP CI run 51804134815).
+_X6833B_ACK_BASE_MODULES = [
+    "drivers/android/tests/wrapfd_kunit.ko",
+    "drivers/block/zram/zram.ko",
+    "drivers/bluetooth/hci_uart.ko",
+    "drivers/net/usb/cdc_ether.ko",
+    "drivers/usb/class/cdc-acm.ko",
+    "drivers/usb/serial/usbserial.ko",
+    "fs/netfs/netfs.ko",
+    "net/8021q/8021q.ko",
+    "net/9p/9pnet_fd.ko",
+    "net/bluetooth/rfcomm/rfcomm.ko",
+    "net/ieee802154/6lowpan/ieee802154_6lowpan.ko",
+]
+
 def get_real_modules_list(common_modules, platform_modules, is_ddk=True):
     real_modules = []
     out_of_tree_platforms_modules = []
@@ -132,6 +149,18 @@ def define_mgk(
     for o in DEFCONFIG_OVERLAYS.split(" "):
         if o != "":
             mgk_defconfig_overlays.append(o)
+
+    x6833b_port = "x6833b_mt6789_overlay.config" in mgk_defconfig_overlays
+    ack_excluded_modules = [
+        "net/tls/tls.ko",
+        "drivers/android/rust_binder.ko",
+        "drivers/hwtracing/coresight/coresight-etm4x.ko",
+        "drivers/hwtracing/coresight/coresight-funnel.ko",
+        "drivers/hwtracing/coresight/coresight-replicator.ko",
+        "drivers/hwtracing/coresight/coresight-tmc.ko",
+    ]
+    if x6833b_port:
+        ack_excluded_modules += _X6833B_ACK_BASE_MODULES
 
     mgk_defconfig = defconfig
 
@@ -278,9 +307,9 @@ def define_mgk(
                     ".config",
                 ],
                 module_outs = common_eng_modules if build == "eng" else common_userdebug_modules if build == "userdebug" else [],
-                # itel RS4 (6.12-lts): "ack" mode builds the same in-tree modules as "user" (reboot-mode,
-                # cfg80211, drm helpers, ...) and kleaf requires them declared, minus those 6.12.119 lacks.
-                module_implicit_outs = common_user_modules if build == "user" else ([m for m in common_user_modules if m not in ['net/tls/tls.ko', 'drivers/android/rust_binder.ko', 'drivers/hwtracing/coresight/coresight-etm4x.ko', 'drivers/hwtracing/coresight/coresight-funnel.ko', 'drivers/hwtracing/coresight/coresight-replicator.ko', 'drivers/hwtracing/coresight/coresight-tmc.ko']] if build == "ack" else []),
+                # Kleaf allows modules declared by the base and copies them
+                # into the mixed archive unless explicitly overridden here.
+                module_implicit_outs = common_user_modules if build == "user" else ([m for m in common_user_modules if m not in ack_excluded_modules] if build == "ack" else []),
                 build_config = ":{}_build_config.{}".format(name, build),
                 kconfig_ext = ":Kconfig.ext",
                 make_goals = [
@@ -301,9 +330,11 @@ def define_mgk(
                 modules_prepare_force_generate_headers = True if kernel_version == "6.12" else False,
                 generated_headers_for_module = _GENERATED_HEADERS_FOR_MODULE if kernel_version == "mainline" else [],
                 # ABI
-                kmi_symbol_list = symbol_list,
+                kmi_symbol_list = "//common-6.12:gki/aarch64/symbols/base" if build == "ack" and x6833b_port else symbol_list,
                 trim_nonlisted_kmi = True if ack_build == "ack" and symbol_list != None and DEFCONFIG_OVERLAYS.strip() == "" else False,
-                additional_kmi_symbol_lists = additional_symbol_lists + KMI_white_list,
+                additional_kmi_symbol_lists = (
+                    ["//common-6.12:aarch64_additional_kmi_symbol_lists"] if build == "ack" and x6833b_port else additional_symbol_lists
+                ) + KMI_white_list,
                 kmi_symbol_list_strict_mode = False,
                 collect_unstripped_modules = True,
             )
@@ -398,6 +429,11 @@ def define_mgk(
             }) if build == "user" else []),
         )
         if build == "ack":
+            native.filegroup(
+                name = "{}_ack_in_tree_modules".format(name),
+                srcs = [":{}.ack".format(name)],
+                output_group = "modules_staging_archive",
+            )
             copy_to_dist_dir(
                 name = "{}_internal_dist.{}".format(name, build),
                 data = select({
@@ -407,7 +443,7 @@ def define_mgk(
                 }) + [
                     ":{}.{}".format(name, build),
                     ":{}_internal_modules_install.{}".format(name, build),
-                ],
+                ] + ([":{}_ack_in_tree_modules".format(name)] if x6833b_port else []),
                 flat = False,
             )
         else:
@@ -468,7 +504,7 @@ def define_mgk(
                 }) + [
                     ":{}.{}".format(name, build),
                     ":{}_customer_modules_install.{}".format(name, build),
-                ],
+                ] + ([":{}_ack_in_tree_modules".format(name)] if x6833b_port else []),
                 flat = False,
             )
         else:
