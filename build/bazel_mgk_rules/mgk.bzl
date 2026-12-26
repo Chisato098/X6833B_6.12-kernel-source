@@ -164,6 +164,9 @@ def define_mgk(
     ]
     if x6833b_port:
         ack_excluded_modules += _X6833B_ACK_BASE_MODULES
+        # X6833B builds the DDK version in the customer module install.
+        # The generic in-tree driver is disabled in its config overlay.
+        ack_excluded_modules += ["drivers/soc/mediatek/mtk-socinfo.ko"]
 
     mgk_defconfig = defconfig
 

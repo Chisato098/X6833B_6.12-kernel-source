@@ -119,6 +119,19 @@ class BspReportTest(unittest.TestCase):
         _, errors = self.dependency_order()
         self.assertIn("phy_mtk_ufs: built copies disagree on dependencies", errors)
 
+    def test_socinfo_requires_the_ddk_variant_and_rejects_duplicates(self):
+        self.module("staging", "mtk-socinfo.ko")
+        self.module("dist", "mtk-socinfo.ko")
+        path = self.root / "dist" / "mtk-socinfo.ko"
+        with path.open("ab") as output:
+            output.write(b"model-external-name\0")
+        check = REPORT["check_mtk_socinfo"]
+        check(REPORT["inventory"]([self.root / "dist"]), MAGIC)
+        with self.assertRaisesRegex(ValueError, "model-external-name"):
+            check(REPORT["inventory"]([self.root / "staging"]), MAGIC)
+        with self.assertRaisesRegex(ValueError, "ambiguous modules"):
+            check(REPORT["inventory"]([self.root]), MAGIC)
+
     def test_imports_both_version_formats(self):
         base = struct.pack("<Q56s", 42, b"module_layout")
         long_name = "x" * 70
@@ -167,14 +180,14 @@ class BspReportTest(unittest.TestCase):
         # Recreate only the public certificate layout of certs/system_certificates.S.
         vmlinux, system_map = self.root / "vmlinux", self.root / "System.map"
         asm = ('.section .rodata,"a"\n.globl system_certificate_list\nsystem_certificate_list:\n'
-               f'.incbin "{der}"\n.balign 8\n.globl module_cert_size\nmodule_cert_size:\n'
-               '.quad module_cert_size - system_certificate_list\n')
+               f'.incbin "{der}"\ncert_end:\n.balign 8\n.globl module_cert_size\nmodule_cert_size:\n'
+               '.quad cert_end - system_certificate_list\n')
         subprocess.run(["clang", "-nostdlib", "-static", "-Wl,-e,system_certificate_list",
                         "-x", "assembler", "-", "-o", vmlinux], input=asm, text=True, check=True)
         with system_map.open("wb") as out:
             subprocess.run(["nm", vmlinux], check=True, stdout=out)
         public = kernel_certificate(vmlinux, system_map)
-        self.assertTrue(public.startswith(der.read_bytes()))
+        self.assertEqual(public, der.read_bytes())
         body = b"test module contents"
         sig = subprocess.run(["openssl", "cms", "-sign", "-binary", "-noattr", "-nocerts",
                               "-signer", cert, "-inkey", key, "-outform", "DER"],

@@ -210,6 +210,14 @@ def check_group(label, roots, modules, magic, versions, bundle):
     (bundle / f"{label}.order").write_text("".join(f"{m.path.name}\n" for m in selected))
 
 
+def check_mtk_socinfo(modules, magic):
+    # V908's driver uses the DT name. A same-named in-tree module instead
+    # reads NVMEM on other SoCs and must never silently replace the DDK one.
+    module = choose_module("mtk_socinfo", modules, magic)
+    if b"model-external-name\x00" not in module.path.read_bytes():
+        raise ValueError(f"{module.path}: expected the MediaTek DDK model-external-name driver")
+
+
 def check_boot_config(config):
     required = {f"CONFIG_{key}=y" for key in BOOT_CONFIG}
     missing = sorted(required.difference(config))
@@ -281,7 +289,8 @@ def bundle_bsp(dist, stage, modules, magic, lists, bundle):
     shutil.copyfile(base / "kernel_aarch64_dot_config", bundle / "kernel.config")
     shutil.copyfile(STOCK.parent / "board-modules.rev", bundle / "board-modules.rev")
     check_group("storage", STORAGE_ROOTS, modules, magic, versions, bundle)
-    check_group("board", BOARD_ROOTS, modules, magic, versions, bundle)
+    check_mtk_socinfo(modules, magic)
+    check_group("board", (*BOARD_ROOTS, "mtk-socinfo"), modules, magic, versions, bundle)
     # These are coverage reports for review. A matching name alone does not qualify a driver.
     for name, stock in lists.items():
         roots = [module_name(m) for m in stock if any(c.vermagic == magic for c in modules.get(module_name(m), ()))]

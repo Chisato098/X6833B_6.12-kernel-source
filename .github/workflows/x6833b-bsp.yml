@@ -10,7 +10,11 @@ on:
       - build/bazel_mgk_rules/**
       - arch/arm64/configs/x6833b_kleaf.fragment
       - kernel_device_modules-6.12/**
+      - certs/system_certificates.S
       - x6833b/board-modules.rev
+      - x6833b/boot-init.c
+      - x6833b/boot-smoke.py
+      - x6833b/test_boot_smoke.py
       - x6833b/check-dt.sh
       - x6833b/module_abi.py
       - x6833b/report-bsp.py
@@ -45,7 +49,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends device-tree-compiler kmod \
             build-essential clang bc bison flex git lz4 rsync unzip zip libelf-dev libssl-dev cpio \
-            openssl python3-pyelftools zstd
+            openssl python3-pyelftools zstd lld qemu-system-arm
           repo_dir="$RUNNER_TEMP/git-repo"
           git init -q "$repo_dir"
           git -C "$repo_dir" fetch -q --depth=1 https://gerrit.googlesource.com/git-repo 16f1a021f00cb62b8cc8b46e60b4a62060a37dac
@@ -61,7 +65,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/x6833b-report"
           cp x6833b/board-modules.rev "$RUNNER_TEMP/x6833b-report/"
           x6833b/check-dt.sh "$RUNNER_TEMP/x6833b-report/device-tree"
-          /usr/bin/python3 -B -m unittest discover -s x6833b -p test_report_bsp.py
+          /usr/bin/python3 -B -m unittest discover -s x6833b -p 'test_*.py'
           grep -Fx "$(grep '^CONFIG_LOCALVERSION=' arch/arm64/configs/x6833b_kleaf.fragment)" \
             kernel_device_modules-6.12/kernel/configs/x6833b_mt6789_overlay.config
           python3 x6833b/report-bsp.py --check-inventory | tee "$RUNNER_TEMP/x6833b-report/stock-inventory.txt"
@@ -103,6 +107,12 @@ jobs:
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/x6833b-bsp/kernel.rev"
           tar --zstd -cf "$RUNNER_TEMP/x6833b-bsp.tar.zst" -C "$RUNNER_TEMP" x6833b-bsp
           (cd "$RUNNER_TEMP" && sha256sum x6833b-bsp.tar.zst > x6833b-bsp.tar.zst.sha256)
+
+      - name: Boot the BSP kernel to PID 1 in an isolated AArch64 VM
+        timeout-minutes: 6
+        run: |
+          python3 -B x6833b/boot-smoke.py "$RUNNER_TEMP/x6833b-bsp" \
+            "$RUNNER_TEMP/x6833b-report/qemu-boot.log"
 
       - name: Upload verified BSP components for offline testing
         uses: actions/upload-artifact@v4
