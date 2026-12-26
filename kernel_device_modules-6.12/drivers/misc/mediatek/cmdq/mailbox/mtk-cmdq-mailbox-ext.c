@@ -3857,11 +3857,16 @@ static struct platform_driver cmdq_drv = {
 
 static __init int cmdq_drv_init(void)
 {
-	u32 err = 0;
+	int err;
 
 	cmdq_msg("%s enter", __func__);
 
-	cmdq_util_init();
+	err = cmdq_util_init();
+	if (err) {
+		cmdq_err("cmdq utility init failed:%d", err);
+		return err;
+	}
+
 	err = platform_driver_register(&cmdq_drv);
 	if (err) {
 		cmdq_err("platform driver register failed:%d", err);
