@@ -462,8 +462,24 @@ struct dip_device {
 	struct device *larb9, *larb11;
 };
 
-static struct dip_device *dip_devs;
+/* Match table order is fixed by DIP_DEV_NODE_ENUM, probe order is not. */
+static struct dip_device dip_devs[DIP_DEV_NODE_NUM];
+static DEFINE_MUTEX(dip_probe_lock);
 static int nr_dip_devs;
+static bool dip_ready;
+
+static void dip_update_ready(void)
+{
+	/* Publish mappings and wakeup sources together to the MDP callbacks. */
+	smp_store_release(&dip_ready, dip_devs[DIP_IMGSYS_CONFIG_IDX].dev &&
+			  dip_devs[DIP_DIP_A_IDX].dev);
+}
+
+static bool dip_is_ready(void)
+{
+	/* Pairs with dip_update_ready() after both probes have completed. */
+	return smp_load_acquire(&dip_ready);
+}
 #endif
 
 
@@ -6594,6 +6610,9 @@ static signed int DIP_open(
 	int q = 0;
 	struct DIP_USER_INFO_STRUCT *pUserInfo;
 
+	if (!dip_is_ready())
+		return -ENODEV;
+
 	LOG_DBG("- E. UserCount: %d.\n", IspInfo.UserCount);
 
 	mutex_lock(&gDipMutex);  /* Protect the Multi Process */
@@ -7104,13 +7123,15 @@ static inline signed int DIP_RegCharDev(void)
 		goto EXIT;
 	}
 	/* Attatch file operation. */
-	cdev_init(pIspCharDrv, &IspFileOper);
+	pIspCharDrv->ops = &IspFileOper;
 	/*  */
 	pIspCharDrv->owner = THIS_MODULE;
 	/* Add to system */
 	Ret = cdev_add(pIspCharDrv, IspDevNo, 1);
 	if ((Ret) < 0) {
 		LOG_ERR("Attatch file operation failed, %d\n", Ret);
+		kobject_put(&pIspCharDrv->kobj);
+		pIspCharDrv = NULL;
 		goto EXIT;
 	}
 	/*  */
@@ -7123,6 +7144,11 @@ EXIT:
 
 	LOG_DBG("- X.\n");
 	return Ret;
+}
+
+static void dip_del_link(void *data)
+{
+	device_link_del(data);
 }
 
 static void DIP_add_device_link(struct platform_device *pDev)
@@ -7163,7 +7189,7 @@ static void DIP_add_device_link(struct platform_device *pDev)
 
 			larb_pdev = of_find_device_by_node(larb_node);
 
-			if (WARN_ON(!larb_pdev)) {
+			if (!larb_pdev) {
 				of_node_put(larb_node);
 				LOG_ERR("WPE %s: failed to get larb pdev\n", pDev->dev.of_node->name);
 				continue;
@@ -7179,8 +7205,8 @@ static void DIP_add_device_link(struct platform_device *pDev)
 
 			link = device_link_add(&pDev->dev, &larb_pdev->dev,
 				DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
-
-			if (!link)
+			put_device(&larb_pdev->dev);
+			if (!link || devm_add_action_or_reset(&pDev->dev, dip_del_link, link))
 				LOG_INF("DIP %s: [%d]: unable to link smi larb %d\n",
 				pDev->dev.of_node->name, i, larb_id);
 		}
@@ -7190,17 +7216,49 @@ static void DIP_add_device_link(struct platform_device *pDev)
 /**************************************************************
  *
  **************************************************************/
-static signed int DIP_probe(struct platform_device *pDev)
+#ifndef EP_NO_CLKMGR
+static int dip_get_clocks(struct device *dev)
+{
+	static const struct {
+		const char *name;
+		struct clk **clk;
+	} clocks[] = {
+		{ "DIP_CG_IMG_LARB9", &dip_clk.DIP_IMG_LARB9 },
+		{ "DIP_CG_IMG_DIP", &dip_clk.DIP_IMG_DIP },
+		{ "DIP_CG_IMG_DIP_MSS", &dip_clk.DIP_IMG_DIP_MSS },
+		{ "DIP_CG_IMG_MFB_DIP", &dip_clk.DIP_IMG_MFB_DIP },
+		{ "DIP_CG_IMG_LARB11", &dip_clk.DIP_IMG_LARB11 },
+		{ "DIP_CG_IMG_DIP2", &dip_clk.DIP_IMG_DIP2 },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(clocks); i++) {
+		struct clk *clk;
+
+		/* MT6789 provides LARB9 and DIP, but no second DIP or MFB. */
+		if (i >= 2 && of_property_match_string(dev->of_node, "clock-names",
+						       clocks[i].name) < 0) {
+			*clocks[i].clk = NULL;
+			continue;
+		}
+		clk = devm_clk_get(dev, clocks[i].name);
+		if (IS_ERR(clk))
+			return dev_err_probe(dev, PTR_ERR(clk), "cannot get %s\n", clocks[i].name);
+		*clocks[i].clk = clk;
+	}
+	return 0;
+}
+#endif
+
+static int dip_probe_node(struct platform_device *pDev, struct dip_device *dip_dev)
 {
 	signed int Ret = 0;
 	/*    struct resource *pRes = NULL;*/
 	signed int i = 0, j = 0;
 	unsigned char n;
-	unsigned int irq_info[3]; /* Record interrupts info from device tree */
-	struct dip_device *_dipdev = NULL;
+	struct resource *res;
 
 #ifdef CONFIG_OF
-	struct dip_device *dip_dev;
 	struct device *dev = NULL;
 #ifdef DIP_GET_SMI_NODE
 	struct device_node *node_larb9, *node_larb11;
@@ -7209,40 +7267,15 @@ static signed int DIP_probe(struct platform_device *pDev)
 #endif
 
 	LOG_INF("- E. DIP driver probe. nr_dip_devs : %d.\n", nr_dip_devs);
-	max_tdr_no = 0;
-	mtk_dip_count = 1;
-	G_u4DipEnClkCnt = 0;
 	/* Get platform_device parameters */
 #ifdef CONFIG_OF
-
-	if (pDev == NULL) {
-		LOG_INF("pDev is NULL");
-		return -ENXIO;
-	}
-
-	nr_dip_devs += 1;
-
-	if (sizeof(struct dip_device) * nr_dip_devs == 0) {
-		LOG_INF("size of dip_devs is 0\n");
-		return -ENOMEM;
-	}
-
-	_dipdev = krealloc(dip_devs,
-		sizeof(struct dip_device) * nr_dip_devs,
-		GFP_KERNEL);
-
-	if (!_dipdev || (void *)_dipdev == ZERO_SIZE_PTR) {
-		LOG_INF("Unable to allocate dip_devs\n");
-		return -ENOMEM;
-	}
-
-	dip_devs = _dipdev;
-
-	dip_dev = &(dip_devs[nr_dip_devs - 1]);
 	dip_dev->dev = &pDev->dev;
 
-	/* iomap registers */
-	dip_dev->regs = of_iomap(pDev->dev.of_node, 0);
+	/* The IMGSYS window is also a syscon. Keep it non-exclusive. */
+	res = platform_get_resource(pDev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -ENODEV;
+	dip_dev->regs = devm_ioremap(&pDev->dev, res->start, resource_size(res));
 	if (!dip_dev->regs) {
 		LOG_INF("Unable to ioremap registers\n");
 		LOG_INF("of_iomap fail, nr_dip_devs=%d, devnode(%s).\n",
@@ -7250,8 +7283,17 @@ static signed int DIP_probe(struct platform_device *pDev)
 		return -ENOMEM;
 	}
 
-	if (nr_dip_devs == 1) {
-		pm_runtime_enable(dip_devs->dev);
+	if (dip_dev == dip_devs) {
+		G_u4DipEnClkCnt = 0;
+		mtk_dip_count = 1;
+#ifndef EP_NO_CLKMGR
+		Ret = dip_get_clocks(dip_dev->dev);
+		if (Ret)
+			return Ret;
+#endif
+		Ret = devm_pm_runtime_enable(dip_dev->dev);
+		if (Ret)
+			return Ret;
 		/* parse larb node*/
 #ifdef DIP_GET_SMI_NODE
 		node_larb9 = of_parse_phandle(pDev->dev.of_node, "mediatek,larb", 0);
@@ -7287,62 +7329,20 @@ static signed int DIP_probe(struct platform_device *pDev)
 		pDev->dev.of_node->name,
 		(unsigned long)dip_dev->regs);
 
-	/* get IRQ ID and request IRQ */
-	dip_dev->irq = irq_of_parse_and_map(pDev->dev.of_node, 0);
+	/* Keep the BSP ISR selection. Some windows have no Linux handler. */
+	for (i = 0; i < DIP_IRQ_TYPE_AMOUNT; i++) {
+		const struct ISR_TABLE *isr = &DIP_IRQ_CB_TBL[i];
 
-	if (dip_dev->irq > 0) {
-		/* Get IRQ Flag from device node */
-		if (of_property_read_u32_array(
-			pDev->dev.of_node,
-			"interrupts",
-			irq_info,
-			ARRAY_SIZE(irq_info))) {
-			LOG_INF("get irq flags from DTS fail!!\n");
-			return -ENODEV;
-		}
-
-		for (i = 0; i < DIP_IRQ_TYPE_AMOUNT; i++) {
-			if ((strcmp(pDev->dev.of_node->name,
-				DIP_IRQ_CB_TBL[i].device_name) == 0) &&
-				(DIP_IRQ_CB_TBL[i].isr_fp != NULL)) {
-				Ret = request_irq(dip_dev->irq,
-					(irq_handler_t)DIP_IRQ_CB_TBL[i].isr_fp,
-					irq_info[2],
-					(const char *)
-					DIP_IRQ_CB_TBL[i].device_name,
-					NULL);
-				if (Ret) {
-					LOG_INF("request_irq fail\n");
-					LOG_INF("nr_dip_devs=%d,devnode(%s),",
-						nr_dip_devs,
-						pDev->dev.of_node->name);
-					LOG_INF("irq=%d,ISR: %s\n",
-						dip_dev->irq,
-						DIP_IRQ_CB_TBL[i].device_name);
-						return Ret;
-				}
-
-				LOG_INF("nr_dip_devs=%d,devnode(%s),irq=%d,",
-					nr_dip_devs,
-					pDev->dev.of_node->name,
-					dip_dev->irq);
-				LOG_INF("ISR: %s\n",
-					DIP_IRQ_CB_TBL[i].device_name);
-				break;
-			}
-		}
-
-		if (i >= DIP_IRQ_TYPE_AMOUNT) {
-			LOG_INF("No corresponding ISR!!\n");
-			LOG_INF("nr_dip_devs=%d, devnode(%s), irq=%d\n",
-				nr_dip_devs,
-				pDev->dev.of_node->name,
-				dip_dev->irq);
-		}
-
-	} else {
-		LOG_INF("No IRQ!!: nr_dip_devs=%d, devnode(%s), irq=%d\n",
-			nr_dip_devs, pDev->dev.of_node->name, dip_dev->irq);
+		if (!isr->isr_fp || strcmp(pDev->dev.of_node->name, isr->device_name))
+			continue;
+		dip_dev->irq = platform_get_irq(pDev, 0);
+		if (dip_dev->irq < 0)
+			return dip_dev->irq;
+		Ret = devm_request_irq(&pDev->dev, dip_dev->irq, isr->isr_fp,
+				       0, isr->device_name, dip_dev);
+		if (Ret)
+			return Ret;
+		break;
 	}
 
 	/*   */
@@ -7363,7 +7363,7 @@ static signed int DIP_probe(struct platform_device *pDev)
 	DIP_add_device_link(pDev);
 
 	/* Only register char driver in the 1st time */
-	if (nr_dip_devs == 1) {
+	if (dip_dev == dip_devs) {
 		/* Register char driver */
 		Ret = DIP_RegCharDev();
 		if ((Ret)) {
@@ -7388,6 +7388,7 @@ static signed int DIP_probe(struct platform_device *pDev)
 			Ret = PTR_ERR(dev);
 			LOG_INF("Failed to create device: /dev/%s, err = %d",
 				DIP_DEV_NAME, Ret);
+			class_destroy(pIspClass);
 			goto EXIT;
 		}
 
@@ -7407,57 +7408,21 @@ static signed int DIP_probe(struct platform_device *pDev)
 		spin_lock_init(&(SpinLockRegScen));
 		spin_lock_init(&(SpinLock_UserKey));
 
-#ifdef EP_NO_CLKMGR
-
-
-#else
-		/*CCF: Grab clock pointer (struct clk*) */
-		dip_clk.DIP_IMG_LARB9 =
-			devm_clk_get(&pDev->dev, "DIP_CG_IMG_LARB9");
-		dip_clk.DIP_IMG_DIP =
-			devm_clk_get(&pDev->dev, "DIP_CG_IMG_DIP");
-		dip_clk.DIP_IMG_DIP_MSS =
-			devm_clk_get(&pDev->dev, "DIP_CG_IMG_DIP_MSS");
-		dip_clk.DIP_IMG_MFB_DIP =
-			devm_clk_get(&pDev->dev, "DIP_CG_IMG_MFB_DIP");
-		dip_clk.DIP_IMG_LARB11 =
-			devm_clk_get(&pDev->dev, "DIP_CG_IMG_LARB11");
-		dip_clk.DIP_IMG_DIP2 =
-			devm_clk_get(&pDev->dev, "DIP_CG_IMG_DIP2");
-
-		if (IS_ERR(dip_clk.DIP_IMG_LARB9)) {
-			dip_clk.DIP_IMG_LARB9 = NULL;
-			LOG_ERR("cannot get DIP_IMG_LARB9 clock\n");
-		}
-		if (IS_ERR(dip_clk.DIP_IMG_DIP)) {
-			dip_clk.DIP_IMG_DIP = NULL;
-			LOG_ERR("cannot get DIP_IMG_DIP clock\n");
-		}
-		if (IS_ERR(dip_clk.DIP_IMG_DIP_MSS)) {
-			dip_clk.DIP_IMG_DIP_MSS = NULL;
-			LOG_ERR("cannot get DIP_IMG_DIP_MSS clock\n");
-		}
-		if (IS_ERR(dip_clk.DIP_IMG_MFB_DIP)) {
-			dip_clk.DIP_IMG_MFB_DIP = NULL;
-			LOG_ERR("cannot get DIP_IMG_MFB_DIP clock\n");
-		}
-		if (IS_ERR(dip_clk.DIP_IMG_LARB11)) {
-			dip_clk.DIP_IMG_LARB11 = NULL;
-			LOG_ERR("cannot get DIP_IMG_LARB11 clock\n");
-		}
-		if (IS_ERR(dip_clk.DIP_IMG_DIP2)) {
-			dip_clk.DIP_IMG_DIP2 = NULL;
-			LOG_ERR("cannot get DIP_IMG_DIP2 clock\n");
-		}
-#endif
 		/*  */
 		for (i = 0 ; i < DIP_IRQ_TYPE_AMOUNT; i++)
 			init_waitqueue_head(&IspInfo.WaitQueueHead[i]);
 
 #ifdef CONFIG_PM_WAKELOCKS
-	dip_wake_lock = wakeup_source_register(&pDev->dev, "dip_lock_wakelock");
-	isp_mdp_wake_lock = wakeup_source_register(&pDev->dev,
-			"isp_mdp_wakelock");
+		dip_wake_lock = wakeup_source_register(&pDev->dev, "dip_lock_wakelock");
+		isp_mdp_wake_lock = wakeup_source_register(&pDev->dev, "isp_mdp_wakelock");
+		if (!dip_wake_lock || !isp_mdp_wake_lock) {
+			wakeup_source_unregister(isp_mdp_wake_lock);
+			wakeup_source_unregister(dip_wake_lock);
+			device_destroy(pIspClass, IspDevNo);
+			class_destroy(pIspClass);
+			Ret = -ENOMEM;
+			goto EXIT;
+		}
 #else
 		wake_lock_init(&dip_wake_lock,
 			WAKE_LOCK_SUSPEND,
@@ -7521,33 +7486,64 @@ EXIT:
 }
 
 /**************************************************************
- * Called when the device is being detached from the driver
+ * IMGSYS owns the character device. Other windows can be probed later.
  **************************************************************/
-static void DIP_remove(struct platform_device *pDev)
+static int DIP_probe(struct platform_device *pdev)
 {
-	/*    struct resource *pRes;*/
-	signed int IrqNum;
+	const struct of_device_id *match = of_match_node(dip_of_ids, pdev->dev.of_node);
+	struct dip_device *slot;
+	int ret;
+
+	static_assert(ARRAY_SIZE(dip_of_ids) == DIP_DEV_NODE_NUM + 1);
+	if (!match)
+		return -ENODEV;
+	slot = &dip_devs[match - dip_of_ids];
+	guard(mutex)(&dip_probe_lock);
+	if (slot->dev)
+		return -EBUSY;
+	if (slot != dip_devs && !dip_devs->dev)
+		return -EPROBE_DEFER;
+	nr_dip_devs++;
+	ret = dip_probe_node(pdev, slot);
+	if (ret) {
+		nr_dip_devs--;
+		memset(slot, 0, sizeof(*slot));
+		return ret;
+	}
+	platform_set_drvdata(pdev, slot);
+	dip_update_ready();
+	return 0;
+}
+
+static void DIP_remove(struct platform_device *pdev)
+{
+	struct dip_device *slot = platform_get_drvdata(pdev);
 	int i;
-	/*  */
-	LOG_DBG("- E.");
-	/* unregister char driver. */
+
+	guard(mutex)(&dip_probe_lock);
+	slot->dev = NULL;
+	dip_update_ready();
+	nr_dip_devs--;
+	if (slot != dip_devs)
+		return;
+
 	DIP_UnregCharDev();
-
-	/* Release IRQ */
-	disable_irq(IspInfo.IrqNum);
-	IrqNum = platform_get_irq(pDev, 0);
-	free_irq(IrqNum, NULL);
-
-	/* kill tasklet */
-	for (i = 0; i < DIP_IRQ_TYPE_AMOUNT; i++)
+	for (i = 0; i < DIP_IRQ_TYPE_AMOUNT; i++) {
 		tasklet_kill(dip_tasklet[i].pIsp_tkt);
-
-	/*  */
+#if DIP_BOTTOMHALF_WORKQ
+		cancel_work_sync(&dip_workque[i].dip_bh_work);
+#endif
+	}
+#ifdef CONFIG_PM_WAKELOCKS
+	wakeup_source_unregister(isp_mdp_wake_lock);
+	wakeup_source_unregister(dip_wake_lock);
+#else
+	wake_lock_destroy(&isp_mdp_wake_lock);
+	wake_lock_destroy(&dip_wake_lock);
+#endif
 	device_destroy(pIspClass, IspDevNo);
-	/*  */
 	class_destroy(pIspClass);
 	pIspClass = NULL;
-
 }
 
 static signed int DIP_suspend(
@@ -8406,38 +8402,15 @@ enum m4u_callback_ret_t MFB_M4U_TranslationFault_callback(int port,
 #endif
 }
 #endif
+static struct proc_dir_entry *dip_p2_dir;
+
 static signed int __init DIP_Init(void)
 {
 	signed int Ret = 0, j;
 	void *tmp;
-	struct proc_dir_entry *proc_entry __maybe_unused;
-	struct proc_dir_entry *dip_p2_dir;
-
 	int i;
 	/*  */
 	LOG_DBG("- E. Magic: %d", DIP_MAGIC);
-	/*  */
-	Ret = platform_driver_register(&DipDriver);
-	if ((Ret) < 0) {
-		LOG_ERR("platform_driver_register fail");
-		return Ret;
-	}
-	/*  */
-
-	// DIP_EnableClock(MTRUE); //Song-You test clock
-
-	/* FIX-ME: linux-3.10 procfs API changed */
-	dip_p2_dir = proc_mkdir("isp_p2", NULL);
-	if (!dip_p2_dir) {
-		LOG_ERR("[%s]: fail to mkdir /proc/isp_p2\n", __func__);
-		return 0;
-	}
-	proc_entry = proc_create("dip_dump",
-		0444, dip_p2_dir, &dip_dump_proc_fops);
-	proc_entry = proc_create("isp_p2_dump",
-		0444, dip_p2_dir, &dip_p2_dump_proc_fops);
-	proc_entry = proc_create("isp_p2_kedump",
-		0444, dip_p2_dir, &dip_p2_ke_dump_proc_fops);
 	for (j = 0; j < DIP_IRQ_TYPE_AMOUNT; j++) {
 		switch (j) {
 		default:
@@ -8490,18 +8463,37 @@ static signed int __init DIP_Init(void)
 		}
 	}
 
+	/* Build the log buffers before an IRQ or callback can use them. */
+	Ret = -ENOMEM;
+	dip_p2_dir = proc_mkdir("isp_p2", NULL);
+	if (!dip_p2_dir ||
+	    !proc_create("dip_dump", 0444, dip_p2_dir, &dip_dump_proc_fops) ||
+	    !proc_create("isp_p2_dump", 0444, dip_p2_dir, &dip_p2_dump_proc_fops) ||
+	    !proc_create("isp_p2_kedump", 0444, dip_p2_dir, &dip_p2_ke_dump_proc_fops))
+		goto remove_proc;
+#if IS_ENABLED(CONFIG_PM)
+	Ret = register_pm_notifier(&dip_suspend_pm_notifier_func);
+	if (Ret)
+		goto remove_proc;
+#endif
+	Ret = platform_driver_register(&DipDriver);
+	if (Ret)
+		goto unregister_pm;
 #ifndef EP_CODE_MARK_CMDQ
 	/* Register DIP callback */
 	LOG_INF("register dip callback for MDP");
-	cmdqCoreRegisterCB(mdp_get_group_isp(),
-			   DIP_MDPClockOnCallback,
-			   DIP_MDPDumpCallback,
-			   DIP_MDPResetCallback,
-			   DIP_MDPClockOffCallback);
+	Ret = cmdqCoreRegisterCB(mdp_get_group_isp(), DIP_MDPClockOnCallback,
+				 DIP_MDPDumpCallback, DIP_MDPResetCallback,
+				 DIP_MDPClockOffCallback);
+	if (Ret)
+		goto unregister_driver;
 	/* Register GCE callback for dumping DIP register */
 	LOG_DBG("register dip callback for GCE");
-	cmdqCoreRegisterDebugRegDumpCB
-		(DIP_BeginGCECallback, DIP_EndGCECallback);
+	Ret = cmdqCoreRegisterDebugRegDumpCB(DIP_BeginGCECallback, DIP_EndGCECallback);
+	if (Ret) {
+		cmdqCoreRegisterCB(mdp_get_group_isp(), NULL, NULL, NULL, NULL);
+		goto unregister_driver;
+	}
 #endif
 	/* m4u_enable_tf(M4U_PORT_CAM_IMGI, 0);*/
 #ifdef CONFIG_MTK_ION /* [GKI Modify]+ */
@@ -8670,14 +8662,20 @@ static signed int __init DIP_Init(void)
 #endif
 #endif
 #endif
-#if IS_ENABLED(CONFIG_PM)
-	Ret = register_pm_notifier(&dip_suspend_pm_notifier_func);
-	if (Ret) {
-		pr_debug("[Camera DIP] Failed to register PM notifier.\n");
-		return Ret;
-	}
-#endif
 	LOG_DBG("- X. Ret: %d.", Ret);
+	return 0;
+
+#ifndef EP_CODE_MARK_CMDQ
+unregister_driver:
+	platform_driver_unregister(&DipDriver);
+#endif
+unregister_pm:
+#if IS_ENABLED(CONFIG_PM)
+	unregister_pm_notifier(&dip_suspend_pm_notifier_func);
+#endif
+remove_proc:
+	proc_remove(dip_p2_dir);
+	kfree(pLog_kmalloc);
 	return Ret;
 }
 
@@ -8689,9 +8687,10 @@ static void __exit DIP_Exit(void)
 	int i, j;
 
 	LOG_DBG("- E.");
-	/*  */
-	platform_driver_unregister(&DipDriver);
-	/*  */
+#if IS_ENABLED(CONFIG_PM)
+	unregister_pm_notifier(&dip_suspend_pm_notifier_func);
+#endif
+	proc_remove(dip_p2_dir);
 #ifndef EP_CODE_MARK_CMDQ
 	/* Unregister DIP callback */
 	cmdqCoreRegisterCB(mdp_get_group_isp(),
@@ -8703,7 +8702,7 @@ static void __exit DIP_Exit(void)
 	LOG_DBG("Un-register dip callback for GCE");
 	cmdqCoreRegisterDebugRegDumpCB(NULL, NULL);
 #endif
-
+	platform_driver_unregister(&DipDriver);
 
 	for (j = 0; j < DIP_IRQ_TYPE_AMOUNT; j++) {
 		if (pTbl_RTBuf[j] != NULL) {
@@ -8727,6 +8726,9 @@ static void __exit DIP_Exit(void)
 
 int32_t DIP_MDPClockOnCallback(uint64_t engineFlag)
 {
+	if (!dip_is_ready())
+		return -ENODEV;
+
 	/* LOG_DBG("DIP_MDPClockOnCallback"); */
 	/*LOG_DBG("+MDPEn:%d", G_u4DipEnClkCnt);*/
 #ifdef CONFIG_PM_WAKELOCKS
@@ -8743,6 +8745,9 @@ int32_t DIP_MDPDumpCallback(uint64_t engineFlag, int level)
 {
 // Justin Todo, check mt6885 support cmdq_core_query or not support
 	const char *pCmdq1stErrCmd;
+
+	if (!dip_is_ready())
+		return -ENODEV;
 
 	pCmdq1stErrCmd = cmdq_core_query_first_err_mod();
 	if (pCmdq1stErrCmd != NULL) {
@@ -8792,6 +8797,9 @@ int32_t DIP_MDPDumpCallback(uint64_t engineFlag, int level)
 }
 int32_t DIP_MDPResetCallback(uint64_t engineFlag)
 {
+	if (!dip_is_ready())
+		return -ENODEV;
+
 	LOG_DBG("DIP_MDPResetCallback");
 
 	DIP_Reset(DIP_REG_SW_CTL_RST_CAM_P2);
@@ -8801,6 +8809,9 @@ int32_t DIP_MDPResetCallback(uint64_t engineFlag)
 
 int32_t DIP_MDPClockOffCallback(uint64_t engineFlag)
 {
+	if (!dip_is_ready())
+		return -ENODEV;
+
 	/* LOG_DBG("DIP_MDPClockOffCallback"); */
 	DIP_EnableClock(MFALSE);
 #ifdef CONFIG_PM_WAKELOCKS
