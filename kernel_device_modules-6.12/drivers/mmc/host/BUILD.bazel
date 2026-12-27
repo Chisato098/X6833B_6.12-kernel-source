@@ -122,8 +122,9 @@ define_mgk_ddk_ko(
     out = "mtk-sd.ko",
 )
 
-define_mgk_ddk_ko(
-	name = "mtk-mmc-sec",
+# The separate MT6789 removable-slot target is opt-in. Keep the normal
+# MediaTek driver's RPMB dependency and distribution target unchanged.
+_MMC_HOST_ARGS = dict(
 	srcs = [
 		"mtk-mmc.c",
 	],
@@ -136,14 +137,6 @@ define_mgk_ddk_ko(
 		"mtk-mmc.h",
 		"mmc-sec-feature.h",
 		"mmc-sec-sysfs.h",
-	],
-	ko_deps = [
-		"//kernel_device_modules-{}/drivers/misc/mediatek/blocktag:blocktag".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/mmc/host:cqhci".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/char/rpmb:rpmb-mtk".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/mmc/host:mtk-mmc-dbg".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/pinctrl/mediatek:pinctrl-mtk-common-v2_debug".format(kernel_version),
-		"//kernel_device_modules-{}/drivers/soc/mediatek:mtk-dvfsrc".format(kernel_version),
 	],
 	includes = [
 		".",
@@ -166,7 +159,39 @@ define_mgk_ddk_ko(
 		"-I$(srctree)/drivers/mmc/host/",
 		"-I$(srctree)/include/ufs/",
 	],
-    out = "mtk-mmc-sec.ko",
+)
+
+_MMC_HOST_DEPS = [
+	"//kernel_device_modules-{}/drivers/misc/mediatek/blocktag:blocktag".format(kernel_version),
+	"//kernel_device_modules-{}/drivers/mmc/host:cqhci".format(kernel_version),
+	"//kernel_device_modules-{}/drivers/mmc/host:mtk-mmc-dbg".format(kernel_version),
+	"//kernel_device_modules-{}/drivers/pinctrl/mediatek:pinctrl-mtk-common-v2_debug".format(kernel_version),
+	"//kernel_device_modules-{}/drivers/soc/mediatek:mtk-dvfsrc".format(kernel_version),
+]
+
+define_mgk_ddk_ko(
+	name = "mtk-mmc-sec",
+	ko_deps = _MMC_HOST_DEPS[:2] + [
+		"//kernel_device_modules-{}/drivers/char/rpmb:rpmb-mtk".format(kernel_version),
+	] + _MMC_HOST_DEPS[2:],
+	srcs = _MMC_HOST_ARGS["srcs"],
+	header_deps = _MMC_HOST_ARGS["header_deps"],
+	hdrs = _MMC_HOST_ARGS["hdrs"],
+	includes = _MMC_HOST_ARGS["includes"],
+	conditional_srcs = _MMC_HOST_ARGS["conditional_srcs"],
+	copts = _MMC_HOST_ARGS["copts"],
+)
+
+define_mgk_ddk_ko(
+	name = "mtk-mmc-mt6789-sd",
+	ko_deps = _MMC_HOST_DEPS,
+	local_defines = ["MTK_MMC_MT6789_SD_SLOT"],
+	srcs = _MMC_HOST_ARGS["srcs"],
+	header_deps = _MMC_HOST_ARGS["header_deps"],
+	hdrs = _MMC_HOST_ARGS["hdrs"],
+	includes = _MMC_HOST_ARGS["includes"],
+	conditional_srcs = _MMC_HOST_ARGS["conditional_srcs"],
+	copts = _MMC_HOST_ARGS["copts"],
 )
 
 define_mgk_ddk_ko(

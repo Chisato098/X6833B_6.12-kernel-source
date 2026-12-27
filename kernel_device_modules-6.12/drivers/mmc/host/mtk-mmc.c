@@ -43,7 +43,9 @@
 #include "cqhci.h"
 #include "mtk-mmc.h"
 #include "mtk-mmc-dbg.h"
+#ifndef MTK_MMC_MT6789_SD_SLOT
 #include "rpmb-mtk.h"
+#endif
 #include <linux/arm-smccc.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <mt-plat/dvfsrc-exp.h>
@@ -764,7 +766,7 @@ static const struct mtk_mmc_compatible mt6858_compat = {
 	},
 };
 
-static const struct of_device_id msdc_of_ids[] = {
+static const struct of_device_id msdc_of_ids[] __maybe_unused = {
 	{ .compatible = "mediatek,mt8135-mmc", .data = &mt8135_compat},
 	{ .compatible = "mediatek,mt8173-mmc", .data = &mt8173_compat},
 	{ .compatible = "mediatek,mt8183-mmc", .data = &mt8183_compat},
@@ -793,7 +795,15 @@ static const struct of_device_id msdc_of_ids[] = {
 	{ .compatible = "mediatek,mt6858-mmc", .data = &mt6858_compat},
 	{}
 };
+#ifdef MTK_MMC_MT6789_SD_SLOT
+static const struct of_device_id mt6789_sd_slot_of_ids[] = {
+	{ .compatible = "mediatek,mt6789-mmc", .data = &mt6789_compat },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6789_sd_slot_of_ids);
+#else
 MODULE_DEVICE_TABLE(of, msdc_of_ids);
+#endif
 
 static const u32 msdc_ints_err = MSDC_INT_RSPCRCERR | MSDC_INT_CMDTMO |
 									MSDC_INT_DATCRCERR | MSDC_INT_DATTMO;
@@ -4615,6 +4625,14 @@ static int msdc_drv_probe(struct platform_device *pdev)
 		host_index = -1;
 	}
 
+#ifdef MTK_MMC_MT6789_SD_SLOT
+	/* MT6789 host 1 is the removable slot; never claim an eMMC host. */
+	if (host_index != MSDC_SD ||
+	    !device_property_read_bool(&pdev->dev, "no-mmc") ||
+	    device_property_read_bool(&pdev->dev, "non-removable"))
+		return -ENODEV;
+#endif
+
 	/* Get boot type from bootmode */
 	tag = (struct tag_bootmode *)mtk_get_boot_property(pdev->dev.of_node, "atag,boot", NULL);
 	if (!tag)
@@ -4918,7 +4936,7 @@ skip_hwcq:
 	ret = mmc_dbg_register(mmc);
 #endif
 
-#if IS_ENABLED(CONFIG_MTK_RPMB)
+#if IS_ENABLED(CONFIG_MTK_RPMB) && !defined(MTK_MMC_MT6789_SD_SLOT)
 	ret = mmc_rpmb_register(mmc);
 #endif
 
@@ -5295,7 +5313,11 @@ static struct platform_driver mt_msdc_driver = {
 	.driver = {
 		.name = "mtk-msdc",
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+#ifdef MTK_MMC_MT6789_SD_SLOT
+		.of_match_table = mt6789_sd_slot_of_ids,
+#else
 		.of_match_table = msdc_of_ids,
+#endif
 		.pm = &msdc_dev_pm_ops,
 	},
 };
