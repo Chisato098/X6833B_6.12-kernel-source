@@ -24,3 +24,6 @@ TRUSTED_MEM_SUBMODULES = [":tmem"] if _X6833B else [":tmem", ":tmem_ffa"]
 
 # The X6833B DT has protected and TUI regions, but no APU or SAPU heap.
 SEC_HEAP_DEFINES = ["MTK_SEC_HEAP_NO_APUSYS"] if _X6833B else []
+
+# adsp-v2 is a platform extension for other SoCs. X6833B builds adsp.ko.
+AUDIO_IPI_DEFINES = ["MTK_AUDIO_IPI_ADSP_BASE_ONLY"] if _X6833B else []

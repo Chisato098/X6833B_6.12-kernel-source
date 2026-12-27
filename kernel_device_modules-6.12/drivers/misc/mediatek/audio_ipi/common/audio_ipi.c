@@ -703,7 +703,11 @@ static void __exit audio_ipi_exit(void)
 	misc_deregister(&audio_ipi_device);
 }
 
+#ifdef MTK_AUDIO_IPI_ADSP_BASE_ONLY
+MODULE_SOFTDEP("pre: adsp");
+#else
 MODULE_SOFTDEP("pre: adsp-v2");
+#endif
 
 module_init(audio_ipi_init);
 module_exit(audio_ipi_exit);
