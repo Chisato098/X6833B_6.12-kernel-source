@@ -714,6 +714,7 @@ skip:
 static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 {
 	unsigned int mbox, irq_status, irq_temp;
+	u32 received = 0;
 	struct mtk_mbox_pin_recv *pin_recv;
 	struct mtk_mbox_info *minfo = (struct mtk_mbox_info *)dev_id;
 	struct mtk_mbox_device *mbdev = minfo->mbdev;
@@ -751,18 +752,23 @@ static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 
 	/*execute all receive pin handler*/
 	for (i = 0; i < mbdev->recv_count; i++) {
+		void *buf;
+		u32 bit;
+
 		pin_recv = &(mbdev->pin_recv_table[i]);
-		if (pin_recv->mbox != mbox)
+		if (pin_recv->mbox != mbox || pin_recv->pin_index >= 32)
 			continue;
+		bit = BIT(pin_recv->pin_index);
 		/*recv irq trigger*/
-		if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
+		if (bit & irq_status) {
 			pin_recv->recv_record.recv_irq_count++;
-			irq_temp = irq_temp | (0x1 << pin_recv->pin_index);
+			irq_temp |= bit;
 			/*check user buf*/
-			if (!pin_recv->pin_buf) {
-				pr_err("[MBOX Error]null ptr dev=%s ipi_id=%d",
-					mbdev->name, pin_recv->chan_id);
-				BUG_ON(1);
+			buf = READ_ONCE(pin_recv->pin_buf);
+			if (!buf) {
+				pr_warn_ratelimited("[MBOX] drop unregistered SCP IPI dev=%s id=%d\n",
+						    mbdev->name, pin_recv->chan_id);
+				continue;
 			}
 			if (minfo->opt == MBOX_OPT_QUEUE_DIR ||
 			 minfo->opt == MBOX_OPT_QUEUE_SMEM) {
@@ -770,7 +776,7 @@ static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 				ipihead = (struct mtk_ipi_msg_hd *)(minfo->base
 					+ (pin_recv->offset * MBOX_SLOT_SIZE));
 				ret = mtk_mbox_read_hd(mbdev, mbox,
-					pin_recv->offset, pin_recv->pin_buf);
+					pin_recv->offset, buf);
 
 				if (pin_recv->recv_opt == MBOX_RECV_MESSAGE
 					&& pin_recv->cb_ctx_opt
@@ -780,7 +786,7 @@ static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 					pin_recv->recv_record.pre_timestamp
 						= cpu_clock(0);
 					pin_recv->mbox_pin_cb(ipihead->id,
-					pin_recv->prdata, pin_recv->pin_buf,
+					pin_recv->prdata, buf,
 					(unsigned int)ipihead->len);
 					pin_recv->recv_record.post_timestamp
 						= cpu_clock(0);
@@ -798,7 +804,7 @@ static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 			} else {
 				/*direct mode*/
 				ret = mtk_mbox_read(mbdev, mbox,
-					pin_recv->offset, pin_recv->pin_buf,
+					pin_recv->offset, buf,
 					pin_recv->msg_size * MBOX_SLOT_SIZE);
 
 				if (pin_recv->recv_opt == MBOX_RECV_MESSAGE
@@ -809,7 +815,7 @@ static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 					pin_recv->recv_record.pre_timestamp
 						= cpu_clock(0);
 					pin_recv->mbox_pin_cb(pin_recv->chan_id,
-					pin_recv->prdata, pin_recv->pin_buf,
+					pin_recv->prdata, buf,
 					pin_recv->msg_size * MBOX_SLOT_SIZE);
 					pin_recv->recv_record.post_timestamp
 						= cpu_clock(0);
@@ -826,7 +832,9 @@ static irqreturn_t mtk_mbox_scp_isr(int irq, void *dev_id)
 				}
 			}
 
-			if (ret != MBOX_DONE)
+			if (ret == MBOX_DONE)
+				received |= bit;
+			else
 				pr_err("[MBOX ISR]cp to buf fail,dev=%s chan=%d ret=%d",
 				mbdev->name, pin_recv->chan_id, ret);
 
@@ -869,10 +877,10 @@ skip:
 	/*notify all receive pin handler*/
 	for (i = 0; i < mbdev->recv_count; i++) {
 		pin_recv = &(mbdev->pin_recv_table[i]);
-		if (pin_recv->mbox != mbox)
+		if (pin_recv->mbox != mbox || pin_recv->pin_index >= 32)
 			continue;
-		/*recv irq trigger*/
-		if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
+		/* Only signal clients whose payload was copied. */
+		if (BIT(pin_recv->pin_index) & received) {
 			/*notify task*/
 			if (mbdev->ipi_cb) {
 				mbdev->ipi_cb(pin_recv, mbdev->ipi_priv);

@@ -2020,6 +2020,8 @@ static const struct proc_ops hf_manager_proc_fops = {
 	.proc_lseek          = seq_lseek,
 };
 
+static struct proc_dir_entry *hf_manager_proc;
+
 static int __init hf_manager_init(void)
 {
 	int ret;
@@ -2050,10 +2052,6 @@ static int __init hf_manager_init(void)
 		goto err_class;
 	}
 
-	if (!proc_create_data("hf_manager", 0600, NULL,
-			&hf_manager_proc_fops, &hfcore))
-		pr_err("Failed to create proc\n");
-
 	hfcore.kworker = kthread_create_worker(0, "hf_manager");
 	if (IS_ERR(hfcore.kworker)) {
 		pr_err("Failed to create kthread\n");
@@ -2062,6 +2060,10 @@ static int __init hf_manager_init(void)
 		goto err_device;
 	}
 	sched_setscheduler_nocheck(hfcore.kworker->task, SCHED_FIFO, &param);
+	hf_manager_proc = proc_create_data("hf_manager", 0600, NULL,
+					   &hf_manager_proc_fops, &hfcore);
+	if (!hf_manager_proc)
+		pr_err("Failed to create proc\n");
 	return 0;
 
 err_device:
@@ -2076,6 +2078,7 @@ err_exit:
 
 static void __exit hf_manager_exit(void)
 {
+	proc_remove(hf_manager_proc);
 	kthread_destroy_worker(hfcore.kworker);
 	device_destroy(hf_manager_class, MKDEV(hf_manager_major, 0));
 	class_destroy(hf_manager_class);
