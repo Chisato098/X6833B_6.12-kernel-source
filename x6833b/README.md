@@ -25,11 +25,17 @@ The stock module lists contain names and order only: 169 from the normal boot li
 
 `x6833b/check-dt.sh OUTPUT_DIR [STOCK_BASE_DTB [STOCK_RUNNING_DTB]]` compiles the DTB and DTBO and checks the merged device tree. Pass the extracted raw X6833B stock DTB to verify the gauge source, UFS resets, PMIC interrupt and regulator bindings against V908. The running DTB also checks storage host selection, both panel variants, bias and backlight wiring, touch and NFC. `x6833b_peripherals.dtsi` keeps the untested peripheral nodes disabled.
 
+### MT6366 battery gauge in recovery
+
+The MT6366 MFD exposes the MT6358 gauge, AUXADC, efuse and low-battery service interfaces. The RTC provides the `initialization` and `state-of-charge` cells. AUXADC needs the read-only efuse provider for calibration. The X6833B test order after the RTC is `nvmem-mt635x-efuse.ko`, `mt635x-auxadc.ko`, `pmic_lbat_service.ko`, `mt6358_battery.ko`, then `mtk_battery_manager.ko`. These BSP modules declare no additional firmware. The gauge depends on LBAT. MT6366 provides 12 gauge interrupts, including `BAT_OUT`; only request the optional `BAT_IN` when the gauge provides an IRQ.
+
+The manager waits until the gauge has bound. A failed power supply registration stops the affected probe. In recovery boot mode 2, an initialized single gauge can report the first UI SOC even when no charger supply exists. RAM-backed PMIC tests on both 6.12 builds reported 1%, 43% and 100% for those simulated RTC values. The kernel algorithm can update PMIC and RTC state. Check actual readings and temperature on hardware. Android uses the vendor fuel-gauge daemon and requires separate verification of the netlink protocol, data layout, calibration and HALs. Charger policy is unchanged.
+
 ### Trustonic on X6833B
 
 The stock base and running V908 and 115SP08 trees select `trustonic,real-drv = <1>` on `/soc/mobicore`. The X6833B overlay restores that cell and inherits the MT6789 GICv3 interrupt (SPI 115, rising edge). `check-dt.sh` verifies the cell width, value, interrupt and controller on the merged tree and supplied stock trees. The common MT6789 DTS stays unchanged.
 
-Without the cell, the GPL-2.0 Kinibi 510 driver in `kernel_device_modules-6.12/drivers/tee/gud/510/MobiCoreDriver/main.c` returns success in dummy mode before registering either character device. With it, loading the driver can contact the OEM secure world. Hardware validation still requires the board firmware's MCI 1.9 and NWd 9.0, both Trustonic devices, matching daemon and registry, and authenticated KeyMint and Gatekeeper operation. Do not combine this development DT with a recovery that can reformat secure storage or modify the persistent registry during testing. No daemon, firmware, module load order, fstab or authentication policy is supplied or changed by this binding.
+Without the cell, the GPL-2.0 Kinibi 510 driver in `kernel_device_modules-6.12/drivers/tee/gud/510/MobiCoreDriver/main.c` returns success in dummy mode before registering either character device. With it, loading the driver can contact the OEM secure world. On the physical path `__mcp_get_version()` in `mcp.c` reads MCI from the secure-world response, then sets NWd from the local driver API in `public/mc_user.h`. The driver expects MCI 1.9 and reports NWd 9.0. Hardware validation also requires both Trustonic devices, a matching daemon and registry, and authenticated KeyMint and Gatekeeper operation. Do not combine this development DT with a recovery that can reformat secure storage or modify the persistent registry during testing. No daemon, firmware, module load order, fstab or authentication policy is supplied or changed by this binding.
 
 ### Remaining hardware validation
 
