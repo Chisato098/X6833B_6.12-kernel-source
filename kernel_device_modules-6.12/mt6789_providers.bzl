@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Provider labels for DDK consumers that must agree across boot stages."""
+
+load("@mgk_info//:dict.bzl", "DEFCONFIG_OVERLAYS")
+load("@mgk_info//:kernel_version.bzl", "kernel_version")
+
+_X6833B = "x6833b_mt6789_overlay.config" in DEFCONFIG_OVERLAYS.split(" ")
+_DRM = "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2".format(kernel_version)
+
+# The X6833B HX panel, backlight and thermal stack use mediatek-drm. Both
+# variants export the FPS callbacks; loading both also duplicates DRM exports.
+DRM_FPS_PROVIDER = _DRM + (":mediatek-drm" if _X6833B else "/v1:mediatek_drm_v1")
