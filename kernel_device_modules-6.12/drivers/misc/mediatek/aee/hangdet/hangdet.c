@@ -1826,7 +1826,7 @@ static int __init hangdet_init(void)
 		break;
 	}
 
-	toprgu_base = of_iomap(np_toprgu, 0);
+	toprgu_base = np_toprgu ? of_iomap(np_toprgu, 0) : NULL;
 	if (!toprgu_base)
 		pr_debug("toprgu iomap failed\n");
 	else {
@@ -1841,6 +1841,7 @@ static int __init hangdet_init(void)
 		pr_info("apwdt %s\n", apwdt_en ? "enabled" : "disabled");
 		wdt_mark_stage(WDT_STAGE_KERNEL);
 	}
+	of_node_put(np_toprgu);
 
 	for_each_matching_node(np_systimer, systimer_of_match) {
 		pr_info("%s: compatible node found: %s\n",
@@ -1848,17 +1849,18 @@ static int __init hangdet_init(void)
 		break;
 	}
 
-	systimer_base = of_iomap(np_systimer, 0);
+	systimer_base = np_systimer ? of_iomap(np_systimer, 0) : NULL;
 	if (!systimer_base)
 		pr_debug("systimer iomap failed\n");
 
 #if IS_ENABLED(CONFIG_MTK_TICK_BROADCAST_DEBUG)
-	systirq = irq_of_parse_and_map(np_systimer, 0);
+	systirq = np_systimer ? irq_of_parse_and_map(np_systimer, 0) : 0;
 	if (systirq <= 0)
 		systimer_irq = 0;
 	else
 		systimer_irq = systirq;
 #endif
+	of_node_put(np_systimer);
 	init_wk_check_bit();
 
 #if IS_ENABLED(CONFIG_SMP)
@@ -1967,7 +1969,9 @@ static int __init hangdet_init(void)
 #endif
 #endif
 
-	aee_reboot_hook_init();
+	/* Both the initial flag and the reboot callbacks access WDT_NONRST_REG2. */
+	if (toprgu_base)
+		aee_reboot_hook_init();
 	timer_list_debug_init();
 
 	return 0;
@@ -2000,7 +2004,8 @@ static void __exit hangdet_exit(void)
 			kthread_stop(wk_tsk[i]);
 	}
 
-	aee_reboot_hook_exit();
+	if (toprgu_base)
+		aee_reboot_hook_exit();
 	kfree(hwt_irq_info);
 	timer_list_debug_exit();
 }
