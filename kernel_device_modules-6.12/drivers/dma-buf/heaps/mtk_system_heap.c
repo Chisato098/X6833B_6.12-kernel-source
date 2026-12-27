@@ -1686,9 +1686,6 @@ static int mtk_heap_create(const char *name, const struct dma_heap_ops *ops,
 		pr_info("%s add heap[%s] success\n", __func__, exp_info.name);
 	}
 
-	register_trace_android_vh_show_mem(mtk_system_heap_show_mem, NULL);
-	register_trace_android_vh_meminfo_proc_show(mtk_system_heap_meminfo, NULL);
-
 	return 0;
 
 out_free_heap_2:
@@ -1841,6 +1838,9 @@ static struct platform_driver mtk_dma_heap_config_driver = {
 	},
 };
 
+static bool show_mem_registered;
+static bool meminfo_registered;
+
 static int mtk_system_heap_create(void)
 {
 	int ret;
@@ -1869,11 +1869,26 @@ static int mtk_system_heap_create(void)
 	}
 
 	mtk_cache_pool_init();
+
+	/* These callbacks report aggregate counters across all heaps. */
+	ret = register_trace_android_vh_show_mem(mtk_system_heap_show_mem, NULL);
+	show_mem_registered = !ret;
+	if (ret)
+		pr_warn("show_mem hook unavailable: %d\n", ret);
+	ret = register_trace_android_vh_meminfo_proc_show(mtk_system_heap_meminfo, NULL);
+	meminfo_registered = !ret;
+	if (ret)
+		pr_warn("meminfo hook unavailable: %d\n", ret);
 	return 0;
 }
 
 static void mtk_system_heap_exit(void)
 {
+	if (meminfo_registered)
+		unregister_trace_android_vh_meminfo_proc_show(mtk_system_heap_meminfo, NULL);
+	if (show_mem_registered)
+		unregister_trace_android_vh_show_mem(mtk_system_heap_show_mem, NULL);
+	tracepoint_synchronize_unregister();
 	platform_driver_unregister(&mtk_dma_heap_config_driver);
 }
 
