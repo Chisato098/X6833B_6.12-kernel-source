@@ -1822,14 +1822,43 @@ void bm_custom_init_from_dts(struct platform_device *pdev, struct mtk_battery_ma
 		bm->disable_quick_shutdown, bm->vsys_det_voltage1, bm->vsys_det_voltage2);
 }
 
+static int mtk_bm_get_gauge(struct device *dev, const char *name,
+			    struct mtk_battery **gm)
+{
+	struct power_supply *psy;
+	struct mtk_gauge *gauge;
+
+	psy = devm_power_supply_get_by_phandle(dev, name);
+	if (IS_ERR(psy))
+		return dev_err_probe(dev, PTR_ERR(psy), "cannot get %s\n", name);
+	if (!psy)
+		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for %s\n", name);
+	if (!psy->dev.parent || psy->dev.parent == dev)
+		return dev_err_probe(dev, -EINVAL, "invalid %s parent\n", name);
+
+	/*
+	 * The gauge registers its supply before battery_init() and the
+	 * recovery algorithm finish. Synchronize with the supplier's probe.
+	 */
+	guard(device)(psy->dev.parent);
+	if (!device_is_bound(psy->dev.parent))
+		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for %s driver\n", name);
+	if (psy->desc->type != POWER_SUPPLY_TYPE_UNKNOWN)
+		return dev_err_probe(dev, -EINVAL, "invalid %s supply\n", name);
+
+	gauge = power_supply_get_drvdata(psy);
+	if (!gauge || !gauge->gm || !gauge->gm->is_probe_done)
+		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for %s init\n", name);
+
+	*gm = gauge->gm;
+	return 0;
+}
+
 static int mtk_bm_probe(struct platform_device *pdev)
 {
 	struct mtk_battery_manager *bm;
-	struct power_supply *psy;
-	struct mtk_gauge *gauge;
-	int ret = 0;
+	int ret;
 
-	pr_err("[%s] 20231205-1\n", __func__);
 	bm = devm_kzalloc(&pdev->dev, sizeof(*bm), GFP_KERNEL);
 	if (!bm)
 		return -ENOMEM;
@@ -1840,53 +1869,28 @@ static int mtk_bm_probe(struct platform_device *pdev)
 	bm_custom_init_from_header(bm);
 	bm_custom_init_from_dts(pdev, bm);
 
-	psy = devm_power_supply_get_by_phandle(&pdev->dev,
-								 "gauge1");
-
-	if (psy == NULL || IS_ERR(psy)) {
-		pr_err("[%s]can not get gauge1 psy\n", __func__);
-	} else {
-		gauge = (struct mtk_gauge *)power_supply_get_drvdata(psy);
-		if (gauge != NULL) {
-			bm->gm1 = gauge->gm;
-			bm->gm1->id = 0;
-			bm->gm1->bm = bm;
-			bm->gm1->netlink_send = mtk_bm_handler;
-		} else
-			pr_err("[%s]gauge1 is not rdy\n", __func__);
-	}
-	psy = devm_power_supply_get_by_phandle(&pdev->dev,
-								 "gauge2");
-
-	if (psy == NULL || IS_ERR(psy)) {
-		pr_err("[%s]can not get gauge2 psy\n", __func__);
-	} else {
-		gauge = (struct mtk_gauge *)power_supply_get_drvdata(psy);
-		if (gauge != NULL) {
-			bm->gm2 = gauge->gm;
-			bm->gm2->id = 1;
-			bm->gm2->bm = bm;
-			bm->gm2->netlink_send = mtk_bm_handler;
-		} else
-			pr_err("[%s]gauge2 is not rdy\n", __func__);
+	ret = mtk_bm_get_gauge(&pdev->dev, "gauge1", &bm->gm1);
+	if (ret)
+		return ret;
+	if (of_property_present(pdev->dev.of_node, "gauge2")) {
+		ret = mtk_bm_get_gauge(&pdev->dev, "gauge2", &bm->gm2);
+		if (ret)
+			return ret;
+		if (bm->gm1 == bm->gm2)
+			return dev_err_probe(&pdev->dev, -EINVAL, "duplicate gauge\n");
 	}
 
-	if (bm->gm1 != NULL) {
-		if (bm->gm2 != NULL) {
-			pr_err("[%s]dual gauges is enabled\n", __func__);
-			bm->gm_no = 2;
-		} else {
-			pr_err("[%s]single gauge is enabled\n", __func__);
-			bm->gm_no = 1;
-		}
-	} else
-		pr_err("[%s]gauge configuration is incorrect\n", __func__);
-
-	if (bm->gm1 == NULL && bm->gm2 == NULL) {
-		pr_err("[%s]disable gauge because can not find gm!\n", __func__);
-		return 0;
+	/* A deferred probe frees bm. Publish it only after both lookups. */
+	bm->gm_no = bm->gm2 ? 2 : 1;
+	bm->gm1->id = 0;
+	bm->gm1->bm = bm;
+	bm->gm1->netlink_send = mtk_bm_handler;
+	if (bm->gm2) {
+		bm->gm2->id = 1;
+		bm->gm2->bm = bm;
+		bm->gm2->netlink_send = mtk_bm_handler;
 	}
-
+	dev_info(&pdev->dev, "%d gauge(s) ready\n", bm->gm_no);
 
 	bm->chan_vsys = devm_iio_channel_get(
 		&pdev->dev, "vsys");
