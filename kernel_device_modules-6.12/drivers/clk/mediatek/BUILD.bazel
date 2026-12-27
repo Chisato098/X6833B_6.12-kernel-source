@@ -1,4 +1,5 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+load("@mgk_info//:dict.bzl", "DEFCONFIG_OVERLAYS")
 load("@mgk_info//:kernel_version.bzl","kernel_version",)
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 load("clkmgr_ko.bzl", "define_platform_clkmgr_ko")
@@ -74,6 +75,10 @@ define_mgk_ddk_ko(
     hdrs = glob(["**/*.h"]),
 )
 
+# X6833B installs mcupm.ko for the FHCTL mailbox. Keep the v3 provider
+# for other overlays, and leave users of the multi-MCUPM API unchanged.
+_FHCTL_MCUPM_VERSION = "v2" if "x6833b_mt6789_overlay.config" in DEFCONFIG_OVERLAYS.split(" ") else "v3"
+
 define_mgk_ddk_ko(
     name = "fhctl",
     srcs = [],
@@ -100,7 +105,7 @@ define_mgk_ddk_ko(
     ko_deps = [
         "//kernel_device_modules-{}/drivers/clk/mediatek:clk-common".format(kernel_version),
         "//kernel_device_modules-{}/drivers/misc/mediatek/aee/aed:aee_aed".format(kernel_version),
-        "//kernel_device_modules-{}/drivers/misc/mediatek/mcupm/v3:mcupm".format(kernel_version),
+        "//kernel_device_modules-{}/drivers/misc/mediatek/mcupm/{}:mcupm".format(kernel_version, _FHCTL_MCUPM_VERSION),
         "//kernel_device_modules-{}/drivers/soc/mediatek:mtk_tinysys_ipi".format(kernel_version),
         "//kernel_device_modules-{}/drivers/soc/mediatek:mtk-mbox".format(kernel_version),
         "//kernel_device_modules-{}/drivers/gpu/mediatek/gpueb:mtk_gpueb".format(kernel_version),
