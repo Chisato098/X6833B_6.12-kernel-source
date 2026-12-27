@@ -49,3 +49,4 @@ TRAN_CHARGER_SRCS = ["charger_transsion.c"] if _X6833B else []
 # The X6833B firmware supplies packed capacities through CPUHVFS CSRAM.
 LEGACY_EAS_DEFINES = ["MT6789_LEGACY_EAS"] if _X6833B else []
 LEGACY_EAS_SRCS = ["sugov/mt6789_capacity.c"] if _X6833B else []
+LEGACY_POWER_SRCS = ["mtk_energy_model/v1/mt6789_leakage.c" if _X6833B else "mtk_energy_model/v1/static_power.c"]
