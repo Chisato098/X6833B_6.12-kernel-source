@@ -520,6 +520,18 @@ define_mgk_ddk_ko(
 )
 
 define_mgk_ddk_ko(
+    name = "rt9471",
+    srcs = [
+        "charger_transsion.h",
+        "mtk_chg_type_det.h",
+        "rt9471.c",
+        "rt9471_regs.h",
+    ],
+    includes = ["."],
+    ko_deps = [":charger_class"],
+)
+
+define_mgk_ddk_ko(
     name = "sc8548_charger",
     srcs = [
         "sc8548_charger.c",
