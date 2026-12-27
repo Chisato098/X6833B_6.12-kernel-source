@@ -73,7 +73,8 @@ static void get_md_sleep_time_addr(void)
 		return;
 	}
 
-	ret =  of_property_read_u64(mddriver, "md_low_power_addr", &of_find);
+	ret = of_property_read_u64(mddriver, "md_low_power_addr", &of_find);
+	of_node_put(mddriver);
 
 	if (ret) {
 		pr_info("address not found in DTS");
@@ -399,26 +400,30 @@ static int lpm_init_spm_irq(void)
 	int irq, ret;
 
 	node = of_find_compatible_node(NULL, NULL, MTK_LPM_SLEEP_COMPATIBLE_STRING);
-	if (!node)
+	if (!node) {
 		pr_info("[name:spm&][SPM] %s: node %s not found.\n", __func__,
 			MTK_LPM_SLEEP_COMPATIBLE_STRING);
+		return -ENODEV;
+	}
 
 	irq = irq_of_parse_and_map(node, 0);
+	of_node_put(node);
 	if (!irq) {
 		pr_info("[name:spm&][SPM] failed to get spm irq\n");
-		goto FINISHED;
+		return -ENODEV;
 	}
 
 	ret = request_irq(irq, spm_irq_handler, 0, "spm-irq", NULL);
 	if (ret) {
 		pr_info("[name:spm&][SPM] failed to install spm irq handler, ret = %d\n", ret);
-		goto FINISHED;
+		return ret;
 	}
 
 	ret = enable_irq_wake(irq);
 	if (ret) {
 		pr_info("[name:spm&][SPM] failed to enable spm irq wake, ret = %d\n", ret);
-		goto FINISHED;
+		free_irq(irq, NULL);
+		return ret;
 	}
 
 	/* tell ATF spm driver that spm irq pending number */
@@ -426,12 +431,13 @@ static int lpm_init_spm_irq(void)
 	ret = lpm_smc_spm(MT_SPM_SMC_UID_SET_PENDING_IRQ_INIT,
 		 MT_LPM_SMC_ACT_SET, spm_irq_number, 0);
 	if (ret) {
-		pr_info("[name:spm&][SPM] failed to nofity ATF spm irq, ret = %d\n", ret);
-		goto FINISHED;
+		pr_notice("[SPM] ATF rejected SPM pending IRQ: %d\n", ret);
+		disable_irq_wake(irq);
+		free_irq(irq, NULL);
+		return ret < 0 ? ret : -EIO;
 	}
 
 	pr_info("[name:spm&][SPM] %s: install spm irq %d\n", __func__, spm_irq_number);
-FINISHED:
 	return 0;
 }
 
@@ -443,8 +449,8 @@ static int lpm_s2idle_barrier(void)
 	struct cpuidle_driver *drv = cpuidle_get_driver();
 	unsigned int s2idle_block_value;
 
-	if (!drv)
-		return -1;
+	if (!drv || drv->state_count < 2)
+		return -ENODEV;
 
 	i = drv->state_count - 1;
 	if (strcmp(drv->states[i].name, S2IDLE_STATE_NAME))
@@ -461,11 +467,29 @@ static int lpm_s2idle_barrier(void)
 
 int __init lpm_model_suspend_init(void)
 {
+	int suspend_type = lpm_suspend_type_get();
 	int ret;
+
+#if IS_ENABLED(CONFIG_PM)
 	int i;
 
-	int suspend_type = lpm_suspend_type_get();
+	for (i = 0; i < CPU_NUMBER; i++) {
+		hrtimer_init(&lpm_hrtimer[i], CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+		lpm_hrtimer[i].function = lpm_hrtimer_timeout;
+	}
+	ret = register_pm_notifier(&lpm_spm_suspend_pm_notifier_func);
+	if (ret)
+		return ret;
+	ret = lpm_init_spm_irq();
+	if (ret) {
+		unregister_pm_notifier(&lpm_spm_suspend_pm_notifier_func);
+		return ret;
+	}
+#endif
 
+	/* Publish callbacks only after all fallible registrations succeeded. */
+	cpumask_clear(&s2idle_cpumask);
+	get_md_sleep_time_addr();
 	if (suspend_type == LPM_SUSPEND_S2IDLE) {
 		LPM_SUSPEND_OP_INIT(lpm_suspend_s2idle_prompt,
 					NULL,
@@ -483,29 +507,6 @@ int __init lpm_model_suspend_init(void)
 					lpm_suspend_system_reflect);
 		lpm_suspend_registry("suspend", &lpm_model_suspend);
 	}
-
-	cpumask_clear(&s2idle_cpumask);
-
-	get_md_sleep_time_addr();
-
-#if IS_ENABLED(CONFIG_PM)
-	ret = register_pm_notifier(&lpm_spm_suspend_pm_notifier_func);
-	if (ret) {
-		pr_debug("[name:spm&][SPM] Failed to register PM notifier.\n");
-		return ret;
-	}
-
-	ret = lpm_init_spm_irq();
-	if (ret) {
-		pr_debug("[name:spm&][SPM] Failed to register SPM irq.\n");
-		return ret;
-	}
-
-	for (i = 0; i < CPU_NUMBER; i++) {
-		hrtimer_init(&lpm_hrtimer[i], CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-		lpm_hrtimer[i].function = lpm_hrtimer_timeout;
-	}
-#endif /* CONFIG_PM */
 
 	return 0;
 }

@@ -48,8 +48,7 @@ int lpm_do_mcusys_prepare_on(void)
 
 static int __init lpm_early_initcall(void)
 {
-	lpm_plat_apmcu_early_init();
-	return 0;
+	return lpm_plat_apmcu_early_init();
 }
 
 #ifndef MTK_LPM_MODE_MODULE
@@ -63,8 +62,17 @@ static int __init lpm_device_initcall(void)
 
 static int __init lpm_late_initcall(void)
 {
-	lpm_plat_apmcu_init();
-	lpm_model_suspend_init();
+	int ret;
+
+	ret = lpm_plat_apmcu_init();
+	if (ret)
+		return ret;
+
+	ret = lpm_model_suspend_init();
+	if (ret) {
+		lpm_plat_apmcu_abort();
+		return ret;
+	}
 
 	cpuidle_pause_and_lock();
 	lpm_smc_cpu_pm(VALIDATE_PWR_STATE_CTRL, MT_LPM_SMC_ACT_SET,
@@ -79,37 +87,27 @@ late_initcall_sync(lpm_late_initcall);
 
 static int __init lpm_plat_init(void)
 {
-	int ret = 0;
+	int ret;
+
 #ifdef MTK_LPM_MODE_MODULE
 	ret = lpm_early_initcall();
-#endif
 	if (ret)
-		goto lpm_plat_init_fail;
+		return ret;
+#endif
 
 	ret = lpm_device_initcall();
-
 	if (ret)
-		goto lpm_plat_init_fail;
+		return ret;
 
 #ifdef MTK_LPM_MODE_MODULE
 	ret = lpm_late_initcall();
 #endif
 
-	if (ret)
-		goto lpm_plat_init_fail;
-
-	return 0;
-
-lpm_plat_init_fail:
-	return -EAGAIN;
+	return ret;
 }
 
-static void __exit lpm_plat_exit(void)
-{
-}
-
+/* The legacy system suspend registry has no unregister operation. */
 module_init(lpm_plat_init);
-module_exit(lpm_plat_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("MTK low power platform module");

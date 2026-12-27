@@ -7,6 +7,7 @@
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_address.h>
+#include <linux/of_irq.h>
 #include <linux/cpu.h>
 #include <linux/pm_qos.h>
 #include <linux/kthread.h>
@@ -17,6 +18,7 @@
 
 #include <lpm_plat_apmcu.h>
 #include <lpm_module.h>
+#include "lpm_plat.h"
 
 
 void __iomem *cpu_pm_mcusys_base;
@@ -203,12 +205,12 @@ static int __lpm_cpuhp_notify_leave(unsigned int type, unsigned int cpu)
 
 static int lpm_cpuhp_bp_notify_enter(unsigned int cpu)
 {
-	return __lpm_cpuhp_notify_enter(CPUHP_BP_PREPARE_DYN_END, cpu);
+	return __lpm_cpuhp_notify_enter(CPUHP_BP_PREPARE_DYN, cpu);
 }
 
 static int lpm_cpuhp_bp_notify_leave(unsigned int cpu)
 {
-	return __lpm_cpuhp_notify_leave(CPUHP_BP_PREPARE_DYN_END, cpu);
+	return __lpm_cpuhp_notify_leave(CPUHP_BP_PREPARE_DYN, cpu);
 }
 
 static int lpm_cpuhp_ap_notify_enter(unsigned int cpu)
@@ -221,15 +223,25 @@ static int lpm_cpuhp_ap_notify_leave(unsigned int cpu)
 	return __lpm_cpuhp_notify_leave(CPUHP_AP_ONLINE_DYN, cpu);
 }
 
-static void lpm_plat_cpuhp_init(void)
-{
-	cpuhp_setup_state_nocalls(CPUHP_BP_PREPARE_DYN_END, "cpuidle_cb",
-				lpm_cpuhp_bp_notify_enter,
-				lpm_cpuhp_bp_notify_leave);
+static int bp_state __initdata, ap_state __initdata;
 
-	cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN, "cpuidle_cb",
-				lpm_cpuhp_ap_notify_leave,
-				lpm_cpuhp_ap_notify_enter);
+static int __init lpm_plat_cpuhp_init(void)
+{
+	int bp, ap;
+
+	bp = cpuhp_setup_state_nocalls(CPUHP_BP_PREPARE_DYN, "cpuidle_cb",
+				       lpm_cpuhp_bp_notify_enter, lpm_cpuhp_bp_notify_leave);
+	if (bp < 0)
+		return bp;
+	ap = cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN, "cpuidle_cb",
+				       lpm_cpuhp_ap_notify_leave, lpm_cpuhp_ap_notify_enter);
+	if (ap < 0) {
+		cpuhp_remove_state_nocalls(bp);
+		return ap;
+	}
+	bp_state = bp;
+	ap_state = ap;
+	return 0;
 }
 
 /*
@@ -275,85 +287,106 @@ struct tag_bootmode {
 };
 static void __init lpm_plat_bootmode_check_init(void)
 {
-	struct device_node *boot_node = NULL;
-	struct tag_bootmode *tag = NULL;
-	bool is_kpoc = false;
+	struct device_node *ctrl, *boot_node;
+	const struct tag_bootmode *tag;
+	int len;
 
-	boot_node = of_parse_phandle(of_find_compatible_node(NULL, NULL, "mediatek,mcusys-ctrl"),
-				     "bootmode", 0);
-	if (!boot_node) {
-		pr_err("%s: failed to get boot mode phandle\n", __func__);
+	ctrl = of_find_compatible_node(NULL, NULL, "mediatek,mcusys-ctrl");
+	if (!ctrl)
 		return;
-	}
-
-	tag = (struct tag_bootmode *)of_get_property(boot_node,
-						     "atag,boot", NULL);
-	if (!tag) {
-		pr_err("%s: failed to get atag,boot\n", __func__);
+	boot_node = of_parse_phandle(ctrl, "bootmode", 0);
+	of_node_put(ctrl);
+	if (!boot_node)
 		return;
+	tag = of_get_property(boot_node, "atag,boot", &len);
+	if (tag && len >= sizeof(*tag)) {
+		lpm_smc_cpu_pm(BOOTMODE_TO_CPU_PM, MT_LPM_SMC_ACT_SET, tag->bootmode == 8, 0);
+		pr_info("%s(): set bootmode to cpu_pm, bootmode=%x\n", __func__, tag->bootmode);
 	}
-
-	if (tag->bootmode == 8)
-		is_kpoc = true;
-
-	lpm_smc_cpu_pm(BOOTMODE_TO_CPU_PM, MT_LPM_SMC_ACT_SET, is_kpoc, 0);
-	pr_info("%s(): set bootmode to cpu_pm, bootmode=%x\n", __func__, tag->bootmode);
+	of_node_put(boot_node);
 }
 
-static int __init lpm_plat_mcusys_ctrl_init(void)
+static void __iomem *__init lpm_plat_map(const char *compatible, size_t min_size)
 {
-	struct device_node *node = NULL;
+	struct device_node *node;
+	struct resource res;
+	void __iomem *base = NULL;
 
+	node = of_find_compatible_node(NULL, NULL, compatible);
+	if (node && of_device_is_available(node) && !of_address_to_resource(node, 0, &res) &&
+	    resource_size(&res) >= min_size)
+		base = of_iomap(node, 0);
+	of_node_put(node);
+	return base;
+}
+
+static void __init lpm_plat_unmap(void)
+{
+	if (cpu_pm_mcusys_base)
+		iounmap(cpu_pm_mcusys_base);
+	if (cpu_pm_syssram_base)
+		iounmap(cpu_pm_syssram_base);
 	cpu_pm_mcusys_base = NULL;
 	cpu_pm_syssram_base = NULL;
+}
 
-	node = of_find_compatible_node(NULL, NULL,
-						"mediatek,mcusys-ctrl");
-	if (node) {
-		cpu_pm_mcusys_base = of_iomap(node, 0);
-		of_node_put(node);
-	}
-
-	node = of_find_compatible_node(NULL, NULL,
-						"mediatek,cpupm-sysram");
-	if (node) {
-		cpu_pm_syssram_base = of_iomap(node, 0);
-		of_node_put(node);
-	}
-
-	return plat_node_ready() ? 0 : -1;
+void __init lpm_plat_apmcu_abort(void)
+{
+	cpuhp_remove_state_nocalls(ap_state);
+	cpuhp_remove_state_nocalls(bp_state);
+	lpm_plat_qos_uninit();
+	lpm_plat_unmap();
 }
 
 int __init lpm_plat_apmcu_init(void)
 {
-	if (!plat_node_ready()) {
-		lpm_plat_qos_uninit();
-		return 0;
-	}
+	int ret;
+
+	if (!plat_node_ready())
+		return -ENODEV;
 
 	lpm_plat_bootmode_check_init();
 	lpm_plat_pwr_dev_init();
 
+	ret = lpm_plat_cpuhp_init();
+	if (ret) {
+		lpm_plat_qos_uninit();
+		lpm_plat_unmap();
+		return ret;
+	}
 	lpm_cpu_off_allow();
-	lpm_plat_cpuhp_init();
 	return 0;
 }
 
 int __init lpm_plat_apmcu_early_init(void)
 {
-	if (lpm_plat_mcusys_ctrl_init() != 0) {
-		pr_notice("%s(): Not support\n", __func__);
-		return 0;
+	struct of_phandle_args irq;
+	struct device_node *node;
+	struct resource res;
+	bool available;
+
+	node = of_find_compatible_node(NULL, NULL, "mediatek,sleep");
+	available = node && of_device_is_available(node) &&
+		!of_address_to_resource(node, 0, &res) && resource_size(&res) >= sizeof(u32) &&
+		!of_irq_parse_one(node, 0, &irq);
+	of_node_put(node);
+	if (!available) {
+		pr_notice("LPM: no SPM sleep device\n");
+		return -ENODEV;
+	}
+	of_node_put(irq.np);
+	cpu_pm_mcusys_base = lpm_plat_map("mediatek,mcusys-ctrl", sizeof(u32));
+	cpu_pm_syssram_base = lpm_plat_map("mediatek,cpupm-sysram", LP_PM_SYSRAM_SIZE);
+	if (!plat_node_ready()) {
+		lpm_plat_unmap();
+		pr_notice("LPM: MCUSYS or CPU PM SRAM unavailable\n");
+		return -ENODEV;
 	}
 
 	lpm_plat_qos_init();
 
-	if (cpu_pm_syssram_base) {
-		memset_io((void __iomem *)
-			(cpu_pm_syssram_base + LP_PM_SYSRAM_INFO_OFS),
-			0,
-			LP_PM_SYSRAM_SIZE - LP_PM_SYSRAM_INFO_OFS);
-	}
+	memset_io(cpu_pm_syssram_base + LP_PM_SYSRAM_INFO_OFS, 0,
+		  LP_PM_SYSRAM_SIZE - LP_PM_SYSRAM_INFO_OFS);
 
 	lpm_cpu_off_block();
 
