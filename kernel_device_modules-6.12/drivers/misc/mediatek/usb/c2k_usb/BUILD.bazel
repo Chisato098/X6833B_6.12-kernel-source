@@ -65,3 +65,15 @@ define_mgk_ddk_ko(
     ],
 )
 
+define_mgk_ddk_ko(
+    name = "c2k_usb_f_via_gps",
+    srcs = ["viatel_rawbulk.h", "f_via_gps.c"],
+    ko_deps = [":c2k_usb"],
+)
+
+define_mgk_ddk_ko(
+    name = "c2k_usb_f_via_pcv",
+    srcs = ["viatel_rawbulk.h", "f_via_pcv.c"],
+    ko_deps = [":c2k_usb"],
+)
+
