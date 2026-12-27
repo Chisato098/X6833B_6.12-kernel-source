@@ -361,6 +361,8 @@ module_platform_driver(clkbuf_driver);
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("MediaTek CLKBUF CTRL Driver");
 MODULE_AUTHOR("Kuan-Hsin Lee <kuan-hsin.lee@mediatek.com>");
+#ifndef MTK_CLKBUF_MT6397_ONLY
 MODULE_SOFTDEP("pre: mt6685-core");
 MODULE_SOFTDEP("pre: mt6687-core");
+#endif
 MODULE_SOFTDEP("pre: mt6397");

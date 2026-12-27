@@ -1,4 +1,5 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "CLKBUF_DEFINES")
 
 package(
     default_visibility = [
@@ -23,6 +24,7 @@ filegroup(
 
 define_mgk_ddk_ko(
     name = "clkbuf",
+    local_defines = CLKBUF_DEFINES,
     srcs = [
         "src/clkbuf-ctrl.c",
         "src/clkbuf-pmic.c",
