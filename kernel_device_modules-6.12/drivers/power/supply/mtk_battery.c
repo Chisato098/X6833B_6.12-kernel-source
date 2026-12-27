@@ -3243,7 +3243,6 @@ int battery_psy_init(struct platform_device *pdev)
 	gauge->gm = gm;
 	gm->gauge = gauge;
 	mutex_init(&gm->ops_lock);
-	gmb = gm;
 
 	return 0;
 }
@@ -3366,6 +3365,8 @@ int battery_init(struct platform_device *pdev)
 
 	gauge = dev_get_drvdata(&pdev->dev);
 	gm = gauge->gm;
+	/* The gauge power supply must be registered before publishing gm. */
+	gmb = gm;
 	gm->fixed_bat_tmp = 0xffff;
 	gm->tmp_table = fg_temp_table;
 	gm->log_level = BMLOG_ERROR_LEVEL;

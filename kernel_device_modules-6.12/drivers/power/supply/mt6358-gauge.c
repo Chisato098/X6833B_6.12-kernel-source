@@ -4093,6 +4093,7 @@ static int adc_cali_cdev_init(struct mtk_battery *gm, struct platform_device *pd
 
 static int mt6358_gauge_probe(struct platform_device *pdev)
 {
+	struct power_supply *psy;
 	struct mtk_gauge *gauge;
 	int ret;
 	struct iio_channel *chan_bat_temp;
@@ -4178,10 +4179,9 @@ static int mt6358_gauge_probe(struct platform_device *pdev)
 	gauge->hw_status.r_fg_value = 50;
 	gauge->attr = mt6358_sysfs_field_tbl;
 
-	if (battery_psy_init(pdev)) {
-		dev_err(&pdev->dev,  "battery_psy_init fail\n");
-		return -ENOMEM;
-	}
+	ret = battery_psy_init(pdev);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "cannot initialize gauge\n");
 
 	gauge->name = "fgauge";
 	gauge->psy_desc.name = "mtk-gauge";
@@ -4191,8 +4191,11 @@ static int mt6358_gauge_probe(struct platform_device *pdev)
 	gauge->psy_desc.get_property = psy_gauge_get_property;
 	gauge->psy_desc.set_property = psy_gauge_set_property;
 	gauge->psy_cfg.drv_data = gauge;
-	gauge->psy = power_supply_register(&pdev->dev, &gauge->psy_desc,
-			&gauge->psy_cfg);
+	psy = power_supply_register(&pdev->dev, &gauge->psy_desc, &gauge->psy_cfg);
+	if (IS_ERR(psy))
+		return dev_err_probe(&pdev->dev, PTR_ERR(psy), "cannot register gauge\n");
+
+	gauge->psy = psy;
 	mt6358_sysfs_create_group(gauge);
 	initial_set(gauge, 0, 0);
 	battery_init(pdev);
