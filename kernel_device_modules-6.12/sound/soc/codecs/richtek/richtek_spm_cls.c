@@ -5,6 +5,7 @@
 
 #include <linux/init.h>
 #include <linux/device.h>
+#include <linux/idr.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -65,6 +66,9 @@ enum {
 
 static struct class *richtek_spm_class;
 static int cali_status;
+/* A class walk may sleep in the DSP transport or a provider callback. */
+static DEFINE_MUTEX(spm_lock);
+static DEFINE_IDA(spm_ids);
 
 static ssize_t richtek_spm_class_attr_show(const struct class *,
 					   const struct class_attribute *, char *);
@@ -90,7 +94,7 @@ static ssize_t richtek_spm_class_attr_show(const struct class *cls,
 	case RICHTEK_SPM_CLASS_STATUS:
 	case RICHTEK_SPM_CLASS_VVALIDATION:
 		ret = scnprintf(buf, PAGE_SIZE,
-			"%s\n", cali_status ? "Enabled" : "Disable");
+			"%s\n", READ_ONCE(cali_status) ? "Enabled" : "Disable");
 		break;
 	}
 	return ret;
@@ -100,127 +104,85 @@ static int rt_spm_trigger_calibration(struct device *dev, void *data)
 {
 	struct richtek_spm_classdev *rdc = dev_get_drvdata(dev);
 	struct richtek_ipi_cmd ric;
-	int ret = -EINVAL;
+	int ret, post_ret = 0;
 	u32 tmp = *(u32 *)data;
 #if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
 	uint32_t data_size = 0;
 #endif
-	int polling_cnt = 6;
+	int cmd, polling_cnt;
+	int (*before)(struct richtek_spm_classdev *) = NULL;
+	int (*after)(struct richtek_spm_classdev *) = NULL;
 
+	memset(&ric, 0, sizeof(ric));
 	ric.type = RTK_IPI_TYPE_CALIBRATION;
 	ric.id = rdc->id;
 	if (tmp >= RTK_IPI_CMD_NR)
 		return -EINVAL;
-	rdc->calib_running = cali_status = 1;
-	switch (tmp) {
-	case 0:
-		ric.cmd = RTK_IPI_CMD_PCBTRACE;
-		if (rdc->ops && rdc->ops->pre_calib)
-			rdc->ops->pre_calib(rdc);
-		break;
-	case 1:
-		ric.cmd = RTK_IPI_CMD_CALIBRATION;
-		if (rdc->ops && rdc->ops->pre_calib)
-			rdc->ops->pre_calib(rdc);
-		break;
-	case 2:
-		ric.cmd = RTK_IPI_CMD_VVALIDATION;
-		if (rdc->ops && rdc->ops->pre_vvalid)
-			rdc->ops->pre_vvalid(rdc);
-		break;
-	default:
-		ric.cmd = tmp;
-		break;
+	/* The sysfs order for pcb_trace and calibration is reversed on the wire. */
+	cmd = tmp == 0 ? RTK_IPI_CMD_PCBTRACE :
+	      tmp == 1 ? RTK_IPI_CMD_CALIBRATION : RTK_IPI_CMD_VVALIDATION;
+	ric.cmd = cmd;
+	if (rdc->ops) {
+		before = tmp == 2 ? rdc->ops->pre_vvalid : rdc->ops->pre_calib;
+		after = tmp == 2 ? rdc->ops->post_vvalid : rdc->ops->post_calib;
+	}
+	mutex_lock(&rdc->var_lock);
+	rdc->calib_running = 1;
+	WRITE_ONCE(cali_status, 1);
+	if (before) {
+		ret = before(rdc);
+		if (ret < 0)
+			goto done;
 	}
 #if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-	/* enable calibration mode */
 	ret = mtk_spk_send_ipi_buf_to_dsp(&ric, sizeof(ric));
+#else
+	ret = -EOPNOTSUPP;
 #endif
-	if (ret < 0) {
-		pr_err("%s ret = %d\n", __func__, ret);
-		return -EINVAL;
-	}
-
-	do {
+	if (ret < 0)
+		goto restore;
+	for (polling_cnt = 0; polling_cnt < 7; polling_cnt++) {
 		msleep(100);
-		/* get calibration result */
 #if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+		data_size = 0;
 		ret = mtk_spk_recv_ipi_buf_from_dsp((int8_t *)&ric,
 				sizeof(ric),
 				&data_size);
+		if (!ret && (data_size < (tmp == 2 ? 3 : 2) * sizeof(ric.data[0]) ||
+			     data_size > sizeof(ric)))
+			ret = -EMSGSIZE;
 #endif
-		if (ret == 0 && ric.data[0] == 0)
+		if (!ret && !ric.data[0])
 			break;
-	} while (polling_cnt--);
-
-	if (!polling_cnt || ric.data[0]) {
-		switch (ric.cmd) {
-		case RTK_IPI_CMD_CALIBRATION:
-			dev_err(dev, "calibration failed...\n");
-			dev_err(dev, "%s status = %d, calib_dcr = %d\n",
-				__func__, ric.data[0], ric.data[1]);
-			if (ric.data[0] != 0)
-				rdc->rspk = 0;
-			if (rdc->ops && rdc->ops->post_calib)
-				rdc->ops->post_calib(rdc);
-			break;
-		case RTK_IPI_CMD_PCBTRACE:
-			dev_err(dev, "pcb trace failed...\n");
-			break;
-		case RTK_IPI_CMD_VVALIDATION:
-			dev_err(dev, "vvalidation failed...\n");
-			if (rdc->ops && rdc->ops->post_vvalid)
-				rdc->ops->post_vvalid(rdc);
-			break;
-		default:
-			break;
-		}
+	}
+	if (polling_cnt == 7) {
+		if (tmp == 1)
+			rdc->rspk = 0;
+		if (ret >= 0)
+			ret = -ETIMEDOUT;
+	} else if (tmp == 0) {
+		rdc->pcb_trace = ric.data[1];
+	} else if (tmp == 1) {
+		rdc->rspk = ric.data[1];
 	} else {
-		switch (ric.cmd) {
-		case RTK_IPI_CMD_CALIBRATION:
-			dev_info(dev, "%s status = %d, calib_dcr = %d\n",
-				 __func__, ric.data[0], ric.data[1]);
-			rdc->rspk = ric.data[1];
-			if (rdc->ops && rdc->ops->post_calib)
-				rdc->ops->post_calib(rdc);
-			break;
-		case RTK_IPI_CMD_PCBTRACE:
-			dev_info(dev, "%s status = %d, pcb trace = %d\n",
-				 __func__, ric.data[0], ric.data[1]);
-			rdc->pcb_trace = ric.data[1];
-			if (rdc->ops && rdc->ops->post_calib)
-				rdc->ops->post_calib(rdc);
-			break;
-		case RTK_IPI_CMD_VVALIDATION:
-			dev_info(dev, "%s status = %d, pwr = %d, err = %d\n",
-				 __func__, ric.data[0], ric.data[1],
-				 ric.data[2]);
-			if (ric.data[2] == 0)
-				rdc->pwr = ric.data[1];
-			else
-				rdc->pwr = 0;
-			if (rdc->ops->post_vvalid)
-				rdc->ops->post_vvalid(rdc);
-			break;
-		}
+		rdc->pwr = ric.data[2] ? 0 : ric.data[1];
 	}
-
-	/* change to normal mode */
-	ric.type = RTK_IPI_TYPE_NORMAL;
+restore:
+	if (after)
+		post_ret = after(rdc);
 #if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-	ret = mtk_spk_send_ipi_buf_to_dsp(&ric, sizeof(ric));
+	/* Preserve the provider's id and command even after a partial response. */
+	ric.id = rdc->id;
+	ric.cmd = cmd;
+	ric.type = RTK_IPI_TYPE_NORMAL;
+	if (mtk_spk_send_ipi_buf_to_dsp(&ric, sizeof(ric)) < 0 && !ret)
+		ret = -EIO;
 #endif
-	if (ret < 0) {
-		dev_err(dev, "%s ret = %d\n", __func__, ret);
-		dev_dbg(dev, "%s ric.id = %d\n", __func__, ric.id);
-		rdc->calib_running = 0;
-		cali_status = 0;
-		return -EINVAL;
-	}
+done:
 	rdc->calib_running = 0;
-	cali_status = 0;
-
-	return 0;
+	WRITE_ONCE(cali_status, 0);
+	mutex_unlock(&rdc->var_lock);
+	return ret < 0 ? ret : min(post_ret, 0);
 }
 
 static ssize_t richtek_spm_class_attr_store(const struct class *cls,
@@ -237,8 +199,10 @@ static ssize_t richtek_spm_class_attr_store(const struct class *cls,
 		ret = kstrtou32(buf, 0, &tmp);
 		if (ret < 0)
 			return ret;
+		mutex_lock(&spm_lock);
 		ret = class_for_each_device(cls, NULL, &tmp,
 					    rt_spm_trigger_calibration);
+		mutex_unlock(&spm_lock);
 		if (ret < 0)
 			return ret;
 		break;
@@ -250,8 +214,10 @@ static ssize_t richtek_spm_class_attr_store(const struct class *cls,
 			tmp = 2;
 		else
 			break;
+		mutex_lock(&spm_lock);
 		ret = class_for_each_device(cls, NULL, &tmp,
 					    rt_spm_trigger_calibration);
+		mutex_unlock(&spm_lock);
 		if (ret < 0)
 			return ret;
 		break;
@@ -317,20 +283,20 @@ int rt_spm_monitor_convert(int id, char *buf, int size, s32 val)
 {
 	int ret;
 
-	if (!buf || size == 0)
+	if (!buf || size <= 0)
 		return -EINVAL;
 	switch (id) {
 	case RICHTEK_SPM_DEV_TMAX:
 		/* Fall Through */
 	case RICHTEK_SPM_DEV_TMAXKEEP:
-		ret = scnprintf(buf, PAGE_SIZE, "%d\n", val / 1000);
+		ret = scnprintf(buf, size, "%d\n", val / 1000);
 		break;
 	case RICHTEK_SPM_DEV_TMAXCNT:
 	case RICHTEK_SPM_DEV_XMAX:
 	case RICHTEK_SPM_DEV_XMAXKEEP:
 		/* Fall Through */
 	case RICHTEK_SPM_DEV_XMAXCNT:
-		ret = scnprintf(buf, PAGE_SIZE, "%d\n", val);
+		ret = scnprintf(buf, size, "%d\n", val);
 		break;
 	default:
 		ret = -EINVAL;
@@ -353,15 +319,18 @@ static ssize_t richtek_spm_dev_attr_store(struct device *dev,
 		ret = kstrtou32(buf, 0, &tmp);
 		if (ret < 0)
 			return ret;
+		mutex_lock(&rdc->var_lock);
 		rdc->rspk = tmp;
-		dev_info(dev, "%s: rspk = %d\n", __func__, rdc->rspk);
+		mutex_unlock(&rdc->var_lock);
 		break;
 	case RICHTEK_SPM_DEV_CALIBRATED:
 		ret = kstrtou32(buf, 0, &tmp);
 		if (ret < 0)
 			return ret;
+		mutex_lock(&rdc->var_lock);
 		if (tmp == 1)
 			rdc->calibrated = 1;
+		mutex_unlock(&rdc->var_lock);
 		break;
 	default:
 		break;
@@ -448,7 +417,7 @@ static SIMPLE_DEV_PM_OPS(richtek_spm_class_pm_ops,
 int richtek_spm_classdev_register(struct device *parent,
 				  struct richtek_spm_classdev *rdc)
 {
-	static u32 spk_index;
+	int spk_index;
 
 	if (rdc == NULL)
 		return -EINVAL;
@@ -456,29 +425,41 @@ int richtek_spm_classdev_register(struct device *parent,
 		pr_err("[richtek_spm] no name can be specified\n");
 		return -EINVAL;
 	}
-	if (rdc->name == NULL) {
-		rdc->name = devm_kasprintf(parent,
-					   GFP_KERNEL, "rt_amp%d", spk_index);
-		if (!rdc->name)
-			return -ENOMEM;
-	}
-	rdc->dev = device_create_with_groups(richtek_spm_class, parent, 0,
-					     rdc, rdc->groups, "%s",
-					     rdc->name);
-	if (IS_ERR(rdc->dev))
-		return PTR_ERR(rdc->dev);
-	dev_set_drvdata(rdc->dev, rdc);
-	/* init */
+	guard(mutex)(&spm_lock);
+	if (rdc->dev)
+		return -EBUSY;
+	spk_index = ida_alloc(&spm_ids, GFP_KERNEL);
+	if (spk_index < 0)
+		return spk_index;
 	mutex_init(&rdc->var_lock);
-	rdc->spkidx = spk_index++;
+	rdc->spkidx = spk_index;
+	if (rdc->name)
+		rdc->dev = device_create_with_groups(richtek_spm_class, parent, 0, rdc,
+						     rdc->groups, "%s", rdc->name);
+	else
+		rdc->dev = device_create_with_groups(richtek_spm_class, parent, 0, rdc,
+						     rdc->groups, "rt_amp%d", spk_index);
+	if (IS_ERR(rdc->dev)) {
+		int ret = PTR_ERR(rdc->dev);
+
+		rdc->dev = NULL;
+		ida_free(&spm_ids, spk_index);
+		mutex_destroy(&rdc->var_lock);
+		return ret;
+	}
 	return 0;
 }
 EXPORT_SYMBOL_GPL(richtek_spm_classdev_register);
 
 void richtek_spm_classdev_unregister(struct richtek_spm_classdev *rdc)
 {
-	mutex_destroy(&rdc->var_lock);
+	guard(mutex)(&spm_lock);
+	if (!rdc || !rdc->dev)
+		return;
 	device_unregister(rdc->dev);
+	rdc->dev = NULL;
+	ida_free(&spm_ids, rdc->spkidx);
+	mutex_destroy(&rdc->var_lock);
 }
 EXPORT_SYMBOL_GPL(richtek_spm_classdev_unregister);
 
@@ -494,6 +475,8 @@ int devm_richtek_spm_classdev_register(struct device *parent,
 	struct richtek_spm_classdev **prdc;
 	int rc;
 
+	if (!parent)
+		return -EINVAL;
 	prdc = devres_alloc(devm_richtek_spm_classdev_release,
 			    sizeof(*prdc), GFP_KERNEL);
 	if (!prdc)
@@ -528,12 +511,15 @@ static int rt_spm_classdev_ampoff(struct richtek_spm_classdev *rdc)
 #if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
 	ret = mtk_spk_recv_ipi_buf_from_dsp((int8_t *)&ric, sizeof(ric),
 					    &data_size);
+	if (ret > 0 || (!ret && (data_size < 4 * sizeof(ric.data[0]) || data_size > sizeof(ric))))
+		ret = -EMSGSIZE;
 #endif
 	if (ret < 0) {
 		pr_err("%s recv big data ipi failed\n", __func__);
 		return ret;
 	}
 
+	mutex_lock(&rdc->var_lock);
 	rdc->tmax = ric.data[0];
 	rdc->tmaxcnt = ric.data[1];
 	rdc->xmax = ric.data[2];
@@ -542,7 +528,6 @@ static int rt_spm_classdev_ampoff(struct richtek_spm_classdev *rdc)
 	pr_info("%s richtek tmax = %d, tmaxcnt = %d, xmax = %d, xmaxcnt = %d\n",
 		__func__, rdc->tmax, rdc->tmaxcnt, rdc->xmax, rdc->xmaxcnt);
 
-	mutex_lock(&rdc->var_lock);
 	rdc->boot_on_xmax = max(rdc->xmax, rdc->boot_on_xmax);
 	rdc->boot_on_tmax = max(rdc->tmax, rdc->boot_on_tmax);
 	mutex_unlock(&rdc->var_lock);
@@ -565,6 +550,9 @@ static int rt_spm_cls_trigger_ampoff(struct device *dev, void *data)
 
 int richtek_spm_classdev_trigger_ampon(struct richtek_spm_classdev *rdc)
 {
+	guard(mutex)(&spm_lock);
+	if (!rdc || !rdc->dev)
+		return -ENODEV;
 	return class_for_each_device(richtek_spm_class, NULL,
 				     rdc, rt_spm_cls_trigger_ampon);
 }
@@ -573,6 +561,9 @@ EXPORT_SYMBOL_GPL(richtek_spm_classdev_trigger_ampon);
 int richtek_spm_classdev_trigger_ampoff(
 	struct richtek_spm_classdev *rdc)
 {
+	guard(mutex)(&spm_lock);
+	if (!rdc || !rdc->dev)
+		return -ENODEV;
 	return class_for_each_device(richtek_spm_class, NULL,
 				     rdc, rt_spm_cls_trigger_ampoff);
 }

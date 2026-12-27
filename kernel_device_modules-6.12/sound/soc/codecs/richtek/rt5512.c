@@ -4,6 +4,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/idr.h>
 #include <linux/kernel.h>
 #include <linux/version.h>
 #include <linux/err.h>
@@ -27,7 +28,16 @@
 
 #include <mtk-sp-spk-amp.h>
 
+#ifdef X6833B_RICHTEK
+/* Only the SPM class ABI is needed on this board. */
+#define GENERIC_DEBUGFS	0
+#else
 #define GENERIC_DEBUGFS	1
+#endif
+
+static DEFINE_IDA(rt5512_ids);
+static DEFINE_MUTEX(rt5512_type_lock);
+static unsigned int rt5512_active;
 
 #define RT5512_REV_A	(2)
 #define RT5512_REV_B	(3)
@@ -477,6 +487,12 @@ static int rt5512_codec_classd_event(struct snd_soc_dapm_widget *w,
 		/* stop check event flag */
 		cancel_delayed_work_sync(&chip->polling_error);
 
+#if defined(X6833B_RICHTEK) && IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
+		/* A missing DSP report must never prevent the output being muted. */
+		if (richtek_spm_classdev_trigger_ampoff(&chip->spm) < 0)
+			dev_dbg(chip->dev, "No speaker monitor report\n");
+#endif
+
 		/* check UVP flag */
 		ret |= regmap_read(chip->regmap, RT5512_REG_IRQ_STATUS1, &val);
 
@@ -604,7 +620,9 @@ static int rt5512_codec_put_istcbypass(struct snd_kcontrol *kcontrol,
 		snd_soc_kcontrol_component(kcontrol);
 	int ret;
 
-	pm_runtime_get_sync(component->dev);
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
 	if (ucontrol->value.integer.value[0]) {
 		ret = snd_soc_component_update_bits(component,
 						    RT5512_REG_PATH_BYPASS,
@@ -627,7 +645,9 @@ static int rt5512_codec_get_istcbypass(struct snd_kcontrol *kcontrol,
 		snd_soc_kcontrol_component(kcontrol);
 	int ret;
 
-	pm_runtime_get_sync(component->dev);
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
 	ret = snd_soc_component_read(component, RT5512_REG_PATH_BYPASS);
 
 	if (ret > 0 && ret&0x0004)
@@ -645,7 +665,9 @@ static int rt5512_codec_get_volsw(struct snd_kcontrol *kcontrol,
 		snd_soc_kcontrol_component(kcontrol);
 	int ret;
 
-	pm_runtime_get_sync(component->dev);
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
 	ret = snd_soc_get_volsw(kcontrol, ucontrol);
 	if (ret < 0)
 		dev_err(component->dev, "%s get volsw fail\n", __func__);
@@ -658,9 +680,11 @@ static int rt5512_codec_put_volsw(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *component =
 		snd_soc_kcontrol_component(kcontrol);
-	int  put_ret = 0;
+	int put_ret;
 
-	pm_runtime_get_sync(component->dev);
+	put_ret = pm_runtime_resume_and_get(component->dev);
+	if (put_ret < 0)
+		return put_ret;
 	put_ret = snd_soc_put_volsw(kcontrol, ucontrol);
 	if (put_ret < 0)
 		dev_err(component->dev, "%s put volsw fail\n", __func__);
@@ -873,7 +897,9 @@ static int rt5512_component_probe(struct snd_soc_component *component)
 	int ret = 0;
 
 	dev_info(chip->dev, "%s\n", __func__);
-	pm_runtime_get_sync(component->dev);
+	ret = pm_runtime_resume_and_get(component->dev);
+	if (ret < 0)
+		return ret;
 
 	chip->component = component;
 	snd_soc_component_init_regmap(component, chip->regmap);
@@ -894,18 +920,22 @@ static int rt5512_component_probe(struct snd_soc_component *component)
 		dev_err(component->dev, "spm class register failed\n");
 #endif
 component_probe_fail:
+	if (ret < 0)
+		chip->component = NULL;
 	pm_runtime_put_sync(component->dev);
 	return ret;
 }
 
 static void rt5512_component_remove(struct snd_soc_component *component)
 {
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
 	struct rt5512_chip *chip = snd_soc_component_get_drvdata(component);
 
+	cancel_delayed_work_sync(&chip->polling_error);
+#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
 	richtek_spm_classdev_unregister(&chip->spm);
 #endif
-	snd_soc_component_exit_regmap(component);
+	/* The I2C client's devres owns the regmap. */
+	chip->component = NULL;
 }
 
 static const struct snd_soc_component_driver rt5512_component_driver = {
@@ -1044,16 +1074,14 @@ static struct snd_soc_dai_driver rt5512_codec_dai[] = {
 	},
 };
 
-static inline int _rt5512_chip_power_on(struct rt5512_chip *chip, int on_off)
+static void rt5512_standby(struct rt5512_chip *chip)
 {
-	int ret = 0;
+	u8 data[] = { 0, 1 };
 
-	dev_info(chip->dev, "%s, %d\n", __func__, on_off);
-	ret =  regmap_write_bits(chip->regmap, RT5512_REG_SYSTEM_CTRL, 0xffff,
-				 on_off ? 0x0000 : 0x0001);
-	if (ret)
-		return ret;
-	return 0;
+	/* A reset can fail before the regmap has been created. */
+	if (i2c_smbus_write_i2c_block_data(chip->i2c, RT5512_REG_SYSTEM_CTRL,
+					   sizeof(data), data) < 0)
+		dev_warn(chip->dev, "Failed to enter standby\n");
 }
 
 static inline int _rt5512_chip_sw_reset(struct rt5512_chip *chip)
@@ -1108,8 +1136,8 @@ static inline int rt5512_chip_id_check(struct rt5512_chip *chip)
 	ret = i2c_smbus_read_i2c_block_data(chip->i2c, 0x05, 2, id);
 	dev_info(chip->dev, "%s ret = %d, reg0x5 = %x %x\n", __func__, ret, id[0], id[1]);
 	ret = i2c_smbus_read_i2c_block_data(chip->i2c, RT5512_REG_DEVID, 2, id);
-	if (ret < 0)
-		return ret;
+	if (ret != sizeof(id))
+		return ret < 0 ? ret : -EIO;
 	if (id[0] != 0) {
 		dev_err(chip->dev, "%s device id not match, id = %x\n",
 			__func__, id[0]);
@@ -1125,8 +1153,10 @@ static inline int rt5512_chip_id_check(struct rt5512_chip *chip)
 
 	ret = i2c_smbus_read_i2c_block_data(chip->i2c, RT5512_REG_CALI_T0, 2,
 					    id);
-	if (ret < 0)
-		return ret;
+	if (ret != sizeof(id)) {
+		rt5512_standby(chip);
+		return ret < 0 ? ret : -EIO;
+	}
 	chip->t0 = id[1];
 	dev_info(chip->dev, "%s chip t0 = %d\n", __func__, chip->t0);
 
@@ -1136,19 +1166,29 @@ static inline int rt5512_chip_id_check(struct rt5512_chip *chip)
 	return ret;
 }
 
-static inline int rt5512_component_register(struct rt5512_chip *chip)
+static int rt5512_component_register(struct rt5512_chip *chip)
 {
-	return devm_snd_soc_register_component(chip->dev,
-					       &rt5512_component_driver,
-					       rt5512_codec_dai,
-					       ARRAY_SIZE(rt5512_codec_dai));
+	struct snd_soc_component *component;
+	int ret;
+
+	/* Keep the machine driver's component name and the I2C sysfs name. */
+	component = devm_kzalloc(chip->dev, sizeof(*component), GFP_KERNEL);
+	if (!component)
+		return -ENOMEM;
+	component->name = devm_kasprintf(chip->dev, GFP_KERNEL, "RT5512_MT_%d", chip->dev_cnt);
+	if (!component->name)
+		return -ENOMEM;
+	component->id = chip->dev_cnt;
+	ret = snd_soc_component_initialize(component, &rt5512_component_driver, chip->dev);
+	if (ret < 0)
+		return ret;
+	return snd_soc_add_component(component, rt5512_codec_dai, ARRAY_SIZE(rt5512_codec_dai));
 }
 
 int rt5512_i2c_probe(struct i2c_client *client)
 {
 	struct rt5512_chip *chip = NULL;
 	int ret = 0;
-	static int dev_cnt;
 
 	dev_info(&client->dev, "%s start\n", __func__);
 	chip = devm_kzalloc(&client->dev, sizeof(*chip), GFP_KERNEL);
@@ -1156,16 +1196,20 @@ int rt5512_i2c_probe(struct i2c_client *client)
 		return -ENOMEM;
 	chip->i2c = client;
 	chip->dev = &client->dev;
-	chip->dev_cnt = dev_cnt;
-	mutex_init(&chip->var_lock);
 	i2c_set_clientdata(client, chip);
 
 	ret = rt5512_chip_id_check(chip);
 	if (ret < 0) {
 		dev_err(&client->dev, "chip id check fail, ret = %d\n", ret);
-		return -ENODEV;
+		return ret;
 	}
 
+	ret = ida_alloc_max(&rt5512_ids, U8_MAX, GFP_KERNEL);
+	if (ret < 0)
+		return ret;
+	chip->dev_cnt = ret;
+	mutex_init(&chip->var_lock);
+	INIT_DELAYED_WORK(&chip->polling_error, rt5512_polling_error_func);
 	chip->bst_mode = 1; /* Battery Mode */
 
 	/* chip reset first */
@@ -1179,7 +1223,7 @@ int rt5512_i2c_probe(struct i2c_client *client)
 	if (IS_ERR(chip->regmap)) {
 		ret = PTR_ERR(chip->regmap);
 		dev_err(&client->dev, "failed to initialise regmap: %d\n", ret);
-		return ret;
+		goto probe_fail;
 	}
 
 #if GENERIC_DEBUGFS
@@ -1199,29 +1243,36 @@ int rt5512_i2c_probe(struct i2c_client *client)
 	ret = generic_debugfs_init(&chip->dbg_info);
 	if (ret < 0) {
 		dev_err(&client->dev, "generic dbg init fail\n");
-		return -EINVAL;
+		goto probe_fail;
 	}
 #endif /* GENERIC_DEBUGFS */
 
-	pm_runtime_set_active(chip->dev);
-	pm_runtime_enable(chip->dev);
-
-	dev_set_name(chip->dev, "RT5512_MT_%d", chip->dev_cnt);
+	ret = pm_runtime_set_active(chip->dev);
+	if (ret < 0)
+		goto debug_exit;
 	/* register qos to prevent deep idle during transfer */
 	cpu_latency_qos_add_request(&chip->rt5512_qos_request,
 				    PM_QOS_DEFAULT_VALUE);
+	pm_runtime_enable(chip->dev);
 	ret = rt5512_component_register(chip);
 	dev_info(chip->dev, "%s end, ret = %d\n", __func__, ret);
 	if (ret == 0) {
-		dev_cnt++;
+		guard(mutex)(&rt5512_type_lock);
+		rt5512_active++;
 		mtk_spk_set_type(MTK_SPK_MEDIATEK_RT5512);
+		return 0;
 	}
 
-	INIT_DELAYED_WORK(&chip->polling_error, rt5512_polling_error_func);
-
-	return ret;
+	pm_runtime_disable(chip->dev);
+	pm_runtime_set_suspended(chip->dev);
+	cpu_latency_qos_remove_request(&chip->rt5512_qos_request);
+debug_exit:
+#if GENERIC_DEBUGFS
+	generic_debugfs_exit(&chip->dbg_info);
+#endif
 probe_fail:
-	_rt5512_chip_power_on(chip, 0);
+	rt5512_standby(chip);
+	ida_free(&rt5512_ids, chip->dev_cnt);
 	mutex_destroy(&chip->var_lock);
 	return ret;
 }
@@ -1231,8 +1282,18 @@ void rt5512_i2c_remove(struct i2c_client *client)
 {
 	struct rt5512_chip *chip = i2c_get_clientdata(client);
 
+	snd_soc_unregister_component_by_driver(chip->dev, &rt5512_component_driver);
+	cancel_delayed_work_sync(&chip->polling_error);
 	pm_runtime_disable(chip->dev);
+	if (!pm_runtime_status_suspended(chip->dev))
+		rt5512_standby(chip);
 	pm_runtime_set_suspended(chip->dev);
+	cpu_latency_qos_remove_request(&chip->rt5512_qos_request);
+	ida_free(&rt5512_ids, chip->dev_cnt);
+	scoped_guard(mutex, &rt5512_type_lock) {
+		if (!--rt5512_active && mtk_spk_get_type() == MTK_SPK_MEDIATEK_RT5512)
+			mtk_spk_set_type(MTK_SPK_NOT_SMARTPA);
+	}
 #if GENERIC_DEBUGFS
 	generic_debugfs_exit(&chip->dbg_info);
 #endif /* GENERIC_DEBUGFS */
@@ -1253,7 +1314,7 @@ static int __maybe_unused rt5512_i2c_runtime_suspend(struct device *dev)
 				       PM_QOS_DEFAULT_VALUE);
 	if (ret < 0)
 		dev_err(dev, "%s ret = %d\n", __func__, ret);
-	return 0;
+	return ret;
 }
 
 static int __maybe_unused rt5512_i2c_runtime_resume(struct device *dev)
@@ -1271,7 +1332,7 @@ static int __maybe_unused rt5512_i2c_runtime_resume(struct device *dev)
 	if (ret < 0)
 		dev_err(dev, "%s ret = %d\n", __func__, ret);
 	usleep_range(2000, 2100);
-	return 0;
+	return ret;
 }
 
 static const struct dev_pm_ops rt5512_dev_pm_ops = {

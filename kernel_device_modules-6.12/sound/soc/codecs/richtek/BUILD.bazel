@@ -1,6 +1,7 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 load("@mgk_info//:kernel_version.bzl", "kernel_version",)
+load("@mgk_info//:dict.bzl", "DEFCONFIG_OVERLAYS")
 
 package(
     default_visibility = [
@@ -34,6 +35,7 @@ filegroup(
 
 define_mgk_ddk_ko(
     name = "snd-soc-rt5512",
+    local_defines = ["X6833B_RICHTEK"] if "x6833b_mt6789_overlay.config" in DEFCONFIG_OVERLAYS.split(" ") else [],
     srcs = [
         "rt5512.c",
     ],

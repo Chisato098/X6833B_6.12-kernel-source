@@ -5022,6 +5022,9 @@ def _x6833b_board_modules():
             "//kernel_device_modules-{}/drivers/power/supply/prop_ta_class:prop_ta_class".format(kernel_version),
             # X6833B has two foursemi,fs15xx amplifiers on its I2C bus.
             "//kernel_device_modules-{}/sound/soc/codecs/fs1599:snd-soc-fs1599".format(kernel_version),
+            # V908 also ships these alternatives. Keep probing DT/I2C driven.
+            "//kernel_device_modules-{}/sound/soc/codecs/richtek:richtek_spm_cls".format(kernel_version),
+            "//kernel_device_modules-{}/sound/soc/codecs/richtek:snd-soc-rt5512".format(kernel_version),
         ])
 
 _x6833b_board_modules()
