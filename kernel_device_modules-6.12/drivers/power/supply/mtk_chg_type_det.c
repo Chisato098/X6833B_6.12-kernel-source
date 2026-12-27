@@ -12,7 +12,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
-#include <tcpm.h>
+#include <tcpci_core.h>
 
 #include "mtk_charger.h"
 #include "mtk_chg_type_det.h"
@@ -22,11 +22,16 @@
 
 #define MTK_CTD_DRV_VERSION	"1.0.2_MTK"
 
-#define FAST_CHG_WATT		7500000 /* uW */
-
 struct mci_notifier_block {
 	struct notifier_block nb;
 	struct mtk_ctd_info *mci;
+	unsigned int port;
+	u8 flag;
+};
+
+/* Separate registrations make a partial failure reversible. */
+static const u8 mtk_ctd_flags[] = {
+	TCP_NOTIFY_TYPE_USB, TCP_NOTIFY_TYPE_VBUS, TCP_NOTIFY_TYPE_MISC,
 };
 
 struct mtk_ctd_info {
@@ -42,23 +47,38 @@ struct mtk_ctd_info {
 	/* typec notify */
 	struct tcpc_device **tcpc;
 	struct mci_notifier_block *pd_nb;
+	unsigned int registered;
 	/* chg det */
 	int *typec_attach;
 	unsigned long chrdet;
+	unsigned long detached;
 	wait_queue_head_t attach_wq;
 	struct mutex attach_lock;
 	struct task_struct *attach_task;
 };
 
+static int mtk_ctd_online(struct mtk_ctd_info *mci, unsigned int port, int attach)
+{
+	union power_supply_propval val = { .intval = ONLINE(port, attach) };
+	int ret;
+
+	if (!mci->bc12_psy[port])
+		return 0;
+	ret = power_supply_set_property(mci->bc12_psy[port], POWER_SUPPLY_PROP_ONLINE, &val);
+	if (ret < 0)
+		dev_notice(mci->dev, "port%u attach %d failed: %d\n", port, attach, ret);
+	return ret;
+}
+
 static int typec_attach_thread(void *data)
 {
 	struct mtk_ctd_info *mci = data;
 	int ret = 0, i = 0, attach = 0;
-	union power_supply_propval val = {0,};
+	bool detached;
 
 	dev_info(mci->dev, "%s ++\n", __func__);
 wait:
-	ret = wait_event_interruptible(mci->attach_wq, mci->chrdet ||
+	ret = wait_event_interruptible(mci->attach_wq, READ_ONCE(mci->chrdet) ||
 				       kthread_should_stop());
 	if (kthread_should_stop() || ret) {
 		dev_notice(mci->dev, "%s exits(%d)\n", __func__, ret);
@@ -67,6 +87,7 @@ wait:
 
 	for (i = 0; i < mci->nr_port; i++) {
 		mutex_lock(&mci->attach_lock);
+		detached = test_and_clear_bit(i, &mci->detached);
 		if (test_and_clear_bit(i, &mci->chrdet))
 			attach = mci->typec_attach[i];
 		else
@@ -78,14 +99,11 @@ wait:
 		dev_info(mci->dev, "%s port%d attach = %d\n", __func__,
 				   i, attach);
 
-		if (mci->bc12_sel[i] == MTK_CTD_BY_SUBPMIC_PWR_RDY)
+		/* A rapid reconnect must first cancel the old adapter's negotiation. */
+		if (detached && attach != ATTACH_TYPE_NONE &&
+		    mtk_ctd_online(mci, i, ATTACH_TYPE_NONE))
 			continue;
-
-		val.intval = ONLINE(i, attach);
-		ret = power_supply_set_property(mci->bc12_psy[i],
-						POWER_SUPPLY_PROP_ONLINE, &val);
-		if (ret < 0)
-			dev_notice(mci->dev, "Failed to set online(%d)\n", ret);
+		mtk_ctd_online(mci, i, attach);
 	}
 	goto wait;
 out:
@@ -103,6 +121,8 @@ static void handle_typec_pd_attach(struct mtk_ctd_info *mci, int idx,
 	if (mci->typec_attach[idx] == attach)
 		goto skip;
 	mci->typec_attach[idx] = attach;
+	if (attach == ATTACH_TYPE_NONE)
+		set_bit(idx, &mci->detached);
 	set_bit(idx, &mci->chrdet);
 	wake_up_interruptible(&mci->attach_wq);
 skip:
@@ -112,7 +132,8 @@ skip:
 static void handle_pd_rdy_attach(struct mtk_ctd_info *mci, int idx,
 				 struct tcp_notify *noti)
 {
-	int attach = 0, watt = 0;
+	int attach;
+	s64 watt;
 	bool usb_comm = false;
 	struct tcpm_remote_power_cap cap;
 
@@ -127,10 +148,12 @@ static void handle_pd_rdy_attach(struct mtk_ctd_info *mci, int idx,
 
 	usb_comm = tcpm_inquire_usb_comm(mci->tcpc[idx]);
 	memset(&cap, 0, sizeof(cap));
-	tcpm_get_remote_power_cap(mci->tcpc[idx], &cap);
-	watt = cap.max_mv[0] * cap.ma[0];
-	dev_info(mci->dev, "%s %dmV %dmA %duW\n", __func__,
-			    cap.max_mv[0], cap.ma[0], watt);
+	if (tcpm_get_remote_power_cap(mci->tcpc[idx], &cap) || !cap.nr ||
+	    cap.max_mv[0] <= 0 || cap.ma[0] <= 0)
+		return;
+	watt = (s64)cap.max_mv[0] * cap.ma[0];
+	dev_info(mci->dev, "%s %dmV %dmA %llduW\n", __func__,
+		 cap.max_mv[0], cap.ma[0], watt);
 
 	if (usb_comm)
 		attach = ATTACH_TYPE_PD_SDP;
@@ -158,7 +181,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 	struct mci_notifier_block *pd_nb =
 		container_of(nb, struct mci_notifier_block, nb);
 	struct mtk_ctd_info *mci = pd_nb->mci;
-	int idx = pd_nb - mci->pd_nb;
+	int idx = pd_nb->port;
 	struct tcp_notify *noti = data;
 	uint8_t old_state = TYPEC_UNATTACHED, new_state = TYPEC_UNATTACHED;
 
@@ -214,18 +237,106 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 
 static void mtk_ctd_driver_remove_helper(struct mtk_ctd_info *mci)
 {
-	int i = 0, ret = 0;
+	unsigned int i;
 
+	while (mci->registered) {
+		struct mci_notifier_block *nb = &mci->pd_nb[--mci->registered];
+
+		unregister_tcp_dev_notifier(mci->tcpc[nb->port], &nb->nb, nb->flag);
+	}
+	if (!IS_ERR_OR_NULL(mci->attach_task))
+		kthread_stop(mci->attach_task);
 	for (i = 0; i < mci->nr_port; i++) {
-		if (!mci->tcpc[i])
-			break;
-		ret = unregister_tcp_dev_notifier(mci->tcpc[i],
-						  &mci->pd_nb[i].nb,
-						  TCP_NOTIFY_TYPE_ALL);
-		if (ret < 0)
-			break;
+		if (!IS_ERR_OR_NULL(mci->attach_task) &&
+		    (mci->typec_attach[i] || test_bit(i, &mci->detached)))
+			mtk_ctd_online(mci, i, ATTACH_TYPE_NONE);
+		if (mci->tcpc[i])
+			put_device(&mci->tcpc[i]->dev);
+		if (!IS_ERR_OR_NULL(mci->bc12_psy[i]))
+			power_supply_put(mci->bc12_psy[i]);
+#if IS_ENABLED(CONFIG_MTK_CHARGER)
+		if (mci->chg_dev[i])
+			put_device(&mci->chg_dev[i]->dev);
+#endif
 	}
 	mutex_destroy(&mci->attach_lock);
+}
+
+static int mtk_ctd_link(struct mtk_ctd_info *mci, struct device *supplier)
+{
+	int ret = -EPROBE_DEFER;
+
+	if (!supplier || supplier == mci->dev)
+		return -EINVAL;
+	/* Both classes publish children before the parent finishes probing. */
+	if (!device_trylock(supplier))
+		return -EPROBE_DEFER;
+	if (device_is_bound(supplier) &&
+	    device_link_add(mci->dev, supplier, DL_FLAG_AUTOREMOVE_CONSUMER))
+		ret = 0;
+	device_unlock(supplier);
+	return ret;
+}
+
+static int mtk_ctd_get_port(struct mtk_ctd_info *mci, unsigned int i)
+{
+	struct device_node *np = mci->dev->of_node;
+	struct power_supply *psy;
+	char name[32];
+	int ret;
+#if IS_ENABLED(CONFIG_MTK_CHARGER)
+	const char *str = "primary_chg";
+	unsigned int j;
+
+	snprintf(name, sizeof(name), "chg-name-port%u", i);
+	if (of_property_present(np, name) && of_property_read_string(np, name, &str))
+		return -EINVAL;
+	mci->chg_dev[i] = get_charger_by_name(str);
+	if (!mci->chg_dev[i])
+		return -EPROBE_DEFER;
+	ret = mtk_ctd_link(mci, mci->chg_dev[i]->dev.parent);
+	if (ret)
+		return ret;
+	for (j = 0; j < i; j++) {
+		if (mci->chg_dev[j] == mci->chg_dev[i]) {
+			mci->chg_shared[j] = true;
+			mci->chg_shared[i] = true;
+		}
+	}
+#endif
+
+	snprintf(name, sizeof(name), "bc12-sel-port%u", i);
+	if (of_property_present(np, name)) {
+		ret = of_property_read_u32(np, name, &mci->bc12_sel[i]);
+	} else if (!i && of_property_present(np, "bc12_sel")) {
+		ret = of_property_read_u32(np, "bc12_sel", &mci->bc12_sel[i]);
+	} else {
+		mci->bc12_sel[i] = MTK_CTD_BY_SUBPMIC;
+		ret = 0;
+	}
+	if (ret || mci->bc12_sel[i] > MTK_CTD_BY_SUBPMIC_PWR_RDY)
+		return -EINVAL;
+	if (mci->bc12_sel[i] != MTK_CTD_BY_SUBPMIC_PWR_RDY) {
+		/* V908 has one bc12 phandle. A named port takes precedence on 6.12. */
+		snprintf(name, sizeof(name), "bc12-psy-port%u", i);
+		if (of_property_present(np, name))
+			psy = power_supply_get_by_phandle(np, name);
+		else if (of_property_present(np, "bc12"))
+			psy = power_supply_get_by_phandle(np, "bc12");
+		else
+			psy = power_supply_get_by_name("primary_chg");
+		if (IS_ERR_OR_NULL(psy))
+			return psy ? PTR_ERR(psy) : -EPROBE_DEFER;
+		mci->bc12_psy[i] = psy;
+		ret = mtk_ctd_link(mci, psy->dev.parent);
+		if (ret)
+			return ret;
+	}
+	snprintf(name, sizeof(name), "type_c_port%u", i);
+	mci->tcpc[i] = tcpc_dev_get_by_name(name);
+	if (!mci->tcpc[i])
+		return -EPROBE_DEFER;
+	return mtk_ctd_link(mci, mci->tcpc[i]->dev.parent);
 }
 
 #define MCI_DEVM_KCALLOC(member)					\
@@ -235,13 +346,9 @@ static void mtk_ctd_driver_remove_helper(struct mtk_ctd_info *mci)
 static int mtk_ctd_probe(struct platform_device *pdev)
 {
 	struct mtk_ctd_info *mci = NULL;
-	int ret = 0, i = 0;
-	char name[16];
+	unsigned int i, j;
+	int ret;
 	struct device_node *np = pdev->dev.of_node;
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
-	int j = 0;
-	const char *str = NULL;
-#endif /* CONFIG_MTK_CHARGER */
 
 	dev_dbg(&pdev->dev, "%s ++\n", __func__);
 
@@ -250,12 +357,12 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	mci->dev = &pdev->dev;
-	ret = of_property_read_u32(np, "nr-port", &mci->nr_port);
-	if (ret < 0) {
-		dev_notice(mci->dev, "Failed to read nr-port property(%d)\n",
-				     ret);
-		mci->nr_port = 1;
-	}
+	mci->nr_port = 1;
+	/* ONLINE() has four bits for the port index. */
+	if (of_property_present(np, "nr-port") &&
+	    (of_property_read_u32(np, "nr-port", &mci->nr_port) ||
+	     !mci->nr_port || mci->nr_port > 16))
+		return -EINVAL;
 #if IS_ENABLED(CONFIG_MTK_CHARGER)
 	MCI_DEVM_KCALLOC(chg_dev);
 	MCI_DEVM_KCALLOC(chg_shared);
@@ -265,7 +372,8 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 	MCI_DEVM_KCALLOC(bc12_sel);
 	MCI_DEVM_KCALLOC(bc12_psy);
 	MCI_DEVM_KCALLOC(tcpc);
-	MCI_DEVM_KCALLOC(pd_nb);
+	mci->pd_nb = devm_kcalloc(mci->dev, mci->nr_port * ARRAY_SIZE(mtk_ctd_flags),
+				  sizeof(*mci->pd_nb), GFP_KERNEL);
 	MCI_DEVM_KCALLOC(typec_attach);
 	if (!mci->bc12_sel || !mci->bc12_psy ||
 	    !mci->tcpc || !mci->pd_nb || !mci->typec_attach)
@@ -274,96 +382,24 @@ static int mtk_ctd_probe(struct platform_device *pdev)
 	mutex_init(&mci->attach_lock);
 	platform_set_drvdata(pdev, mci);
 
+	/* Resolve all suppliers before publishing the first callback. */
 	for (i = 0; i < mci->nr_port; i++) {
-#if IS_ENABLED(CONFIG_MTK_CHARGER)
-		ret = snprintf(name, sizeof(name), "chg-name-port%d", i);
-		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "chg-name name is truncated\n");
-
-		ret = of_property_read_string(np, name, &str);
-		if (ret < 0) {
-			dev_notice(mci->dev, "Failed to read %s property(%d)\n",
-					     name, ret);
-			str = "primary_chg";
-		}
-
-
-		mci->bc12_psy[i] = power_supply_get_by_name("primary_chg");
-
-		if (!mci->bc12_psy[i]) {
-			dev_notice(&pdev->dev, "Failed to get charger psy, charger psy is not ready\n");
-			return -EPROBE_DEFER;
-		}
-		if (IS_ERR(mci->bc12_psy[i])) {
-			dev_notice(&pdev->dev, "Failed to get charger psy\n");
-			return PTR_ERR(mci->bc12_psy[i]);
-		}
-
-		mci->chg_dev[i] = get_charger_by_name(str);
-		if (!mci->chg_dev[i]) {
-			dev_notice(mci->dev, "Failed to get %s chg_dev\n", str);
-			ret = -ENODEV;
+		ret = mtk_ctd_get_port(mci, i);
+		if (ret)
 			goto out;
-		}
+	}
+	for (i = 0; i < mci->nr_port; i++) {
+		for (j = 0; j < ARRAY_SIZE(mtk_ctd_flags); j++) {
+			struct mci_notifier_block *nb = &mci->pd_nb[mci->registered];
 
-		for (j = 0; j < i; j++) {
-			if (mci->chg_dev[j] == mci->chg_dev[i]) {
-				mci->chg_shared[j] = true;
-				mci->chg_shared[i] = true;
-				break;
-			}
-		}
-#endif /* CONFIG_MTK_CHARGER */
-
-		ret = snprintf(name, sizeof(name), "bc12-sel-port%d", i);
-		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "bc12-sel name is truncated\n");
-
-		ret = of_property_read_u32(np, name, &mci->bc12_sel[i]);
-		if (ret < 0) {
-			dev_notice(mci->dev, "Failed to read %s property(%d)\n",
-					     name, ret);
-			mci->bc12_sel[i] = MTK_CTD_BY_SUBPMIC;
-		}
-
-		if (mci->bc12_sel[i] == MTK_CTD_BY_SUBPMIC_PWR_RDY)
-			goto skip_get_psy;
-
-		ret = snprintf(name, sizeof(name), "bc12-psy-port%d", i);
-		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "bc12-psy name is truncated\n");
-
-		mci->bc12_psy[i] = devm_power_supply_get_by_phandle(mci->dev, "bc12");
-		if (IS_ERR_OR_NULL(mci->bc12_psy[i]))
-			mci->bc12_psy[i] = devm_power_supply_get_by_phandle(mci->dev, name);
-		if (IS_ERR_OR_NULL(mci->bc12_psy[i]))
-			mci->bc12_psy[i] = power_supply_get_by_name("primary_chg");
-		if (IS_ERR_OR_NULL(mci->bc12_psy[i])) {
-			dev_notice(mci->dev, "Failed to get %s\n", name);
-			ret = -ENODEV;
-			goto out;
-		}
-skip_get_psy:
-		ret = snprintf(name, sizeof(name), "type_c_port%d", i);
-		if (ret >= sizeof(name))
-			dev_notice(mci->dev, "type_c name is truncated\n");
-
-		mci->tcpc[i] = tcpc_dev_get_by_name(name);
-		if (!mci->tcpc[i]) {
-			dev_notice(mci->dev, "Failed to get %s\n", name);
-			ret = -ENODEV;
-			goto out;
-		}
-
-		mci->pd_nb[i].nb.notifier_call = pd_tcp_notifier_call;
-		mci->pd_nb[i].mci = mci;
-		ret = register_tcp_dev_notifier(mci->tcpc[i], &mci->pd_nb[i].nb,
-						TCP_NOTIFY_TYPE_ALL);
-		if (ret < 0) {
-			dev_notice(mci->dev,
-				   "Failed to register %s notifier(%d)",
-				   name, ret);
-			goto out;
+			nb->nb.notifier_call = pd_tcp_notifier_call;
+			nb->mci = mci;
+			nb->port = i;
+			nb->flag = mtk_ctd_flags[j];
+			ret = register_tcp_dev_notifier(mci->tcpc[i], &nb->nb, nb->flag);
+			if (ret)
+				goto out;
+			mci->registered++;
 		}
 		switch (tcpm_inquire_typec_attach_state(mci->tcpc[i])) {
 		case TYPEC_ATTACHED_SNK:
@@ -389,8 +425,7 @@ skip_get_psy:
 	return 0;
 out:
 	mtk_ctd_driver_remove_helper(mci);
-
-	return ret;
+	return dev_err_probe(&pdev->dev, ret, "cannot initialize port %u\n", i);
 }
 
 static void mtk_ctd_remove(struct platform_device *pdev)
@@ -398,7 +433,6 @@ static void mtk_ctd_remove(struct platform_device *pdev)
 	struct mtk_ctd_info *mci = platform_get_drvdata(pdev);
 
 	dev_dbg(mci->dev, "%s\n", __func__);
-	kthread_stop(mci->attach_task);
 	mtk_ctd_driver_remove_helper(mci);
 }
 

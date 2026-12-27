@@ -6,7 +6,7 @@
 #ifndef LINUX_POWER_MTK_CHG_TYPE_DET_H
 #define LINUX_POWER_MTK_CHG_TYPE_DET_H
 
-#define FAST_CHG_WATT 7500000 /* mW */
+#define FAST_CHG_WATT 7500000 /* uW */
 
 enum attach_type {
 	ATTACH_TYPE_NONE = 0,
