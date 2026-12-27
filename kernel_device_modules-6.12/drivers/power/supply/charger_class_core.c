@@ -12,6 +12,10 @@
 #include <linux/slab.h>
 
 #include "charger_class.h"
+#include "charger_class_internal.h"
+#ifdef X6833B_TRAN_CHARGER
+#include "charger_transsion.h"
+#endif
 
 static struct class *charger_class;
 
@@ -29,7 +33,12 @@ static void charger_device_release(struct device *dev)
 {
 	struct charger_device *chg_dev = to_charger_device(dev);
 
-	kfree(chg_dev);
+#ifdef X6833B_TRAN_CHARGER
+	cleanup_srcu_struct(&charger_to_entry(chg_dev)->calls);
+#endif
+	srcu_cleanup_notifier_head(&chg_dev->evt_nh);
+	lockdep_unregister_key(&chg_dev->key);
+	kfree(charger_to_entry(chg_dev));
 }
 
 int charger_dev_enable(struct charger_device *chg_dev, bool en)
@@ -957,31 +966,31 @@ int unregister_charger_device_notifier(struct charger_device *chg_dev,
 }
 EXPORT_SYMBOL(unregister_charger_device_notifier);
 
-/**
- * charger_device_register - create and register a new object of
- *   charger_device class.
- * @name: the name of the new object
- * @parent: a pointer to the parent device
- * @devdata: an optional pointer to be stored for private driver use.
- * The methods may retrieve it by using charger_get_data(charger_dev).
- * @ops: the charger operations structure.
- *
- * Creates and registers new charger device. Returns either an
- * ERR_PTR() or a pointer to the newly allocated device.
- */
-struct charger_device *charger_device_register(const char *name,
-		struct device *parent, void *devdata,
-		const struct charger_ops *ops,
-		const struct charger_properties *props)
+static struct charger_device *
+charger_register(const char *name, struct device *parent, void *devdata,
+		 const struct charger_ops *ops, const struct charger_properties *props,
+		 const struct tran_charger_ops *extra)
 {
+	struct charger_entry *entry;
 	struct charger_device *chg_dev;
 	struct srcu_notifier_head *head;
 	int rc;
 
 	pr_debug("%s: name=%s\n", __func__, name);
-	chg_dev = kzalloc(sizeof(*chg_dev), GFP_KERNEL);
-	if (!chg_dev)
+	if (!name || !*name)
+		return ERR_PTR(-EINVAL);
+	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
+	if (!entry)
 		return ERR_PTR(-ENOMEM);
+	chg_dev = &entry->charger;
+#ifdef X6833B_TRAN_CHARGER
+	rc = init_srcu_struct(&entry->calls);
+	if (rc) {
+		kfree(entry);
+		return ERR_PTR(rc);
+	}
+	RCU_INIT_POINTER(entry->extra, extra);
+#endif
 
 	head = &chg_dev->evt_nh;
 	srcu_init_notifier_head(head);
@@ -989,10 +998,13 @@ struct charger_device *charger_device_register(const char *name,
 	lockdep_register_key(&chg_dev->key);
 	lockdep_init_map(&(&head->srcu)->dep_map, name, &chg_dev->key, 0);
 	mutex_init(&chg_dev->ops_lock);
+	device_initialize(&chg_dev->dev);
 	chg_dev->dev.class = charger_class;
 	chg_dev->dev.parent = parent;
 	chg_dev->dev.release = charger_device_release;
-	dev_set_name(&chg_dev->dev, "%s", name);
+	rc = dev_set_name(&chg_dev->dev, "%s", name);
+	if (rc)
+		goto put;
 	dev_set_drvdata(&chg_dev->dev, devdata);
 
 	/* Copy properties */
@@ -1000,15 +1012,36 @@ struct charger_device *charger_device_register(const char *name,
 		memcpy(&chg_dev->props, props,
 		       sizeof(struct charger_properties));
 	}
-	rc = device_register(&chg_dev->dev);
-	if (rc) {
-		kfree(chg_dev);
-		return ERR_PTR(rc);
-	}
 	chg_dev->ops = ops;
+	rc = device_add(&chg_dev->dev);
+	if (rc)
+		goto put;
 	return chg_dev;
+put:
+	put_device(&chg_dev->dev);
+	return ERR_PTR(rc);
+}
+
+struct charger_device *
+charger_device_register(const char *name, struct device *parent, void *devdata,
+			const struct charger_ops *ops, const struct charger_properties *props)
+{
+	return charger_register(name, parent, devdata, ops, props, NULL);
 }
 EXPORT_SYMBOL(charger_device_register);
+
+#ifdef X6833B_TRAN_CHARGER
+struct charger_device *
+tran_charger_device_register(const char *name, struct device *parent, void *data,
+			     const struct charger_ops *ops, const struct charger_properties *props,
+			     const struct tran_charger_ops *extra)
+{
+	if (!ops || !extra)
+		return ERR_PTR(-EINVAL);
+	return charger_register(name, parent, data, ops, props, extra);
+}
+EXPORT_SYMBOL_GPL(tran_charger_device_register);
+#endif
 
 /**
  * charger_device_unregister - unregisters a switching charger device
@@ -1025,7 +1058,14 @@ void charger_device_unregister(struct charger_device *chg_dev)
 
 	mutex_lock(&chg_dev->ops_lock);
 	chg_dev->ops = NULL;
+#ifdef X6833B_TRAN_CHARGER
+	rcu_assign_pointer(charger_to_entry(chg_dev)->extra, NULL);
+#endif
 	mutex_unlock(&chg_dev->ops_lock);
+#ifdef X6833B_TRAN_CHARGER
+	/* Let sleepable Transsion operations finish before the provider leaves. */
+	synchronize_srcu(&charger_to_entry(chg_dev)->calls);
+#endif
 	device_unregister(&chg_dev->dev);
 }
 EXPORT_SYMBOL(charger_device_unregister);

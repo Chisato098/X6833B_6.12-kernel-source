@@ -41,3 +41,7 @@ TRANCAM_DEFINES = ["MTK_TRANCAM_PROFILE"] if _X6833B else []
 TRANCAM_DEPS = [
     "//kernel_device_modules-{}/drivers/misc/transsion/camera:trancam_driver_elapsedtime".format(kernel_version),
 ] if _X6833B else []
+
+# Keep the additional X6833B charging operations private to this class build.
+TRAN_CHARGER_DEFINES = ["X6833B_TRAN_CHARGER"] if _X6833B else []
+TRAN_CHARGER_SRCS = ["charger_transsion.c"] if _X6833B else []

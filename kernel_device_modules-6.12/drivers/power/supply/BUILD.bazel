@@ -1,5 +1,6 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("@mgk_info//:kernel_version.bzl", "kernel_version",)
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "TRAN_CHARGER_DEFINES", "TRAN_CHARGER_SRCS")
 
 package(
     default_visibility = [
@@ -96,10 +97,11 @@ define_mgk_ddk_ko(
 
 define_mgk_ddk_ko(
     name = "charger_class",
-    srcs = [
-        "charger_class.c",
+    local_defines = TRAN_CHARGER_DEFINES,
+    srcs = TRAN_CHARGER_SRCS + [
+        "charger_class_core.c",
     ],
-    hdrs = ["charger_class.h",],
+    hdrs = ["charger_class.h", "charger_transsion.h", "charger_class_internal.h"],
     includes = ["."],
     copts = [
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include",
