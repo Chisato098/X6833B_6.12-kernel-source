@@ -10,3 +10,10 @@ _DRM = "//kernel_device_modules-{}/drivers/gpu/drm/mediatek/mediatek_v2".format(
 # The X6833B HX panel, backlight and thermal stack use mediatek-drm. Both
 # variants export the FPS callbacks; loading both also duplicates DRM exports.
 DRM_FPS_PROVIDER = _DRM + (":mediatek-drm" if _X6833B else "/v1:mediatek_drm_v1")
+
+# The MT6789 DEVAPC platform driver and ADSP require the multi-AO core.
+# Register CMDQ and CCCI callbacks on the same notifier list.
+DEVAPC_CALLBACK_PROVIDER = "//kernel_device_modules-{}/drivers/soc/mediatek/devapc:device-apc-common{}".format(
+    kernel_version,
+    "" if _X6833B else "-legacy",
+)
