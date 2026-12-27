@@ -5003,6 +5003,8 @@ def _x6833b_board_modules():
             "//x6833b-board/nfc/pn553:nfc_i2c",
             "//x6833b-board/touchscreen/x6833b:x6833b-nvt",
             "//kernel_device_modules-{}/drivers/misc/transsion/tnek:tnek".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv_recovery".format(kernel_version),
             "//kernel_device_modules-{}/drivers/power/supply/tran_common_class:tran_common_class".format(kernel_version),
             # X6833B has two foursemi,fs15xx amplifiers on its I2C bus.
             "//kernel_device_modules-{}/sound/soc/codecs/fs1599:snd-soc-fs1599".format(kernel_version),
