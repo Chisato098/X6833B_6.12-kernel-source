@@ -724,6 +724,7 @@ void bm_check_bootmode(struct device *dev,
 			bm->bootmode = tag->bootmode;
 			bm->boottype = tag->boottype;
 		}
+		of_node_put(boot_node);
 	}
 }
 
@@ -1084,6 +1085,12 @@ static int bm_update_psy_property(struct mtk_battery *gm, enum bm_psy_prop prop)
 	return ret_val;
 }
 
+static bool bm_battery_ready(struct mtk_battery_manager *bm)
+{
+	/* Pair with mtk_bm_probe() after it installs the gauge callbacks. */
+	return smp_load_acquire(&bm->bs_data.psy);
+}
+
 static int bs_psy_get_property(struct power_supply *psy,
 	enum power_supply_property psp,
 	union power_supply_propval *val)
@@ -1102,6 +1109,8 @@ static int bs_psy_get_property(struct power_supply *psy,
 
 	bm = (struct mtk_battery_manager *)power_supply_get_drvdata(psy);
 	bs_data = &bm->bs_data;
+	if (!bm_battery_ready(bm))
+		return -EAGAIN;
 
 	/* gauge_get_property should check return value */
 	/* to avoid i2c suspend but query by other module */
@@ -1323,6 +1332,8 @@ static int bs_psy_set_property(struct power_supply *psy,
 	struct mtk_battery_manager *bm;
 
 	bm = (struct mtk_battery_manager *)power_supply_get_drvdata(psy);
+	if (!bm_battery_ready(bm))
+		return -EAGAIN;
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
 		if (val->intval > 0)
@@ -1353,6 +1364,8 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
 
 	bm = psy->drv_data;
 	bs_data = &bm->bs_data;
+	if (!bm_battery_ready(bm))
+		return;
 	chg_psy = bs_data->chg_psy;
 
 	if (bm->gm1->is_probe_done == false) {
@@ -1462,11 +1475,11 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
 	bm->chr_type = cur_chr_type;
 }
 
-void bm_battery_service_init(struct mtk_battery_manager *bm)
+static struct power_supply *bm_register_battery(struct mtk_battery_manager *bm)
 {
-	struct battery_data *bs_data;
+	struct battery_data *bs_data = &bm->bs_data;
+	struct device *parent = bm->dev;
 
-	bs_data = &bm->bs_data;
 	bs_data->psd.name = "battery";
 	bs_data->psd.type = POWER_SUPPLY_TYPE_BATTERY;
 	bs_data->psd.properties = battery_props;
@@ -1477,27 +1490,15 @@ void bm_battery_service_init(struct mtk_battery_manager *bm)
 		mtk_battery_external_power_changed;
 	bs_data->psy_cfg.drv_data = bm;
 
-	bs_data->bat_status = POWER_SUPPLY_STATUS_DISCHARGING,
-	bs_data->bat_health = POWER_SUPPLY_HEALTH_GOOD,
-	bs_data->bat_present = 1,
-	bs_data->bat_technology = POWER_SUPPLY_TECHNOLOGY_LION,
-	bs_data->bat_capacity = -1,
-	bs_data->bat_batt_vol = 0,
-	bs_data->bat_batt_temp = 0,
+	bs_data->bat_status = POWER_SUPPLY_STATUS_DISCHARGING;
+	bs_data->bat_health = POWER_SUPPLY_HEALTH_GOOD;
+	bs_data->bat_present = 1;
+	bs_data->bat_technology = POWER_SUPPLY_TECHNOLOGY_LION;
+	bs_data->bat_capacity = -1;
 
-	bm->bs_data.psy =
-	power_supply_register(
-		(bm->gm1 && bm->gm1->gauge && bm->gm1->gauge->pdev) ?
-		&bm->gm1->gauge->pdev->dev : bm->dev,
-		&bm->bs_data.psd, &bm->bs_data.psy_cfg);
-	if (IS_ERR(bm->bs_data.psy))
-		pr_err("[BAT_probe] power_supply_register Battery Fail !!\n");
-
-	bm->gm1->fixed_uisoc = 0xffff;
-	if (bm->gm_no == 2)
-		bm->gm2->fixed_uisoc = 0xffff;
-
-	mtk_battery_external_power_changed(bm->bs_data.psy);
+	if (bm->gm1->gauge && bm->gm1->gauge->pdev)
+		parent = &bm->gm1->gauge->pdev->dev;
+	return power_supply_register(parent, &bs_data->psd, &bs_data->psy_cfg);
 }
 
 void mtk_bm_send_to_user(struct mtk_battery_manager *bm, u32 pid,
@@ -1857,6 +1858,7 @@ static int mtk_bm_get_gauge(struct device *dev, const char *name,
 static int mtk_bm_probe(struct platform_device *pdev)
 {
 	struct mtk_battery_manager *bm;
+	struct power_supply *psy;
 	int ret;
 
 	bm = devm_kzalloc(&pdev->dev, sizeof(*bm), GFP_KERNEL);
@@ -1880,16 +1882,7 @@ static int mtk_bm_probe(struct platform_device *pdev)
 			return dev_err_probe(&pdev->dev, -EINVAL, "duplicate gauge\n");
 	}
 
-	/* A deferred probe frees bm. Publish it only after both lookups. */
 	bm->gm_no = bm->gm2 ? 2 : 1;
-	bm->gm1->id = 0;
-	bm->gm1->bm = bm;
-	bm->gm1->netlink_send = mtk_bm_handler;
-	if (bm->gm2) {
-		bm->gm2->id = 1;
-		bm->gm2->bm = bm;
-		bm->gm2->netlink_send = mtk_bm_handler;
-	}
 	dev_info(&pdev->dev, "%d gauge(s) ready\n", bm->gm_no);
 
 	bm->chan_vsys = devm_iio_channel_get(
@@ -1901,11 +1894,28 @@ static int mtk_bm_probe(struct platform_device *pdev)
 
 	bm_check_bootmode(&pdev->dev, bm);
 
+	/* Failed registration must not leave callbacks or workers using bm. */
+	psy = bm_register_battery(bm);
+	if (IS_ERR(psy))
+		return dev_err_probe(bm->dev, PTR_ERR(psy), "cannot register battery\n");
+
 	init_waitqueue_head(&bm->wait_que);
-
-
 	bm->bm_wakelock = wakeup_source_register(NULL, "battery_manager_wakelock");
 	spin_lock_init(&bm->slock);
+	bm->sdc.sdc_wakelock = wakeup_source_register(NULL, "battery_manager_sdc_wakelock");
+	spin_lock_init(&bm->sdc.slock);
+	mtk_power_misc_init(bm, &bm->sdc);
+
+	bm->gm1->id = 0;
+	bm->gm1->fixed_uisoc = 0xffff;
+	bm->gm1->bm = bm;
+	bm->gm1->netlink_send = mtk_bm_handler;
+	if (bm->gm2) {
+		bm->gm2->id = 1;
+		bm->gm2->fixed_uisoc = 0xffff;
+		bm->gm2->bm = bm;
+		bm->gm2->netlink_send = mtk_bm_handler;
+	}
 
 #ifdef CONFIG_PM
 	bm->pm_notifier.notifier_call = bm_pm_event;
@@ -1931,13 +1941,10 @@ static int mtk_bm_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(bm->bs_data.chg_psy))
 		pr_err("[%s]Fail to get chg_psy!\n", __func__);
 
-	bm_battery_service_init(bm);
+	/* Supply callbacks may run as soon as power_supply_register() adds it. */
+	smp_store_release(&bm->bs_data.psy, psy);
+	mtk_battery_external_power_changed(psy);
 	mtk_bm_create_netlink(pdev);
-
-	mtk_power_misc_init(bm, &bm->sdc);
-
-	bm->sdc.sdc_wakelock = wakeup_source_register(NULL, "battery_manager_sdc_wakelock");
-	spin_lock_init(&bm->sdc.slock);
 
 	return 0;
 }
