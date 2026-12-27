@@ -5019,6 +5019,7 @@ def _x6833b_board_modules():
             "//kernel_device_modules-{}/drivers/misc/mediatek/usb/c2k_usb:c2k_usb_f_via_gps".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/usb/c2k_usb:c2k_usb_f_via_pcv".format(kernel_version),
             "//kernel_device_modules-{}/drivers/power/supply/tran_common_class:tran_common_class".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/power/supply/prop_ta_class:prop_ta_class".format(kernel_version),
             # X6833B has two foursemi,fs15xx amplifiers on its I2C bus.
             "//kernel_device_modules-{}/sound/soc/codecs/fs1599:snd-soc-fs1599".format(kernel_version),
         ])
