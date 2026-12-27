@@ -53,3 +53,11 @@ filegroup(
         "**/Kconfig",
     ]),
 )
+
+define_mgk_ddk_ko(
+    name = "spmtwam",
+    srcs = ["spmtwam.c"],
+    hdrs = ["spmtwam.h", "spmtwam_events.h"],
+    includes = ["."],
+    copts = ["-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/pmsr/"],
+)

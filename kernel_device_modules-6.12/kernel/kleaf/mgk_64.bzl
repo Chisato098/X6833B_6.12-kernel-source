@@ -5014,6 +5014,7 @@ def _x6833b_board_modules():
             "//kernel_device_modules-{}/drivers/misc/transsion/rhi:tran_rhi".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:ccci_md_clk".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:ccci_rtc".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/misc/mediatek/pmsr:spmtwam".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/usb/c2k_usb:c2k_usb_f_via_gps".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/usb/c2k_usb:c2k_usb_f_via_pcv".format(kernel_version),
             "//kernel_device_modules-{}/drivers/power/supply/tran_common_class:tran_common_class".format(kernel_version),
