@@ -277,6 +277,11 @@ int mtk_static_power_init(void)
 	return ret;
 }
 
+void mtk_static_power_exit(void)
+{
+	platform_driver_unregister(&mtk_static_power_driver);
+}
+
 
 MODULE_DESCRIPTION("MTK static power Platform Driver v0.1.1");
 MODULE_AUTHOR("Chienwei Chang <chiewei.chang@mediatek.com>");

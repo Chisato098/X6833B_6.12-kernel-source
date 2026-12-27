@@ -15,11 +15,13 @@
 #include <linux/sched/clock.h>
 #include <linux/energy_model.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/cpuset.h>
 #include "common.h"
 #include "cpufreq.h"
+#include "mt6789_capacity.h"
 #include "mtk_unified_power.h"
 #include "sugov_trace.h"
 #if IS_ENABLED(CONFIG_MTK_GEARLESS_SUPPORT)
@@ -62,8 +64,6 @@ void (*flt_get_fpsgo_boosting)(int fpsgo_flag);
 EXPORT_SYMBOL(flt_get_fpsgo_boosting);
 #endif // CONFIG_MTK_SCHED_FAST_LOAD_TRACKING
 
-#define CHECK_ADDR(addr, msg) \
-    if (!(addr)) { pr_info(msg); return -EIO; }
 #define wl_valid(wl) (wl >= 0 && wl < nr_wl)
 int get_wl_dsu(void);
 
@@ -173,14 +173,6 @@ EXPORT_PER_CPU_SYMBOL(dpt_v2_cpu_capacity_all_util_local);
 #define COEF1_COEF2_S_PER_CPU_SIZE	0x1
 #define CPU_S_PER_CPU_SIZE		0x4
 
-struct pd_capacity_info {
-	int nr_caps;
-	unsigned int *util_opp;
-	unsigned int *util_freq;
-	unsigned long *caps;
-	struct cpumask cpus;
-};
-
 /* weight mode */
 enum _flt_cpu_type {
 	FLT_CPU_TAR = 0,
@@ -189,7 +181,9 @@ enum _flt_cpu_type {
 	FLT_CPU_NUM,
 };
 
+#ifndef MT6789_LEGACY_EAS
 static int entry_count;
+#endif
 static int legacy_pd_count;
 static struct pd_capacity_info *pd_capacity_tbl;
 static int legacy_pd_enable;
@@ -934,13 +928,20 @@ inline unsigned long get_cpu_min_freq(int cpu)
 }
 EXPORT_SYMBOL(get_cpu_min_freq);
 
-void init_freq_ceiling_floor(void)
+static int init_freq_ceiling_floor(void)
 {
 	unsigned long __max_freq, min_freq;
 	int cpu;
 
 	cpu_max_freq = kcalloc(MAX_NR_CPUS, sizeof(unsigned long), GFP_KERNEL);
 	cpu_min_freq = kcalloc(MAX_NR_CPUS, sizeof(unsigned long), GFP_KERNEL);
+	if (!cpu_max_freq || !cpu_min_freq) {
+		kfree(cpu_max_freq);
+		kfree(cpu_min_freq);
+		cpu_max_freq = NULL;
+		cpu_min_freq = NULL;
+		return -ENOMEM;
+	}
 	for_each_possible_cpu(cpu) {
 		min_freq = pd_util2freq(cpu, 0, false, 0);
 		__max_freq = pd_util2freq(cpu, SCHED_CAPACITY_SCALE, false, 0);
@@ -951,6 +952,7 @@ void init_freq_ceiling_floor(void)
 		cpu_max_freq[cpu] = __max_freq;
 		cpu_min_freq[cpu] = min_freq;
 	}
+	return 0;
 }
 
 #define is_bit_set(value, bit) (((value) & (1 << (bit))) != 0)
@@ -1024,6 +1026,8 @@ void init_sbb_cpu_data(void)
 	struct sbb_cpu_data *data;
 
 	for_each_possible_cpu(cpu) {
+		if (per_cpu(sbb, cpu))
+			continue;
 		data = kcalloc(1, sizeof(struct sbb_cpu_data), GFP_KERNEL);
 		per_cpu(sbb, cpu) = data;
 	}
@@ -1177,6 +1181,7 @@ inline int get_eas_wl_dsu(int wl)
 	return wl;
 }
 
+#ifndef MT6789_LEGACY_EAS
 static void free_capacity_table(void)
 {
 	int i;
@@ -1421,6 +1426,7 @@ err:
 
 	return -ENOENT;
 }
+#endif /* !MT6789_LEGACY_EAS */
 
 static int pd_capacity_tbl_show(struct seq_file *m, void *v)
 {
@@ -1432,7 +1438,7 @@ static int pd_capacity_tbl_show(struct seq_file *m, void *v)
 		return 1;
 	}
 
-	for (i = 0; i < MAX_PD_COUNT; i++) {
+	for (i = 0; i < legacy_pd_count; i++) {
 		pd_info = &pd_capacity_tbl[i];
 
 		if (!pd_info || !pd_info->nr_caps)
@@ -1456,30 +1462,40 @@ static int pd_capacity_tbl_open(struct inode *in, struct file *file)
 
 static const struct proc_ops pd_capacity_tbl_ops = {
 	.proc_open = pd_capacity_tbl_open,
-	.proc_read = seq_read
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
 };
 
 
-/* em */
+/* The GKI can replace an EM table when recalculating CPU capacities. */
+static int em_opp_value(int cpu, int opp, bool cost)
+{
+	struct em_perf_domain *pd = em_cpu_get(cpu);
+	struct em_perf_state *states;
+	int value;
+
+	if (!pd || !pd->nr_perf_states)
+		return 1;
+	opp = clamp_val(opp, 0, pd->nr_perf_states - 1);
+	rcu_read_lock();
+	states = em_perf_state_from_pd(pd);
+	if (states[0].frequency < states[pd->nr_perf_states - 1].frequency)
+		opp = pd->nr_perf_states - 1 - opp;
+	value = cost ? states[opp].cost : states[opp].frequency;
+	rcu_read_unlock();
+	return value;
+}
+
 int em_opp2freq(int cpu, int opp)
 {
-	struct em_perf_domain *pd;
-
-	pd = em_cpu_get(cpu);
-	if (!pd) {
-		pr_info("error, pd = NULL, %s\n", __func__);
-		return 1;
-	}
-	opp = clamp_val(opp, 0, pd->nr_perf_states - 1);
-	if (pd->em_table->state[0].frequency > pd->em_table->state[1].frequency)
-		return pd->em_table->state[opp].frequency;
-	else
-		return pd->em_table->state[pd->nr_perf_states - 1 - opp].frequency;
+	return em_opp_value(cpu, opp, false);
 }
 
 int em_opp2cap(int cpu, int opp)
 {
 	struct em_perf_domain *pd;
+	struct em_perf_state *states;
 	struct pd_capacity_info *pd_info;
 	int i;
 	int cap = 0;
@@ -1502,18 +1518,23 @@ int em_opp2cap(int cpu, int opp)
 		}
 	} else {
 		pd = em_cpu_get(cpu);
-		if (!pd) {
+		if (!pd || !pd->nr_perf_states) {
 			pr_info("error, pd = NULL, %s\n", __func__);
 			return 1;
 		}
 		opp = clamp_val(opp, 0, pd->nr_perf_states - 1);
-		if (pd->em_table->state[0].frequency > pd->em_table->state[1].frequency) {
-			max_freq = pd->em_table->state[0].frequency;
-			opp_freq = pd->em_table->state[opp].frequency;
+		rcu_read_lock();
+		states = em_perf_state_from_pd(pd);
+		if (states[0].frequency > states[pd->nr_perf_states - 1].frequency) {
+			max_freq = states[0].frequency;
+			opp_freq = states[opp].frequency;
 		} else {
-			max_freq = pd->em_table->state[pd->nr_perf_states - 1].frequency;
-			opp_freq = pd->em_table->state[pd->nr_perf_states - 1 - opp].frequency;
+			max_freq = states[pd->nr_perf_states - 1].frequency;
+			opp_freq = states[pd->nr_perf_states - 1 - opp].frequency;
 		}
+		rcu_read_unlock();
+		if (!max_freq)
+			return 1;
 		cap = (opp_freq * per_cpu(cpu_scale, cpu)) / max_freq;
 	}
 	return cap;
@@ -1521,18 +1542,7 @@ int em_opp2cap(int cpu, int opp)
 
 int em_opp2pwr_eff(int cpu, int opp)
 {
-	struct em_perf_domain *pd;
-
-	pd = em_cpu_get(cpu);
-	if (!pd) {
-		pr_info("error, pd = NULL, %s\n", __func__);
-		return 1;
-	}
-	opp = clamp_val(opp, 0, pd->nr_perf_states - 1);
-	if (pd->em_table->state[0].frequency > pd->em_table->state[1].frequency)
-		return pd->em_table->state[opp].cost;
-	else
-		return pd->em_table->state[pd->nr_perf_states - 1 - opp].cost;
+	return em_opp_value(cpu, opp, true);
 }
 
 int em_freq2opp(int cpu, int freq)
@@ -2208,20 +2218,27 @@ EXPORT_SYMBOL_GPL(set_gear_uclamp_max);
 
 int init_pd_topology(void)
 {
-	int i, cpu, nr_cpu = 0;
+	int i, cpu;
 
 	pd_count = 0;
 	for_each_possible_cpu(cpu) {
+		if (cpu >= MAX_NR_CPUS || topology_cluster_id(cpu) < 0 ||
+		    topology_cluster_id(cpu) >= MAX_NR_CPUS)
+			return -EINVAL;
 		pd_count = max(pd_count, topology_cluster_id(cpu));
-		nr_cpu++;
 	}
 	pd_count++;
 
-	cpu2cluster_id = kcalloc(nr_cpu, sizeof(int), GFP_KERNEL);
+	cpu2cluster_id = kcalloc(nr_cpu_ids, sizeof(int), GFP_KERNEL);
+	if (!cpu2cluster_id)
+		return -ENOMEM;
 
 	pd_cpumask = kcalloc(pd_count, sizeof(struct cpumask), GFP_KERNEL);
-	if (!pd_cpumask)
+	if (!pd_cpumask) {
+		kfree(cpu2cluster_id);
+		cpu2cluster_id = NULL;
 		return -ENOMEM;
+	}
 
 	for (i = 0; i < pd_count; i++) {
 		cpumask_clear(&pd_cpumask[i]);
@@ -2265,91 +2282,63 @@ void *get_dpt_sram_base(void)
 }
 EXPORT_SYMBOL(get_dpt_sram_base);
 
-int init_dpt_io(void)
+static void __iomem ** const dpt_regions[] = {
+	&dpt_sram_base, &coef2_ltime_addr, &coef1_ltime_addr,
+	&coef2_sratio_addr, &coef1_sratio_addr, &cpu_sratio_addr,
+};
+
+static void release_dpt_io(void)
 {
 	int i;
-	struct device_node *dev_node;
-	struct platform_device *pdev_temp;
-	struct resource *sram_res;
-	void **addrs[] = {&coef2_ltime_addr,
-					&coef1_ltime_addr,
-					&coef2_sratio_addr,
-					&coef1_sratio_addr,
-					&cpu_sratio_addr};
-	int ret = 0, support;
 
-	/* init dpt io*/
-	dev_node = of_find_node_by_name(NULL, "dpt-info");
-	if (!dev_node) {
-		pr_info("failed to find node dpt-info @ %s\n", __func__);
-		return -ENODEV;
+	for (i = 0; i < ARRAY_SIZE(dpt_regions); i++) {
+		if (*dpt_regions[i])
+			iounmap(*dpt_regions[i]);
+		*dpt_regions[i] = NULL;
 	}
+}
 
-	pdev_temp = of_find_device_by_node(dev_node);
-	if (!pdev_temp) {
-		pr_info("failed to find dpt-info pdev @ %s\n", __func__);
-		return -EINVAL;
+static int init_dpt_io(void)
+{
+	struct device_node *dpt = of_find_node_by_name(NULL, "dpt-info");
+	struct device_node *collab = of_find_node_by_name(NULL, "collab-type-0-info");
+	const size_t sizes[] = { sizeof(u32), sizeof(u32), sizeof(u32),
+				 nr_cpu_ids * COEF1_COEF2_S_PER_CPU_SIZE,
+				 nr_cpu_ids * COEF1_COEF2_S_PER_CPU_SIZE,
+				 nr_cpu_ids * CPU_S_PER_CPU_SIZE };
+	struct resource res;
+	u32 support = 0;
+	int ret = -EINVAL;
+	int i;
+
+	BUILD_BUG_ON(ARRAY_SIZE(dpt_regions) != ARRAY_SIZE(sizes));
+	if (!dpt && !collab) {
+		ret = legacy_api_support_get() ? 0 : -ENODEV;
+		goto out;
 	}
-
-	ret = of_property_read_u32(dev_node, "dpt_v2_support", &support);
+	if (!dpt || !collab || !of_device_is_available(dpt) || !of_device_is_available(collab))
+		goto out;
+	if (of_find_property(dpt, "dpt_v2_support", NULL) &&
+	    (of_property_read_u32(dpt, "dpt_v2_support", &support) || support > 1))
+		goto out;
+	for (i = 0; i < ARRAY_SIZE(dpt_regions); i++) {
+		if (of_address_to_resource(i ? collab : dpt, i ? i - 1 : 0, &res) ||
+		    resource_size(&res) < sizes[i])
+			goto out;
+		*dpt_regions[i] = ioremap(res.start, resource_size(&res));
+		if (!*dpt_regions[i]) {
+			ret = -EIO;
+			goto out;
+		}
+	}
+	ret = 0;
+out:
 	if (ret)
-		support = 0;
-
-	sched_dpt_v2_enable_set(support);
-
-	sram_res = platform_get_resource(pdev_temp, IORESOURCE_MEM, 0);
-	if (sram_res) {
-		dpt_sram_base = ioremap(sram_res->start,
-				resource_size(sram_res));
-		pr_info("dpt_sram_base init over\n");
-	} else {
-		pr_info("%s can't get dpt-info resource\n", __func__);
-		return -EINVAL;
-	}
-
-	if (!dpt_sram_base) {
-		pr_info("dpt info failed\n");
-		return -EIO;
-	}
-
-	pr_info("dpt io init done\n");
-
-	/* init collab type 0 io */
-	dev_node = of_find_node_by_name(NULL, "collab-type-0-info");
-	if (!dev_node) {
-		pr_info("failed to find node collab_type_0-info @ %s\n", __func__);
-		return -ENODEV;
-	}
-
-	pdev_temp = of_find_device_by_node(dev_node);
-	if (!pdev_temp) {
-		pr_info("failed to find collab_type_0-info pdev @ %s\n", __func__);
-		return -EINVAL;
-	}
-
-	for (i = 0; i < sizeof(addrs)/sizeof(addrs[0]); i++)
-	{
-		sram_res = platform_get_resource(pdev_temp, IORESOURCE_MEM, i);
-		if (sram_res)
-		{
-			*(addrs[i]) = ioremap(sram_res->start, resource_size(sram_res));
-			pr_info("init %p over\n", *(addrs[i]));
-		}
-		else
-		{
-			pr_info("init_dpt_io can't get %d\n", i);
-			return -EINVAL;
-		}
-	}
-
-	CHECK_ADDR(coef2_ltime_addr,     "coef2 ltime addr init fail\n")
-	CHECK_ADDR(coef1_ltime_addr,      "coef1 ltime addr init fail\n")
-	CHECK_ADDR(coef2_sratio_addr,  "coef2 s addr init fail\n")
-	CHECK_ADDR(coef1_sratio_addr,   "coef1 s addr init fail\n")
-	CHECK_ADDR(cpu_sratio_addr,  "cpu s addr init fail\n")
-
-	pr_info("collab_type_0-info init done\n");
-	return 0;
+		release_dpt_io();
+	sched_dpt_v2_enable_set(ret ? 0 : support);
+	of_node_put(collab);
+	of_node_put(dpt);
+	return ret;
 }
 
 void init_dpt_rq(void)
@@ -2656,7 +2645,7 @@ int collab_type_0_ret_function(int version)
 	if (coef2_ltime_addr == NULL)
 		return 0;
 
-	if (version == DPT_V1 && curr_collab_state_manual[0] != -1)
+	if (version == DPT_V1 && curr_collab_state_manual && curr_collab_state_manual[0] != -1)
 		return curr_collab_state_manual[0];
 	else if (version == DPT_V2) {
 		struct dpt_rq_struct *dpt_rq = &per_cpu(__dpt_rq, 0); /* writting CPU0 is not a good design */
@@ -2706,29 +2695,16 @@ EXPORT_SYMBOL_GPL(set_collab_state_manual);
 
 static int init_sram_mapping(void)
 {
-	struct device_node *dvfs_node;
-	struct platform_device *pdev_temp;
+	struct device_node *node = of_find_node_by_name(NULL, "cpuhvfs");
+	static struct resource csram;
+	int ret = -ENODEV;
 
-	dvfs_node = of_find_node_by_name(NULL, "cpuhvfs");
-	if (dvfs_node == NULL) {
-		pr_info("failed to find node @ %s\n", __func__);
-		return -ENODEV;
-	}
-
-	pdev_temp = of_find_device_by_node(dvfs_node);
-	if (pdev_temp == NULL) {
-		pr_info("failed to find pdev @ %s\n", __func__);
-		return -EINVAL;
-	}
-
-	csram_res = platform_get_resource(pdev_temp, IORESOURCE_MEM, 1);
-
-	if (!csram_res) {
-		pr_info("%s can't get resource\n", __func__);
-		return -ENODEV;
-	}
-
-	return 0;
+	if (node && of_device_is_available(node))
+		ret = of_address_to_resource(node, 1, &csram);
+	of_node_put(node);
+	if (!ret)
+		csram_res = &csram;
+	return ret;
 }
 
 static int init_feature_status(void)
@@ -2753,16 +2729,46 @@ int get_dpt_default_status(void)
 }
 EXPORT_SYMBOL_GPL(get_dpt_default_status);
 
+#ifdef MT6789_LEGACY_EAS
+void mt6789_release_opp(void)
+{
+	int cpu;
+
+	legacy_pd_enable = 0;
+	mt6789_release_capacity(true);
+	release_dpt_io();
+	kfree(cpu2cluster_id);
+	kfree(pd_cpumask);
+	kfree(cpu_max_freq);
+	kfree(cpu_min_freq);
+	for_each_possible_cpu(cpu) {
+		kfree(per_cpu(sbb, cpu));
+		per_cpu(sbb, cpu) = NULL;
+	}
+}
+
+void mt6789_opp_ready(void)
+{
+	mt6789_release_capacity(false);
+	register_fpsgo_sugov_hooks();
+}
+#endif
+
 int init_opp_cap_info(struct proc_dir_entry *dir)
 {
-	int ret;
 	struct proc_dir_entry *entry;
+#ifdef MT6789_LEGACY_EAS
+	int cpu;
+#endif
+	int ret;
+
 	ret = init_sram_mapping();
-	if (ret) {
+	if (ret)
 		pr_info("init_sram_mapping fail, return=%d\n", ret);
-		// should not return, because legacy chip dont have cpuhvfs node
-		// return ret;
-	}
+#ifdef MT6789_LEGACY_EAS
+	if (ret || !legacy_api_support_get())
+		return ret ?: -EINVAL;
+#endif
 
 	ret = init_feature_status();
 	if (ret) {
@@ -2776,7 +2782,16 @@ int init_opp_cap_info(struct proc_dir_entry *dir)
 
 	if (legacy_api_support_get()) {
 		rebuild_sched_domains();
-		init_legacy_capacity_table();
+#ifdef MT6789_LEGACY_EAS
+		ret = mt6789_prepare_capacity(&pd_capacity_tbl, &legacy_pd_count, csram_res);
+		if (ret)
+			return ret;
+		legacy_pd_enable = 1;
+#else
+		ret = init_legacy_capacity_table();
+		if (ret)
+			return ret;
+#endif
 	}
 
 #if IS_ENABLED(CONFIG_MTK_GEARLESS_SUPPORT)
@@ -2784,13 +2799,17 @@ int init_opp_cap_info(struct proc_dir_entry *dir)
 #endif // CONFIG_MTK_GEARLESS_SUPPORT
 	init_sys_max_cap_cpu();
 
-	init_freq_ceiling_floor();
-
+	ret = init_freq_ceiling_floor();
+	if (ret)
+		return ret;
 
 	ret = init_dpt_io();
 	if (ret)
 		pr_info("init_dpt_io fail, return=%d\n", ret);
-
+#ifdef MT6789_LEGACY_EAS
+	if (ret)
+		return ret;
+#endif
 	init_dpt_rq();
 
 
@@ -2830,11 +2849,18 @@ int init_opp_cap_info(struct proc_dir_entry *dir)
 
 	init_adaptive_margin();
 
+#ifdef MT6789_LEGACY_EAS
+	for_each_possible_cpu(cpu) {
+		if (!per_cpu(sbb, cpu))
+			return -ENOMEM;
+	}
+#else
 	register_fpsgo_sugov_hooks();
+#endif
 	if (legacy_api_support_get()) {
-		entry = proc_create("pd_capacity_tbl_legacy", 0644, dir, &pd_capacity_tbl_ops);
+		entry = proc_create("pd_capacity_tbl_legacy", 0444, dir, &pd_capacity_tbl_ops);
 		if (!entry)
-			pr_info("mtk_scheduler/pd_capacity_tbl_legacy entry create failed\n");
+			return -ENOMEM;
 	}
 	return ret;
 }

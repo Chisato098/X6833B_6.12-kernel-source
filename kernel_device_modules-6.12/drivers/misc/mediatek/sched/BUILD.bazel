@@ -1,6 +1,7 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 load("@mgk_info//:kernel_version.bzl","kernel_version",)
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "LEGACY_EAS_DEFINES", "LEGACY_EAS_SRCS")
 
 package(
     default_visibility = [
@@ -33,13 +34,14 @@ ddk_headers(
 
 define_mgk_ddk_ko(
     name = "cpufreq_sugov_ext",
+    local_defines = LEGACY_EAS_DEFINES,
 	conditional_srcs = {
 		"CONFIG_MTK_GEARLESS_SUPPORT":{
 			True:["mtk_energy_model/v3/static_power.c"],
 			False:["mtk_energy_model/v1/static_power.c"],
 		},
 	},
-    srcs = [
+    srcs = LEGACY_EAS_SRCS + [
 		"sugov/cpufreq_sugov_main.c",
 		"sugov/nonlinear_opp_cap.c",
 		"sugov/dsu_interface.c",

@@ -29,6 +29,7 @@
 #include <mt-plat/mtk_irq_mon.h>
 #include "common.h"
 #include "cpufreq.h"
+#include "mt6789_capacity.h"
 #include "util/cpu_util.h"
 #include "sched_version_ctrl.h"
 #if IS_ENABLED(CONFIG_MTK_GEARLESS_SUPPORT)
@@ -1703,6 +1704,16 @@ struct cpufreq_governor mtk_gov = {
 	.limits			= sugov_limits,
 };
 
+static void free_mtk_rq_data(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		kfree(per_cpu(rq_data, cpu));
+		per_cpu(rq_data, cpu) = NULL;
+	}
+}
+
 int init_mtk_rq_data(void)
 {
 	int cpu;
@@ -1897,19 +1908,24 @@ static int __init cpufreq_mtk_init(void)
 	if (ret) {
 		pr_info("%s: failed to allocate init_mtk_rq_data, ret: %d\n",
 			__func__, ret);
+		free_mtk_rq_data();
 		return ret;
+	}
+
+	dir = proc_mkdir("mtk_scheduler", NULL);
+	if (!dir) {
+		free_mtk_rq_data();
+		return -ENOMEM;
 	}
 
 	ret = mtk_static_power_init();
 	if (ret) {
 		pr_info("%s: failed to init MTK EM, ret: %d\n",
 			__func__, ret);
+		proc_remove(dir);
+		free_mtk_rq_data();
 		return ret;
 	}
-
-	dir = proc_mkdir("mtk_scheduler", NULL);
-	if (!dir)
-		return -ENOMEM;
 
 	ret = init_sched_ctrl();
 	if(ret)
@@ -1922,8 +1938,20 @@ static int __init cpufreq_mtk_init(void)
 #endif
 
 	ret = init_opp_cap_info(dir);
+#ifdef MT6789_LEGACY_EAS
+	/* Restricted scheduler hooks cannot be detached. Publish them last. */
+	if (ret) {
+		pr_err("MT6789 capacity setup rejected: %d\n", ret);
+		goto err_opp;
+	}
+	ret = cpufreq_register_governor(&mtk_gov);
+	if (ret)
+		goto err_opp;
+	mt6789_opp_ready();
+#else
 	if (ret)
 		pr_info("init_opp_cap_info failed\n");
+#endif
 
 	ret = register_trace_android_rvh_update_cpu_capacity(
 			hook_update_cpu_capacity, NULL);
@@ -1950,19 +1978,33 @@ static int __init cpufreq_mtk_init(void)
 	if (ret)
 		pr_info("register sched_build_perf_domains hooks failed, returned %d\n", ret);
 
+#ifdef MT6789_LEGACY_EAS
+	return 0;
+err_opp:
+	proc_remove(dir);
+	mt6789_release_opp();
+	mtk_static_power_exit();
+	free_mtk_rq_data();
+	return ret;
+#else
 	return cpufreq_register_governor(&mtk_gov);
+#endif
 }
 
+#ifndef MT6789_LEGACY_EAS
 static void __exit cpufreq_mtk_exit(void)
 {
 	cpufreq_unregister_governor(&mtk_gov);
 }
+module_exit(cpufreq_mtk_exit);
+#else
+MODULE_SOFTDEP("pre: mediatek-cpufreq-hw");
+#endif
 
 #if IS_BUILTIN(CONFIG_MTK_CPUFREQ_SUGOV_EXT)
 late_initcall(cpufreq_mtk_init);
 #else
 module_init(cpufreq_mtk_init);
 #endif
-module_exit(cpufreq_mtk_exit);
 
 MODULE_LICENSE("GPL");

@@ -45,3 +45,7 @@ TRANCAM_DEPS = [
 # Keep the additional X6833B charging operations private to this class build.
 TRAN_CHARGER_DEFINES = ["X6833B_TRAN_CHARGER"] if _X6833B else []
 TRAN_CHARGER_SRCS = ["charger_transsion.c"] if _X6833B else []
+
+# The X6833B firmware supplies packed capacities through CPUHVFS CSRAM.
+LEGACY_EAS_DEFINES = ["MT6789_LEGACY_EAS"] if _X6833B else []
+LEGACY_EAS_SRCS = ["sugov/mt6789_capacity.c"] if _X6833B else []

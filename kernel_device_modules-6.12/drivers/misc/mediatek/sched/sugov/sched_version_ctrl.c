@@ -41,7 +41,7 @@ int init_sched_ctrl(void)
 	} else {
 		ret = of_property_read_u32(eas_node, "version", &sched_ctrl);
 		if (ret < 0)
-			pr_info("no share_buck err_code=%d %s\n", ret,  __func__);
+			pr_debug("No explicit EAS version, using the default\n");
 
 		_legacy_api_support = false;
 		ret = of_property_read_u32(eas_node, "legacy-api-support", &legacy_api_support);
@@ -50,6 +50,7 @@ int init_sched_ctrl(void)
 		if (legacy_api_support)
 			_legacy_api_support = true;
 		pr_info("legacy_api_support = %d %s\n", _legacy_api_support,  __func__);
+		of_node_put(eas_node);
 	}
 	switch(sched_ctrl) {
 	case EAS_5_5:
