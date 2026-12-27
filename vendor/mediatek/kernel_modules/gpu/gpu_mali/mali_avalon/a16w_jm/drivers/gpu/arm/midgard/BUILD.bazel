@@ -23,6 +23,7 @@ load(
 )
 
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "KBASE_DEFINES")
 load("//vendor/mediatek/kernel_modules/gpu/gpu_mali/mali_avalon/a16w_jm/config:cflags.bzl", "CFLAGS_MODULE", "COPTS_KBASE", "COPTS_MTK")
 load("@mgk_info//:kernel_version.bzl", "kernel_version")
 
@@ -391,7 +392,7 @@ platforms = [
             ]),
         },
     },
-    local_defines = COPTS_KBASE,
+    local_defines = COPTS_KBASE + KBASE_DEFINES,
     copts = CFLAGS_MODULE + COPTS_MTK,
     defconfig = "//vendor/mediatek/kernel_modules/gpu/gpu_mali/mali_avalon/a16w_jm/config/fragment:kbase_defconfig_{}".format(p),
     kconfig = ":midgard_kconfig",

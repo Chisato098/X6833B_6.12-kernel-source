@@ -27,3 +27,7 @@ SEC_HEAP_DEFINES = ["MTK_SEC_HEAP_NO_APUSYS"] if _X6833B else []
 
 # adsp-v2 is a platform extension for other SoCs. X6833B builds adsp.ko.
 AUDIO_IPI_DEFINES = ["MTK_AUDIO_IPI_ADSP_BASE_ONLY"] if _X6833B else []
+
+# The X6833B Mali node has no physical-memory-group-manager phandle.
+# Kbase still checks the DT at probe time and supplies its native manager.
+KBASE_DEFINES = ["MALI_NO_MGM_PRELOAD"] if _X6833B else []
