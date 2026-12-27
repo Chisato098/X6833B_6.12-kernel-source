@@ -4997,11 +4997,17 @@ def _x6833b_board_modules():
         other = "//kernel_device_modules-{}/drivers/input/touchscreen/NT36532:nt36532".format(kernel_version)
         if other in mgk_64_kleaf_device_modules:
             mgk_64_kleaf_device_modules.remove(other)
+        # UFS owns RPMB. Bind just one MSDC driver to the removable slot.
+        generic_mmc = "//kernel_device_modules-{}/drivers/mmc/host:mtk-mmc-sec".format(kernel_version)
+        if generic_mmc in mgk_64_kleaf_device_modules:
+            mgk_64_kleaf_device_modules.remove(generic_mmc)
         mgk_64_kleaf_device_modules.extend([
             "//x6833b-board/display/x6833b:panel-x6833b",
             "//x6833b-board/flashlight/flashlights-aw36515:flashlights-aw36515",
             "//x6833b-board/nfc/pn553:nfc_i2c",
             "//x6833b-board/touchscreen/x6833b:x6833b-nvt",
+            "//kernel_device_modules-{}/drivers/misc/transsion/sd_tray:sd_tray".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/mmc/host:mtk-mmc".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/tnek:tnek".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv_recovery".format(kernel_version),

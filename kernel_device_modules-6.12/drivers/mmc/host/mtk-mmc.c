@@ -46,6 +46,9 @@
 #ifndef MTK_MMC_MT6789_SD_SLOT
 #include "rpmb-mtk.h"
 #endif
+#ifdef TRANSSION_SD_TRAY
+#include "sd_tray.h"
+#endif
 #include <linux/arm-smccc.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 #include <mt-plat/dvfsrc-exp.h>
@@ -3609,6 +3612,12 @@ end:
 			host->block_bad_card, mmc->trigger_card_event);
 	}
 
+#ifdef TRANSSION_SD_TRAY
+	/* Report the same logical value returned to the MMC core, including
+	 * bad-card suppression. Only the removable host owns the CD line.
+	 */
+	tran_get_sd_tray_insert_status(host->card_inserted);
+#endif
 	return host->card_inserted;
 }
 
@@ -5032,6 +5041,9 @@ static void msdc_drv_remove(struct platform_device *pdev)
 #endif
 	platform_set_drvdata(pdev, NULL);
 	mmc_remove_host(mmc);
+#ifdef TRANSSION_SD_TRAY
+	tran_get_sd_tray_insert_status(0);
+#endif
 	msdc_deinit_hw(host);
 	msdc_gate_clock(host);
 

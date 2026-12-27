@@ -195,6 +195,19 @@ define_mgk_ddk_ko(
 )
 
 define_mgk_ddk_ko(
+	name = "mtk-mmc",
+	ko_deps = _MMC_HOST_DEPS + [
+		"//kernel_device_modules-{}/drivers/misc/transsion/sd_tray:sd_tray".format(kernel_version),
+	],
+	local_defines = ["MTK_MMC_MT6789_SD_SLOT", "TRANSSION_SD_TRAY"],
+	srcs = _MMC_HOST_ARGS["srcs"],
+	header_deps = _MMC_HOST_ARGS["header_deps"],
+	hdrs = _MMC_HOST_ARGS["hdrs"],
+	includes = _MMC_HOST_ARGS["includes"],
+	copts = _MMC_HOST_ARGS["copts"],
+)
+
+define_mgk_ddk_ko(
 	name = "mtk-mmc-wp",
 	srcs = [
 		"mtk-mmc-wp.c",
