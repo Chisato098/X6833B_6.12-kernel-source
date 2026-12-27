@@ -1,4 +1,5 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "SEC_HEAP_DEFINES")
 load("@mgk_info//:kernel_version.bzl","kernel_version",)
 
 package(
@@ -58,6 +59,7 @@ define_mgk_ddk_ko(
 
 define_mgk_ddk_ko(
     name = "mtk_sec_heap",
+    local_defines = SEC_HEAP_DEFINES,
     srcs = [
         "mtk_sec_heap.h",
         "mtk_sec_heap_priv.h",

@@ -1326,7 +1326,9 @@ static void __exit mtk_sec_heap_exit(void)
 	platform_driver_unregister(&mtk_dma_heap_config_driver);
 }
 
+#ifndef MTK_SEC_HEAP_NO_APUSYS
 MODULE_SOFTDEP("pre: apusys");
+#endif
 module_init(mtk_sec_heap_init);
 module_exit(mtk_sec_heap_exit);
 MODULE_IMPORT_NS(DMA_BUF);

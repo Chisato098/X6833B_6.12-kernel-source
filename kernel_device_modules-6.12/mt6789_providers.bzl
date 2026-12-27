@@ -21,3 +21,6 @@ DEVAPC_CALLBACK_PROVIDER = "//kernel_device_modules-{}/drivers/soc/mediatek/deva
 # MT6789 uses the carveout implementation. Without ARM_FFA_TRANSPORT the
 # alternate target also builds the carveout code and exports the same API.
 TRUSTED_MEM_SUBMODULES = [":tmem"] if _X6833B else [":tmem", ":tmem_ffa"]
+
+# The X6833B DT has protected and TUI regions, but no APU or SAPU heap.
+SEC_HEAP_DEFINES = ["MTK_SEC_HEAP_NO_APUSYS"] if _X6833B else []
