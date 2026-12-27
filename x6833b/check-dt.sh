@@ -86,6 +86,30 @@ check_storage_hosts() {
     fi
 }
 
+check_mobicore() {
+    local dtb=$1 node=/soc/mobicore gic parent
+    [[ $(fdtget "$dtb" "$node" compatible) == trustonic,mobicore ]]
+    [[ $(fdtget -d okay "$dtb" "$node" status) == okay ]]
+    # The 510 driver reads a u32; a boolean or a single byte is insufficient.
+    [[ $(fdtget -t bx -d missing "$dtb" "$node" trustonic,real-drv) == '0 0 0 1' ]] || {
+        echo "$dtb: expected one trustonic,real-drv cell set to 1" >&2
+        return 1
+    }
+    gic=$(fdtget "$dtb" /__symbols__ gic)
+    parent=$(fdtget -t x "$dtb" / interrupt-parent)
+    parent=$(fdtget -t x -d "$parent" "$dtb" /soc interrupt-parent)
+    parent=$(fdtget -t x -d "$parent" "$dtb" "$node" interrupt-parent)
+    [[ $parent == "$(phandle "$dtb" gic)" ]]
+    [[ $(fdtget "$dtb" "$gic" compatible) == arm,gic-v3 ]]
+    fdtget "$dtb" "$gic" interrupt-controller >/dev/null
+    [[ $(fdtget -t u "$dtb" "$gic" '#interrupt-cells') == 4 ]]
+    [[ $(fdtget -t x "$dtb" "$node" interrupts) == '0 73 1 0' ]]
+    if fdtget "$dtb" "$node" interrupts-extended >/dev/null 2>&1; then
+        echo "$dtb: unexpected MobiCore IRQ override" >&2
+        return 1
+    fi
+}
+
 check_peripherals() {
     local dtb=$1 variant=$2 pio nfc irq spi dsi first other bias gate leds pwm target node
     local label pin name i ep1 ep2 state
@@ -207,16 +231,19 @@ check_peripherals() {
 
 check_ufs "$merged"
 check_storage_hosts "$merged"
+check_mobicore "$merged"
 check_peripherals "$merged" merged
 if [[ -n $stock ]]; then
     python3 "$root/x6833b/gauge-source.py" "$stock" > "$tmp/stock-gauge.dtsi"
     cmp "$tmp/stock-gauge.dtsi" "$dts/mediatek/x6833b_gauge.dtsi"
     python3 "$root/x6833b/gauge-source.py" "$stock" --check "$merged"
     check_ufs "$stock"
+    check_mobicore "$stock"
 fi
 if [[ -n $running ]]; then
     check_ufs "$running"
     check_storage_hosts "$running"
+    check_mobicore "$running"
     check_peripherals "$running" running
 fi
-echo 'X6833B overlay, fuel gauge, storage, panel, backlight, touch and NFC bindings validated.'
+echo 'X6833B overlay, fuel gauge, storage, MobiCore, panel, backlight, touch and NFC bindings validated.'

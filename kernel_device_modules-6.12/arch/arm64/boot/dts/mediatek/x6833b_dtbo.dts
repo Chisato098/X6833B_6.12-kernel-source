@@ -71,3 +71,8 @@
 
 #include "x6833b_gauge.dtsi"
 #include "x6833b_peripherals.dtsi"
+
+/* Select the X6833B Kinibi driver instead of the dummy binding. */
+&mobicore {
+	trustonic,real-drv = <1>;
+};
