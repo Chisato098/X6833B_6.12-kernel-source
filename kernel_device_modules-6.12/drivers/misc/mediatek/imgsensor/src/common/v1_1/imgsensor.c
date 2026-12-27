@@ -13,6 +13,10 @@
 #include <linux/init.h>
 #include <linux/types.h>
 
+#ifdef MTK_TRANCAM_PROFILE
+#include <trancam_elapsedtime.h>
+#endif
+
 #ifdef CONFIG_OF
 /* device tree */
 #include <linux/of.h>
@@ -86,15 +90,20 @@ static MUINT32 s_is_kg_resource_locked_skip = 0;
 /******************************************************************************
  * Profiling
  ******************************************************************************/
-#define IMGSENSOR_PROF 1
-#if IMGSENSOR_PROF
-void IMGSENSOR_PROFILE_INIT(struct timespec64 *ptv)
+static void imgsensor_profile_init(struct timespec64 *ptv)
 {
+#ifdef MTK_TRANCAM_PROFILE
+	perf_elapsedtime_init_fp(ptv);
+#else
 	ktime_get_real_ts64(ptv);
+#endif
 }
 
-void IMGSENSOR_PROFILE(struct timespec64 *ptv, char *tag)
+static void imgsensor_profile(struct timespec64 *ptv, char *tag, int index)
 {
+#ifdef MTK_TRANCAM_PROFILE
+	perf_elapsedtime_fp(ptv, tag, index);
+#else
 	struct timespec64 now, diff;
 
 	ktime_get_real_ts64(&now);
@@ -102,17 +111,8 @@ void IMGSENSOR_PROFILE(struct timespec64 *ptv, char *tag)
 
 	PK_INFO("[%s]Profile = %llu ns[about %lld ms]",
 		tag, timespec64_to_ns(&diff), timespec64_to_ns(&diff)/1000000 + 1);
-}
-
-#else
-void IMGSENSOR_PROFILE_INIT(struct timespec64 *ptv)
-{
-}
-
-void IMGSENSOR_PROFILE(struct timespec64 *ptv, char *tag)
-{
-}
 #endif
+}
 
 /******************************************************************************
  * sensor function adapter
@@ -173,6 +173,7 @@ static void imgsensor_mutex_unlock(struct IMGSENSOR_SENSOR_INST *psensor_inst)
 
 MINT32 imgsensor_sensor_open(struct IMGSENSOR_SENSOR *psensor)
 {
+	struct timespec64 start;
 	MINT32 ret = ERROR_NONE;
 #if defined(CONFIG_MTK_CAM_SECURE_I2C)
 	MINT32 ret_sec = ERROR_NONE;
@@ -201,7 +202,7 @@ MINT32 imgsensor_sensor_open(struct IMGSENSOR_SENSOR *psensor)
 	if (psensor_func && psensor_func->SensorOpen && psensor_inst) {
 
 		/* turn on power */
-		IMGSENSOR_PROFILE_INIT(&psensor_inst->profile_time);
+		imgsensor_profile_init(&start);
 
 		ret = imgsensor_hw_power(&pimgsensor->hw,
 				psensor,
@@ -215,8 +216,7 @@ MINT32 imgsensor_sensor_open(struct IMGSENSOR_SENSOR *psensor)
 		//set_sensor_id
 		imgsensor_set_sensor_id(psensor);
 
-		IMGSENSOR_PROFILE(&psensor_inst->profile_time,
-			"kdCISModulePowerOn");
+		imgsensor_profile(&start, "kdCISModulePowerOn", psensor_inst->sensor_idx);
 
 		imgsensor_mutex_lock(psensor_inst);
 
@@ -280,7 +280,7 @@ MINT32 imgsensor_sensor_open(struct IMGSENSOR_SENSOR *psensor)
 		}
 #endif
 
-		IMGSENSOR_PROFILE(&psensor_inst->profile_time, "SensorOpen");
+		imgsensor_profile(&start, "SensorOpen", psensor_inst->sensor_idx);
 	}
 
 	IMGSENSOR_FUNCTION_EXIT();
@@ -378,6 +378,17 @@ imgsensor_sensor_feature_control(
 	if (psensor_func &&
 	    psensor_func->SensorFeatureControl &&
 	    psensor_inst) {
+#ifdef MTK_TRANCAM_PROFILE
+		struct timespec64 start;
+		char *tag = NULL;
+
+		if (FeatureId == SENSOR_FEATURE_SET_STREAMING_RESUME)
+			tag = "SensorStreamingOn";
+		else if (FeatureId == SENSOR_FEATURE_SET_STREAMING_SUSPEND)
+			tag = "SensorStreamingOff";
+		if (tag)
+			imgsensor_profile_init(&start);
+#endif
 
 		imgsensor_mutex_lock(psensor_inst);
 		if (FeatureId == SENSOR_FEATURE_GET_TEMPERATURE_VALUE &&
@@ -409,6 +420,10 @@ imgsensor_sensor_feature_control(
 			PK_PR_ERR("[%s]\n", __func__);
 
 		imgsensor_mutex_unlock(psensor_inst);
+#ifdef MTK_TRANCAM_PROFILE
+		if (tag)
+			imgsensor_profile(&start, tag, psensor_inst->sensor_idx);
+#endif
 	}
 
 	IMGSENSOR_FUNCTION_EXIT();
@@ -421,6 +436,7 @@ imgsensor_sensor_control(
 	struct IMGSENSOR_SENSOR *psensor,
 	enum MSDK_SCENARIO_ID_ENUM ScenarioId)
 {
+	struct timespec64 start;
 	MUINT32 ret = ERROR_NONE;
 #if defined(CONFIG_MTK_CAM_SECURE_I2C)
 	MINT32 ret_sec = ERROR_NONE;
@@ -438,7 +454,7 @@ imgsensor_sensor_control(
 	    psensor_func->SensorControl &&
 	    psensor_inst) {
 
-		IMGSENSOR_PROFILE_INIT(&psensor_inst->profile_time);
+		imgsensor_profile_init(&start);
 
 		imgsensor_mutex_lock(psensor_inst);
 
@@ -467,9 +483,7 @@ imgsensor_sensor_control(
 
 		imgsensor_mutex_unlock(psensor_inst);
 
-		IMGSENSOR_PROFILE(
-		    &psensor_inst->profile_time,
-		    "SensorControl");
+		imgsensor_profile(&start, "SensorControl", psensor_inst->sensor_idx);
 	}
 
 	IMGSENSOR_FUNCTION_EXIT();
@@ -479,6 +493,7 @@ imgsensor_sensor_control(
 
 MINT32 imgsensor_sensor_close(struct IMGSENSOR_SENSOR *psensor)
 {
+	struct timespec64 start;
 	MINT32 ret = ERROR_NONE;
 #if defined(CONFIG_MTK_CAM_SECURE_I2C)
 	MINT32 ret_sec = ERROR_NONE;
@@ -494,7 +509,7 @@ MINT32 imgsensor_sensor_close(struct IMGSENSOR_SENSOR *psensor)
 	    psensor_func->SensorClose &&
 	    psensor_inst) {
 
-		IMGSENSOR_PROFILE_INIT(&psensor_inst->profile_time);
+		imgsensor_profile_init(&start);
 
 		imgsensor_mutex_lock(psensor_inst);
 
@@ -528,7 +543,7 @@ MINT32 imgsensor_sensor_close(struct IMGSENSOR_SENSOR *psensor)
 
 		imgsensor_mutex_unlock(psensor_inst);
 
-		IMGSENSOR_PROFILE(&psensor_inst->profile_time, "SensorClose");
+		imgsensor_profile(&start, "SensorClose", psensor_inst->sensor_idx);
 	}
 
 	IMGSENSOR_FUNCTION_EXIT();
@@ -622,6 +637,7 @@ static void imgsensor_set_sensor_id(struct IMGSENSOR_SENSOR *psensor)
  ******************************************************************************/
 static inline int imgsensor_check_is_alive(struct IMGSENSOR_SENSOR *psensor)
 {
+	struct timespec64 start;
 	MINT32 ret = ERROR_NONE;
 	UINT32 err = 0;
 	MUINT32 sensorID = 0;
@@ -629,7 +645,7 @@ static inline int imgsensor_check_is_alive(struct IMGSENSOR_SENSOR *psensor)
 	struct IMGSENSOR *pimgsensor = &gimgsensor;
 	struct IMGSENSOR_SENSOR_INST *psensor_inst = &psensor->inst;
 
-	IMGSENSOR_PROFILE_INIT(&psensor_inst->profile_time);
+	imgsensor_profile_init(&start);
 	ret = imgsensor_hw_power(&pimgsensor->hw,
 			psensor,
 			IMGSENSOR_HW_POWER_STATUS_ON);
@@ -653,7 +669,7 @@ static inline int imgsensor_check_is_alive(struct IMGSENSOR_SENSOR *psensor)
 	imgsensor_hw_power(&pimgsensor->hw,
 			psensor,
 			IMGSENSOR_HW_POWER_STATUS_OFF);
-	IMGSENSOR_PROFILE(&psensor_inst->profile_time, "CheckIsAlive");
+	imgsensor_profile(&start, "CheckIsAlive", psensor_inst->sensor_idx);
 
 	return err ? -EIO : err;
 }

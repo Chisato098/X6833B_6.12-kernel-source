@@ -2,6 +2,7 @@ load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 load("@mgk_info//:kernel_version.bzl", "kernel_version")
 load("//kernel_device_modules-6.12:lego.bzl", "lego_module_list")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "TRANCAM_DEFINES", "TRANCAM_DEPS")
 
 package(
     default_visibility = [
@@ -115,7 +116,7 @@ define_mgk_ddk_ko(
         ],
       },
     },
-    ko_deps = [
+    ko_deps = TRANCAM_DEPS + [
         "//kernel_device_modules-{}/drivers/clk/mediatek:clk-common".format(kernel_version),
     ] + ([
         "//kernel_device_modules-{}/drivers/misc/mediatek/cam_buckboost:cam_bb_max77816".format(kernel_version),
@@ -146,7 +147,7 @@ define_mgk_ddk_ko(
         "isp6s/camera_hw",
         "isp6s/seninf",
     ],
-    local_defines = [
+    local_defines = TRANCAM_DEFINES + [
         # "SENSOR_PARALLEISM",
         "NO_I2C_MTK",
         "NO_CLK_METER",

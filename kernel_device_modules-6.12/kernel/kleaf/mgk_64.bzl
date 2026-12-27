@@ -5012,6 +5012,7 @@ def _x6833b_board_modules():
             "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv_recovery".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/rhi:tran_rhi".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/misc/transsion/camera:trancam_driver_elapsedtime".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:ccci_md_clk".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:ccci_rtc".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/pmsr:spmtwam".format(kernel_version),

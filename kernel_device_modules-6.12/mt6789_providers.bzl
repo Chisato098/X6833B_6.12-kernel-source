@@ -35,3 +35,9 @@ KBASE_DEFINES = ["MALI_NO_MGM_PRELOAD"] if _X6833B else []
 # X6833B uses the MT6366 clock buffer child of the mt6397 MFD. The MT6685
 # and MT6687 PMIC drivers are absent from this board's boot ramdisk.
 CLKBUF_DEFINES = ["MTK_CLKBUF_MT6397_ONLY"] if _X6833B else []
+
+# The X6833B camera and all five VCM instances use the same timer provider.
+TRANCAM_DEFINES = ["MTK_TRANCAM_PROFILE"] if _X6833B else []
+TRANCAM_DEPS = [
+    "//kernel_device_modules-{}/drivers/misc/transsion/camera:trancam_driver_elapsedtime".format(kernel_version),
+] if _X6833B else []

@@ -16,6 +16,9 @@
 #include <linux/fs.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#ifdef MTK_TRANCAM_PROFILE
+#include <trancam_elapsedtime.h>
+#endif
 #include <linux/platform_device.h>
 #include <linux/uaccess.h>
 #ifdef CONFIG_COMPAT
@@ -449,6 +452,11 @@ static int AF_Open(struct inode *a_pstInode, struct file *a_pstFile)
 /* Q1 : Try release multiple times. */
 static int AF_Release(struct inode *a_pstInode, struct file *a_pstFile)
 {
+#ifdef MTK_TRANCAM_PROFILE
+	struct timespec64 start;
+
+	perf_elapsedtime_init_fp(&start);
+#endif
 	LOG_INF("Start\n");
 
 	if (g_pstAF_CurDrv) {
@@ -477,6 +485,9 @@ static int AF_Release(struct inode *a_pstInode, struct file *a_pstFile)
 	/* ------------------------- */
 
 	LOG_INF("End\n");
+#ifdef MTK_TRANCAM_PROFILE
+	perf_elapsedtime_fp(&start, "AF_Release", 1);
+#endif
 
 	return 0;
 }
