@@ -5,7 +5,7 @@ This branch starts at `RapStuff/android_kernel_tecno_mt6789@53dbd6ba4b2c635a96ec
 | KJ7 reference | X6833B adaptation |
 | --- | --- |
 | `94114ef76746` (board DTBO) | `x6833b_dtbo.dts` targets the MT6789 6.12 base and adds the X6833B AW36515 I²C and pinctrl nodes. |
-| `a67d2deac9f6` (fuel gauge) | `x6833b_gauge.dtsi` uses the profiles from the X6833B `vendor_boot` DTB, preserving the 6.12 gauge's binding and phandles. |
+| `a67d2deac9f6` (fuel gauge) | `x6833b_gauge.dtsi` uses the profiles from the X6833B `vendor_boot` DTB, preserving the 6.12 gauge's binding and phandles. The generator emits lowercase, hyphenated properties so they replace the MT6789 defaults that the 6.12 driver reads first. `check-dt.sh` verifies the effective values against stock when given the original DTB. The profile update leaves module loading and charging policy unchanged. |
 | `bd561bfbc3dd` (GKI fragment and board identification) | The development workflow uses `x6833b_ci.fragment` and sets `model-external-name` to `Infinix X6833B`. The workflow disables KernelSU and uses its own development configuration. |
 | `d7a2f3f55dde` and `53dbd6ba4b2c` (KJ7 cameras) | The branch retains the KJ7 history. X6833B's sensor list, power sequences and EEPROM integration still need a device-specific port. |
 

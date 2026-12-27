@@ -28,7 +28,7 @@ gauge=$(fdtget "$merged" /__symbols__ mtk_gauge)
 [[ $(fdtget "$merged" "$odm/flashlight" compatible) == mediatek,flashlight_core ]]
 [[ $(fdtget "$merged" "$odm/flashlights_aw36515" status) == okay ]]
 [[ $(fdtget -t x "$merged" "$i2c/strobe_main@63" reg) == 63 ]]
-[[ $(fdtget -t x "$merged" "$gauge" ACTIVE_TABLE) == 5 ]]
+[[ $(fdtget -t x "$merged" "$gauge" active-table) == 5 ]]
 ufs=/soc/ufshci@11270000
 
 phandle() {
@@ -202,6 +202,7 @@ check_peripherals "$merged" merged
 if [[ -n $stock ]]; then
     python3 "$root/x6833b/gauge-source.py" "$stock" > "$tmp/stock-gauge.dtsi"
     cmp "$tmp/stock-gauge.dtsi" "$dts/mediatek/x6833b_gauge.dtsi"
+    python3 "$root/x6833b/gauge-source.py" "$stock" --check "$merged"
     check_ufs "$stock"
 fi
 if [[ -n $running ]]; then
