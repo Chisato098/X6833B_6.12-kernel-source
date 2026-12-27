@@ -37,6 +37,10 @@ The stock base and running V908 and 115SP08 trees select `trustonic,real-drv = <
 
 Without the cell, the GPL-2.0 Kinibi 510 driver in `kernel_device_modules-6.12/drivers/tee/gud/510/MobiCoreDriver/main.c` returns success in dummy mode before registering either character device. With it, loading the driver can contact the OEM secure world. On the physical path `__mcp_get_version()` in `mcp.c` reads MCI from the secure-world response, then sets NWd from the local driver API in `public/mc_user.h`. The driver expects MCI 1.9 and reports NWd 9.0. Hardware validation also requires both Trustonic devices, a matching daemon and registry, and authenticated KeyMint and Gatekeeper operation. Do not combine this development DT with a recovery that can reformat secure storage or modify the persistent registry during testing. No daemon, firmware, module load order, fstab or authentication policy is supplied or changed by this binding.
 
+### Transsion vendor interfaces
+
+`tnek.ko` provides the `/dev/tnek` event queue for the TNE vendor service. The source adapts the [GPL-2.0-only X6871 reconstruction](https://github.com/ramabondanp/alps-kernel_device_modules/tree/701c96fc85841ce37b66dade93104088e3b037e5/drivers/misc/transsion/tnek) to the X6833B V908 record: 1000 bytes, type at offset 32, PID at 40 and data at 44. In the HiOS 16.3 reference vendor, `vendor.tne@1.0-service` reads 1000 bytes and `libtnev.so` writes 1000. Only the six V908 exports are provided. There is no DT binding or firmware dependency. The module requires the vendor device permissions and SELinux policy. Synthetic QEMU tests cover the record layout, nine-entry FIFO, poll, blocking and non-blocking reads, and reload. Hardware testing with the active vendor is still required. The event queue is independent of Trustonic transport and user authentication.
+
 ### Remaining hardware validation
 
 The X6833B peripherals below still need integration and hardware validation. A successful workflow run produces development artifacts; they are unsuitable for flashing to either slot.

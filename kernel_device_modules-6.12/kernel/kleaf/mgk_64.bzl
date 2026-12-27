@@ -5002,6 +5002,7 @@ def _x6833b_board_modules():
             "//x6833b-board/flashlight/flashlights-aw36515:flashlights-aw36515",
             "//x6833b-board/nfc/pn553:nfc_i2c",
             "//x6833b-board/touchscreen/x6833b:x6833b-nvt",
+            "//kernel_device_modules-{}/drivers/misc/transsion/tnek:tnek".format(kernel_version),
             # X6833B has two foursemi,fs15xx amplifiers on its I2C bus.
             "//kernel_device_modules-{}/sound/soc/codecs/fs1599:snd-soc-fs1599".format(kernel_version),
         ])
