@@ -5,6 +5,7 @@
 
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "TRUSTED_MEM_SUBMODULES")
 load("@mgk_info//:kernel_version.bzl", "kernel_version")
 load("config.bzl", "ffa_config", "tmem_config", "tmem_ffa_config")
 
@@ -212,10 +213,7 @@ filegroup(
 define_mgk_ddk_ko(
 	name = "trusted_mem",
 	module_type = "main",
-	ko_deps = [
-		":tmem",
-		":tmem_ffa",
-	],
+	ko_deps = TRUSTED_MEM_SUBMODULES,
 )
 
 define_mgk_ddk_ko(

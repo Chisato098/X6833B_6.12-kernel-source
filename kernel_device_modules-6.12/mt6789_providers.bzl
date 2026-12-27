@@ -17,3 +17,7 @@ DEVAPC_CALLBACK_PROVIDER = "//kernel_device_modules-{}/drivers/soc/mediatek/deva
     kernel_version,
     "" if _X6833B else "-legacy",
 )
+
+# MT6789 uses the carveout implementation. Without ARM_FFA_TRANSPORT the
+# alternate target also builds the carveout code and exports the same API.
+TRUSTED_MEM_SUBMODULES = [":tmem"] if _X6833B else [":tmem", ":tmem_ffa"]
