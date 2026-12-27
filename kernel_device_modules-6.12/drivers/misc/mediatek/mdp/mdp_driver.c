@@ -56,6 +56,7 @@ static const struct of_device_id cmdq_of_ids[] = {
 static dev_t gMdpDevNo;
 static struct cdev *gMdpCDev;
 static struct class *gMDPClass;
+static bool mdp_sync_registered;
 
 static int cmdq_open(struct inode *pInode, struct file *pFile)
 {
@@ -1277,12 +1278,14 @@ static int __init cmdq_init(void)
 	status = platform_driver_register(&gCmdqDriver);
 	if (status != 0) {
 		CMDQ_ERR("Failed to register the CMDQ driver(%d)\n", status);
-		return -ENODEV;
+		memset(&mdp_funcs, 0, sizeof(mdp_funcs));
+		return status;
 	}
 
 	mdpsyscon_init();
 	cmdq_core_late_init();
 	status = mdp_sync_device_init();
+	mdp_sync_registered = !status;
 	if (status != 0)
 		CMDQ_ERR("fence init fail:%d\n", status);
 
@@ -1297,19 +1300,20 @@ static void __exit cmdq_exit(void)
 
 	CMDQ_LOG("MDP driver exit begin\n");
 
-	device_destroy(gMDPClass, gMdpDevNo);
-
-	class_destroy(gMDPClass);
-
-	cdev_del(gMdpCDev);
-
-	gMdpCDev = NULL;
-
-	unregister_chrdev_region(gMdpDevNo, 1);
-
+	if (mdp_sync_registered)
+		mdp_sync_device_exit();
 	platform_driver_unregister(&gCmdqDriver);
 
-	/* register pm notifier */
+	/* A registered driver may never have matched a device. */
+	if (!gMdpCDev)
+		goto unlink;
+
+	device_destroy(gMDPClass, gMdpDevNo);
+	class_destroy(gMDPClass);
+	cdev_del(gMdpCDev);
+	gMdpCDev = NULL;
+	unregister_chrdev_region(gMdpDevNo, 1);
+
 	status = unregister_pm_notifier(&cmdq_pm_notifier_block);
 	if (status != 0) {
 		/* Failed to unregister_pm_notifier */
@@ -1328,7 +1332,9 @@ static void __exit cmdq_exit(void)
 
 	/* De-Initialize cmdq dev related data */
 	cmdq_dev_deinit();
+unlink:
 	mdpsyscon_deinit();
+	memset(&mdp_funcs, 0, sizeof(mdp_funcs));
 
 	CMDQ_LOG("MDP driver exit end\n");
 }

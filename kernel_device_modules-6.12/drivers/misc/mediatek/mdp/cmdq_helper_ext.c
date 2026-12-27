@@ -26,6 +26,9 @@
 #include "cmdq_virtual.h"
 #include "cmdq_reg.h"
 #include "mdp_common.h"
+#ifdef CMDQ_MDP_MT6789_GROUPS
+#include "mdp_engine_mt6789.h"
+#endif
 #if IS_ENABLED(CONFIG_MMPROFILE)
 #include "cmdq_mmp.h"
 #endif
@@ -301,17 +304,21 @@ static void cmdq_core_destroy_thread_work_queue(void)
 
 void cmdq_core_deinit_group_cb(void)
 {
-	memset(&cmdq_group_cb, 0x0, sizeof(cmdq_group_cb));
+#ifdef CMDQ_MDP_MT6789_GROUPS
+	/* DIP owns its ISP clock, reset, dump and debug callbacks. */
+	memset(&cmdq_group_cb[CMDQ_GROUP_MDP], 0, sizeof(*cmdq_group_cb));
+	cmdq_group_cb[CMDQ_GROUP_ISP].beginTask = NULL;
+	cmdq_group_cb[CMDQ_GROUP_ISP].endTask = NULL;
+#else
+	cmdq_group_cb = NULL;
 	memset(&cmdq_debug_cb, 0x0, sizeof(cmdq_debug_cb));
+#endif
 }
 
 static bool cmdq_core_is_valid_group(u32 engGroup)
 {
-	/* check range */
-	if (engGroup >= cmdq_mdp_get_func()->getGroupMax())
-		return false;
-
-	return true;
+	return cmdq_group_cb && cmdq_mdp_get_func()->getGroupMax &&
+		engGroup < cmdq_mdp_get_func()->getGroupMax();
 }
 
 s32 cmdqCoreRegisterDispatchModCB(
@@ -4759,8 +4766,10 @@ void cmdq_core_initialize(void)
 
 	atomic_set(&cmdq_thread_usage, 0);
 
+#ifndef CMDQ_MDP_MT6789_GROUPS
 	cmdq_group_cb = kcalloc(cmdq_mdp_get_func()->getGroupMax(),
 		sizeof(struct CmdqCBkStruct), GFP_KERNEL);
+#endif
 
 	cmdq_wait_queue = kcalloc(max_thread_count, sizeof(*cmdq_wait_queue),
 		GFP_KERNEL);

@@ -3,6 +3,8 @@ load("@mgk_info//:kernel_version.bzl","kernel_version")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 load("@mgk_info//:dict.bzl", "DEFCONFIG_OVERLAYS",)
 
+_mt6789_groups = ["CMDQ_MDP_MT6789_GROUPS"] if "x6833b_mt6789_overlay.config" in DEFCONFIG_OVERLAYS.split(" ") else []
+
 package(
     default_visibility = [
         "//visibility:public",
@@ -83,7 +85,7 @@ define_mgk_ddk_ko(
         "//kernel_device_modules-{}/drivers/soc/mediatek/mmdvfs:mtk-mmdvfs-v5".format(kernel_version),
     ] if "entry_level.config" not in DEFCONFIG_OVERLAYS else []),
 
-    local_defines = select({
+    local_defines = _mt6789_groups + select({
             "//conditions:default": [],
     }) + [
         "MET_USER_EVENT_SUPPORT",
@@ -195,7 +197,7 @@ platforms = [
         "//kernel_device_modules-{}/drivers/soc/mediatek/mmdvfs:mtk-mmdvfs-v5".format(kernel_version),
     ] if "entry_level.config" not in DEFCONFIG_OVERLAYS else []),
 
-    local_defines = select({
+    local_defines = (_mt6789_groups if p == "mt6789" else []) + select({
             "//conditions:default": [],
     }) + [
         "MET_USER_EVENT_SUPPORT",

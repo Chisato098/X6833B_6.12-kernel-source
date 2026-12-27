@@ -8,10 +8,22 @@
 #include "cmdq_helper_ext.h"
 #include "mdp_common.h"
 #include <cmdq-util.h>
+#ifdef CMDQ_MDP_MT6789_GROUPS
+#include "mdp_engine_mt6789.h"
+#endif
 
 struct ContextStruct cmdq_ctx; /* cmdq driver context */
 EXPORT_SYMBOL(cmdq_ctx);
+#ifdef CMDQ_MDP_MT6789_GROUPS
+/*
+ * The ISP registers from module_init, independently of the MDP probe.
+ * Keep its callbacks in the helper that both drivers depend on.
+ */
+static struct CmdqCBkStruct mt6789_groups[CMDQ_MAX_GROUP_COUNT];
+struct CmdqCBkStruct *cmdq_group_cb = mt6789_groups;
+#else
 struct CmdqCBkStruct *cmdq_group_cb;
+#endif
 EXPORT_SYMBOL(cmdq_group_cb);
 struct CmdqDebugCBkStruct cmdq_debug_cb;
 EXPORT_SYMBOL(cmdq_debug_cb);
@@ -27,11 +39,12 @@ static struct cmdqMDPFuncStruct *cmdq_mdp_get_func_priv(void)
 
 static bool cmdq_core_is_valid_group_priv(u32 engGroup)
 {
-	/* check range */
-	if (engGroup >= cmdq_mdp_get_func_priv()->getGroupMax())
-		return false;
-
-	return true;
+#ifdef CMDQ_MDP_MT6789_GROUPS
+	return engGroup < ARRAY_SIZE(mt6789_groups);
+#else
+	return cmdq_group_cb && mdp_funcs.getGroupMax &&
+		engGroup < mdp_funcs.getGroupMax();
+#endif
 }
 
 bool cmdq_core_should_print_msg(void)
@@ -44,13 +57,21 @@ EXPORT_SYMBOL(cmdq_core_should_print_msg);
 
 u32 mdp_get_group_isp(void)
 {
-	return cmdq_mdp_get_func_priv()->getGroupIsp();
+#ifdef CMDQ_MDP_MT6789_GROUPS
+	return CMDQ_GROUP_ISP;
+#else
+	return mdp_funcs.getGroupIsp ? mdp_funcs.getGroupIsp() : U32_MAX;
+#endif
 }
 EXPORT_SYMBOL(mdp_get_group_isp);
 
 u32 mdp_get_group_wpe(void)
 {
-	return cmdq_mdp_get_func_priv()->getGroupWpe();
+#ifdef CMDQ_MDP_MT6789_GROUPS
+	return CMDQ_GROUP_WPE;
+#else
+	return mdp_funcs.getGroupWpe ? mdp_funcs.getGroupWpe() : U32_MAX;
+#endif
 }
 EXPORT_SYMBOL(mdp_get_group_wpe);
 

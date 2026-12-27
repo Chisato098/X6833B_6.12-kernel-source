@@ -10,6 +10,7 @@
 #include <linux/sync_file.h>
 #include <linux/debugfs.h>
 #include <linux/miscdevice.h>
+#include <linux/module.h>
 #include <linux/kallsyms.h>
 //#include "sync_debug.h"
 
@@ -448,6 +449,7 @@ static long mdp_sync_ioctl(struct file *file, unsigned int cmd,
 }
 
 const struct file_operations mdp_sync_fops = {
+	.owner          = THIS_MODULE,
 	.open           = mdp_sync_open,
 	.release        = mdp_sync_release,
 	.unlocked_ioctl = mdp_sync_ioctl,
@@ -464,6 +466,11 @@ static struct miscdevice mdp_sync_dev = {
 int mdp_sync_device_init(void)
 {
 	return misc_register(&mdp_sync_dev);
+}
+
+void mdp_sync_device_exit(void)
+{
+	misc_deregister(&mdp_sync_dev);
 }
 
 MODULE_LICENSE("GPL");
