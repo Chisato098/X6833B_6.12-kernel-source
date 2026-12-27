@@ -1,6 +1,8 @@
 /dts-v1/;
 /plugin/;
 
+#include <dt-bindings/gpio/gpio.h>
+
 /* Initial X6833B overlay, derived from the V908 partition device trees. */
 &{/} {
 	model-external-name = "Infinix X6833B";
@@ -9,6 +11,10 @@
 /* V908 uses UFS for internal storage. Leave the SD controller available. */
 &mmc0 {
 	status = "disabled";
+};
+
+&mmc1 {
+	cd-gpios = <&pio 7 GPIO_ACTIVE_HIGH>;
 };
 
 &mt6358_vemc_reg {

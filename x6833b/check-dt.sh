@@ -72,9 +72,18 @@ check_ufs() {
 }
 
 check_storage_hosts() {
-    local dtb=$1
+    local dtb=$1 sd=/soc/mmc@11240000 pio
+    pio=$(fdtget -t x "$dtb" /soc/pinctrl phandle)
     [[ $(fdtget "$dtb" /soc/mmc@11230000 status) == disabled ]]
-    [[ $(fdtget "$dtb" /soc/mmc@11240000 status) == okay ]]
+    [[ $(fdtget "$dtb" "$sd" status) == okay ]]
+    [[ $(fdtget -t x "$dtb" "$sd" cd-gpios) == "$pio 7 0" ]] || {
+        echo "$dtb: expected active-high GPIO7 for SD card detect" >&2
+        return 1
+    }
+    if fdtget "$dtb" "$sd" cd-inverted >/dev/null 2>&1; then
+        echo "$dtb: unexpected cd-inverted on the SD host" >&2
+        return 1
+    fi
 }
 
 check_peripherals() {
