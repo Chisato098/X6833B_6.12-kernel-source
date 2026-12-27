@@ -2754,6 +2754,21 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		msdc_set_mclk(host, ios->timing, ios->clock);
 }
 #else
+#ifdef MTK_MMC_MT6789_SD_SLOT
+static int msdc_register_vmmc_notifier(struct msdc_host *host,
+				      struct regulator *vmmc)
+{
+	int ret;
+
+	if (host->vmmc_notifier_registered)
+		return 0;
+	ret = devm_regulator_register_notifier(vmmc, &host->sd_oc.nb);
+	if (!ret)
+		host->vmmc_notifier_registered = true;
+	return ret;
+}
+#endif
+
 static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 {
 	struct msdc_host *host = mmc_priv(mmc);
@@ -2777,8 +2792,12 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 			 * so add delay to avoid false alarm when vmmc power up
 			 */
 			mdelay(3);
+#ifdef MTK_MMC_MT6789_SD_SLOT
+			ret = msdc_register_vmmc_notifier(host, mmc->supply.vmmc);
+#else
 			ret = devm_regulator_register_notifier(mmc->supply.vmmc,
 				&host->sd_oc.nb);
+#endif
 			if (ret) {
 				dev_info(host->dev, "Failed to register vmmc nb!\n");
 				return;
@@ -2822,8 +2841,17 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 			dev_info(host->dev, "vmmc is null, not set!\n");
 			break;
 		}
+#ifdef MTK_MMC_MT6789_SD_SLOT
+		/* The first scan of an empty slot can go directly to POWER_OFF. */
+		if (host->vmmc_notifier_registered) {
+			devm_regulator_unregister_notifier(mmc->supply.vmmc,
+				&host->sd_oc.nb);
+			host->vmmc_notifier_registered = false;
+		}
+#else
 		devm_regulator_unregister_notifier(mmc->supply.vmmc,
 			&host->sd_oc.nb);
+#endif
 		if (!IS_ERR(mmc->supply.vmmc))
 			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, 0);
 
@@ -3547,7 +3575,18 @@ static int msdc_get_cd(struct mmc_host *mmc)
 		host->card_inserted = 1;
 		goto end;
 	} else if (!host->internal_cd) {
+#ifdef MTK_MMC_MT6789_SD_SLOT
+		val = mmc_gpio_get_cd(mmc);
+		if (val < 0)
+			dev_warn_ratelimited(host->dev, "SD card-detect GPIO read failed: %d\n", val);
+		if (!host->cd_reported || mmc->trigger_card_event) {
+			dev_info(host->dev, "SD card-detect GPIO: %d (1=present, 0=absent)\n", val);
+			host->cd_reported = true;
+		}
+		host->card_inserted = val > 0;
+#else
 		host->card_inserted = mmc_gpio_get_cd(mmc);
+#endif
 	} else {
 		val = readl(host->base + MSDC_PS) & MSDC_PS_CDSTS;
 		if (mmc->caps2 & MMC_CAP2_CD_ACTIVE_HIGH)
@@ -4987,6 +5026,10 @@ static void msdc_drv_remove(struct platform_device *pdev)
 	cpuhp_state_remove_instance_nocalls(host->cpuhp_state, &host->cpuhp_node);
 	cpuhp_remove_multi_state(host->cpuhp_state);
 
+#ifdef MTK_MMC_MT6789_SD_SLOT
+	/* Prevent regulator events from queuing work during host teardown. */
+	disable_work_sync(&host->sd_oc.work);
+#endif
 	platform_set_drvdata(pdev, NULL);
 	mmc_remove_host(mmc);
 	msdc_deinit_hw(host);

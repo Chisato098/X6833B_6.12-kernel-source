@@ -628,6 +628,10 @@ struct msdc_host {
 	u32 src_clk_freq;	/* source clock frequency */
 	unsigned char timing;
 	bool vqmmc_enabled;
+#ifdef MTK_MMC_MT6789_SD_SLOT
+	bool vmmc_notifier_registered;
+	bool cd_reported;
+#endif
 	u32 latch_ck;
 	u32 hs400_ds_delay;
 	u32 hs400_ds_dly3;
