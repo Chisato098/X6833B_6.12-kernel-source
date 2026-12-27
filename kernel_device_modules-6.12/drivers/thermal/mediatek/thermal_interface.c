@@ -30,7 +30,11 @@
 #include <linux/suspend.h>
 #include <linux/io.h>
 #if IS_ENABLED(CONFIG_MTK_GPUFREQ_V2)
+#if IS_ENABLED(CONFIG_MTK_GPU_LEGACY)
+#include "gpufreq_v2_legacy.h"
+#else
 #include "gpufreq_v2.h"
+#endif
 #endif
 #include "vtskin_temp.h"
 #include "thermal_interface.h"
