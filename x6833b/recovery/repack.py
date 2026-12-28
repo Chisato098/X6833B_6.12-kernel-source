@@ -13,7 +13,9 @@ from update import update
 
 BASE = '1d22bd51fbfe4cda1268dec35fe95a7a69031324181ec94824e68b508cb5c3fa'
 SALT = '7b2195438b0b87fb86cb7d31dfd63387add120c1eed7058069ca111223cd3fba'
-SCRIPTS = ('fox-system', 'fox-vendor', 'fox-stage', 'cek', 'init.custom.rc')
+SCRIPTS = ('fox-system', 'fox-vendor', 'fox-stage', 'cek', 'init.custom.rc',
+           'first_stage_ramdisk/fstab.mt6789')
+ADDED = ('fox-lp', 'fox-menu')
 PAGE = 4096
 
 
@@ -87,19 +89,22 @@ def rebuild(cpio, tools):
             changes[name] = (tools / name).read_bytes()
         if name == 'TRAILER!!!':
             require(fields[0] == 4141, 'entry count')
-            changes['fox-lp'] = (tools / 'fox-lp').read_bytes()
-            result.extend(entry('fox-lp', [4142, 0o100700, 0, 0, 1] + [0] * 8, changes['fox-lp']))
+            for inode, helper in enumerate(ADDED, start=4142):
+                changes[helper] = (tools / helper).read_bytes()
+                result.extend(entry(helper, [inode, 0o100700, 0, 0, 1] + [0] * 8, changes[helper]))
         result.extend(entry(name, fields, changes[name]) if name in changes else raw)
-    require(set(changes) == set(SCRIPTS) | {'fox-lp', 'fox-view'}, 'replacement set')
+    require(set(changes) == set(SCRIPTS) | set(ADDED) | {'fox-view'}, 'replacement set')
     return pad(bytes(result), 512), changes
 
 
 def verify_records(original, current, changes):
     source = iter(records(original))
     total = unchanged = 0
+    added = set()
     for name, fields, data, raw in records(current):
-        if name == 'fox-lp':
+        if name in ADDED:
             require(fields[1:5] == [0o100700, 0, 0, 1] and data == changes[name], 'new helper')
+            added.add(name)
             continue
         prev, old, _, orig_raw = next(source)
         require(prev == name and fields[:6] == old[:6] and fields[7:] == old[7:], 'metadata: ' + name)
@@ -112,8 +117,9 @@ def verify_records(original, current, changes):
         else:
             require(raw == orig_raw, 'unexpected modification: ' + name)
             unchanged += 1
-    require(next(source, None) is None and total == 4140 and unchanged == 4134, 'record count')
-    print(f'newc: {total} original entries, {unchanged} byte-identical, 6 replaced, 1 added')
+    require(next(source, None) is None and total == 4140 and unchanged == 4133 and
+            added == set(ADDED), 'record count')
+    print(f'newc: {total} original entries, {unchanged} byte-identical, 7 replaced, 2 added')
 
 
 def decode(blob):

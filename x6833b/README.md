@@ -31,9 +31,16 @@ The [recovery tools](recovery/) rebuild the recovery fragment of a specific X683
 
 E1 validates the active `system_a` and `vendor_a` dm-linear extents against the actual UFS `super` capacity and checks the loop device number assigned by the kernel. It retains the ROM checks, OEM authentication services and 107 recovery modules. The device owner confirmed that E1 displayed internal storage and opened files. Export to the host still needs verification.
 
-The recovery exposes `/data` through a temporary snapshot with 256 MiB of RAM for changes. **Changes disappear on reboot.** Avoid installations, repairs, wipes and restores. Raw partition operations are outside the snapshot. For a status summary, run `adb shell sh /cek`.
+E2 keeps the E1 storage path. The first-stage logical filesystem types follow the [X6833B V898 fstab](https://gitlab.com/rama-firmware-dumps/infinix/Infinix-X6833B_dump/-/blob/e958d153f0aab17f293ce6033ffafaaac52eacde/vendor/etc/fstab.mt6789), including ext4 for both DLKM partitions. V898 is an XOS 14 reference. The [OrangeFox partition manager](https://gitlab.com/OrangeFox/bootable/recovery/-/blob/2e5cd2b65c81d294f96995618f7a687f5348dd3b/partitionmanager.cpp) also needs entries in its primary fstab stream to populate Mount. After the startup checks pass, `fox-menu` supplies read-only entries for eligible volumes:
 
-From the repository root on Linux x86-64, use Python 3.10+, Android NDK r26c, LZ4 1.10.0 and avbtool 1.3.0:
+- Vendor uses `/vendor_root` so `/vendor` remains available to the recovery services. Vendor DLKM, ODM DLKM and allowlisted `tr_*` entries use verified live mappings and the detected filesystem type.
+- `/metadata_ro` and `/persist_ro` are bind mounts. Unmounting them leaves the original OEM mounts in place. Cache (TranFS) uses `/tranfs` when its identity and filesystem match, preserving `/cache`.
+
+The menu was tested in QEMU with synthetic partitions. Verify E2 on hardware, including OEM authentication and file access. Run `adb shell sh /cek` to see registered mounts and their current state.
+
+The recovery exposes `/data` through a temporary snapshot with 256 MiB of RAM for changes. **Changes disappear on reboot.** Avoid installations, repairs, wipes and restores. Raw partition operations are outside the snapshot.
+
+Build E2 from the original D image. For E1, use the same input and the tools at commit `eba6efa25d99`. From the repository root on Linux x86-64, use Python 3.10+, Android NDK r26c, LZ4 1.10.0 and avbtool 1.3.0:
 
 ```sh
 export ANDROID_NDK_HOME=/path/to/android-ndk-r26c
@@ -49,6 +56,7 @@ sha256sum "$out/vendor_boot.img"
 | Paired `boot.img` (unchanged) | `1453369addb1d701dfb27df0476840e66f1ac2bad412d39635fc922691ccc3d0` |
 | D `vendor_boot.img` (required input) | `1d22bd51fbfe4cda1268dec35fe95a7a69031324181ec94824e68b508cb5c3fa` |
 | E1 `vendor_boot.img` | `23cb71dc94cb318f30a2588fb5393d2803eb0c6c989e78b8b9c9dd7cb1060064` |
+| E2 `vendor_boot.img` | `8cdfc76453fa739d43d8a6b52b13aea7acb58d313941f46f8ad89f73ae5adeaf` |
 
 ### MT6366 battery gauge in recovery
 
