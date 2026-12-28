@@ -31,7 +31,6 @@
 #include "mtk_btif_exp.h"
 
 #define BTIF_PORT_NR 1
-#define BTIF_USER_NAME_MAX_LEN 32
 
 /*-------------Register Defination Start ---------------*/
 #if defined(CONFIG_MTK_GMO_RAM_OPTIMIZE)
@@ -133,7 +132,7 @@ struct _mtk_btif_dma_ {
 					/*BTIF pointer to which DMA belongs */
 
 	enum _ENUM_BTIF_DIR_ dir;	/*DMA's direction: */
-	bool enable;		/*DMA enable or disable flag */
+	bool fifo_in_use;	/* set until APDMA confirms EN has cleared */
 
 	struct _MTK_DMA_INFO_STR_ *p_dma_info;	/*DMA's IRQ information */
 
@@ -180,7 +179,8 @@ struct _mtk_btif_ {
 
 	enum _ENUM_BTIF_STATE_ state;	/*BTIF state mechanism */
 	struct mutex state_mtx;	/*lock to BTIF state mechanism's state change */
-	struct mutex ops_mtx;	/*lock to BTIF's open and close */
+	struct mutex ops_mtx;	/* serializes probe, remove, open and close */
+	unsigned long user_id;
 
 	enum _ENUM_BTIF_MODE_ tx_mode;	/* BTIF Tx channel mode */
 	enum _ENUM_BTIF_MODE_ rx_mode;	/* BTIF Rx channel mode */
@@ -211,7 +211,8 @@ struct _mtk_btif_ {
 /*rx thread information*/
 	struct mutex rx_thread_mtx;
 	struct task_struct *p_task;
-	struct completion rx_comp;
+	wait_queue_head_t rx_wait;
+	atomic_t rx_pending;
 
 	struct _mtk_btif_setting_ *setting;	/*BTIF setting */
 
@@ -231,8 +232,6 @@ struct _mtk_btif_ {
 /*Log Rx data to buffer*/
 	struct _btif_log_queue_t_ rx_log;
 
-/* struct list_head *p_user_list; */
-	struct list_head user_list;
 /* get btif dev pointer*/
 	void *private_data;
 #if BTIF_DBG_SUPPORT
@@ -243,15 +242,10 @@ struct _mtk_btif_ {
 #endif
 };
 
-/*---------------------------------------------------------------------------*/
-struct _mtk_btif_user_ {
-	bool enable;		/*register its state */
-	struct list_head entry;	/*btif_user's bi-direction list table */
-	/*BTIF's user, static allocation */
-	char u_name[BTIF_USER_NAME_MAX_LEN];
-	unsigned long u_id;
-	struct _mtk_btif_ *p_btif;
-};
+int btif_disconnect_locked(struct _mtk_btif_ *port);
+#if BTIF_RXD_BE_BLOCKED_DETECT
+int btif_rxd_blocked(void);
+#endif
 
 /*---------------------------------------------------------------------------*/
 #define BBS_PTR(ptr, idx) ((ptr->p_buf) + idx)

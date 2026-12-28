@@ -8,41 +8,39 @@
 #endif
 #define DFT_TAG "MTK-BTIF-EXP"
 
-/*#include "mtk_btif_exp.h"*/
+#include <linux/cleanup.h>
+#include <linux/srcu.h>
 #include "mtk_btif.h"
 
 /*---------------------------------Function----------------------------------*/
 
-struct _mtk_btif_ *btif_exp_srh_id(unsigned long u_id)
-{
-	int index = 0;
-	struct _mtk_btif_ *p_btif = NULL;
-	struct list_head *p_list = NULL;
-	struct list_head *tmp = NULL;
-	struct _mtk_btif_user_ *p_user = NULL;
+/* The STP transport owns one port exclusively. A generation, rather than an
+ * allocation address, keeps stale handles invalid across a rebind. Calls
+ * can sleep and RX can call back into TX, so drain them with SRCU.
+ */
+static unsigned long next_id;
+DEFINE_STATIC_SRCU(btif_users);
+DEFINE_CLASS(btif_use, int, srcu_read_unlock(&btif_users, _T),
+	     srcu_read_lock(&btif_users), void);
 
-	for (index = 0; (index < BTIF_PORT_NR) && (p_btif == NULL); index++) {
-		p_list = &(g_btif[index].user_list);
-		list_for_each(tmp, p_list) {
-			p_user = container_of(tmp,
-					      struct _mtk_btif_user_,
-					      entry);
-			if (u_id == p_user->u_id) {
-				p_btif = p_user->p_btif;
-				BTIF_DBG_FUNC
-				    ("BTIF's user id(%lu), p_btif(0x%p)\n",
-				     p_user->u_id, p_btif);
-				break;
-			}
-		}
-	}
-	if (p_btif == NULL) {
-		BTIF_INFO_FUNC
-		    ("no btif structure found for BTIF's user id(0x%lx)\n",
-		     u_id);
-	}
-	return p_btif;
+static struct _mtk_btif_ *btif_exp_srh_id(unsigned long u_id)
+{
+	struct _mtk_btif_ *port = &g_btif[0];
+
+	/* Pair with open: observe the initialized port before dereferencing it. */
+	return u_id && u_id == smp_load_acquire(&port->user_id) ? port : NULL;
 }
+
+#if BTIF_RXD_BE_BLOCKED_DETECT
+int mtk_btif_rxd_be_blocked_flag_get(void)
+{
+	CLASS(btif_use, idx)();
+
+	/* The ID also publishes the RX buffer to callers without a handle. */
+	return smp_load_acquire(&g_btif[0].user_id) ? btif_rxd_blocked() : 0;
+}
+EXPORT_SYMBOL(mtk_btif_rxd_be_blocked_flag_get);
+#endif
 
 /*-----Normal Mode API declearation-------*/
 
@@ -60,8 +58,7 @@ struct _mtk_btif_ *btif_exp_srh_id(unsigned long u_id)
  *                    to access
  *  p_id            [IN] BTIF's user id will be put to this address
  * RETURNS
- *  int  0 = BTIF module initialization fail;
- *       negative = BTIF module initialization success
+ *  int  0 = success, negative = failure
  *       if open success, value p_id will be the only identifier
  *       for user to access BTIF's other operations
  *       including read/write/dpidle_ctrl/rx_cb_retister
@@ -69,83 +66,46 @@ struct _mtk_btif_ *btif_exp_srh_id(unsigned long u_id)
  *****************************************************************************/
 int mtk_wcn_btif_open(char *p_owner, unsigned long *p_id)
 {
-	int i_ret = -1;
-	unsigned int index = 0;
-	struct _mtk_btif_user_ *p_new_user = NULL;
-	struct _mtk_btif_ *p_btif = &g_btif[index];
-	struct list_head *p_user_list = &(p_btif->user_list);
+	struct _mtk_btif_ *port = &g_btif[0];
+	int ret;
 
-	BTIF_DBG_FUNC("++");
-	BTIF_DBG_FUNC("p_btif(0x%p)\n", p_btif);
-
-	if (mutex_lock_killable(&(p_btif->ops_mtx))) {
-		BTIF_ERR_FUNC("mutex_lock_killable return failed\n");
-		return E_BTIF_INTR;
-	}
-	if ((p_owner == NULL) || (p_id == NULL)) {
-		if (p_id)
-			*p_id = 0;
-		BTIF_ERR_FUNC("parameter invalid, p_owner(0x%p), p_id(0x%p)\n",
-			      p_owner, p_id);
-		BTIF_MUTEX_UNLOCK(&(p_btif->ops_mtx));
+	if (!p_id)
 		return E_BTIF_INVAL_PARAM;
-	}
-
-/*check if btif is already opened or not, if yes, just return fail*/
-	if (!list_empty(p_user_list)) {
-		struct list_head *pos = NULL;
-		struct _mtk_btif_user_ *p_user = NULL;
-
-		BTIF_ERR_FUNC("BTIF's user list is not empty\n");
-		list_for_each(pos, p_user_list) {
-			p_user = container_of(pos,
-					      struct _mtk_btif_user_,
-					      entry);
-			BTIF_INFO_FUNC("BTIF's user id(0x%lx), name(%s)\n",
-				       p_user->u_id, p_user->u_name);
-		}
-/*leave p_id alone*/
-		BTIF_MUTEX_UNLOCK(&(p_btif->ops_mtx));
+	if (current == READ_ONCE(port->p_task))
+		return E_BTIF_INTR;
+	guard(mutex)(&port->ops_mtx);
+	if (port->user_id)
 		return E_BTIF_ALREADY_OPEN;
-	}
-	p_new_user = vmalloc(sizeof(struct _mtk_btif_user_));
-
-	if (p_new_user != NULL) {
-		INIT_LIST_HEAD(&(p_new_user->entry));
-		p_new_user->enable = false;
-		p_new_user->p_btif = p_btif;
-		p_new_user->u_id = (unsigned long)p_new_user;
-		strncpy(p_new_user->u_name, p_owner,
-				sizeof(p_new_user->u_name) - 1);
-		p_new_user->u_name[sizeof(p_new_user->u_name) - 1] = '\0';
-		BTIF_DBG_FUNC("owner name:%s, recorded name:%s\n",
-			       p_owner, p_new_user->u_name);
-
-		i_ret = btif_open(p_btif);
-		if (i_ret) {
-			BTIF_ERR_FUNC("btif_open failed, i_ret(%d)\n", i_ret);
-			*p_id = 0;
-/*free btif new user's structure*/
-			vfree(p_new_user);
-			p_new_user = NULL;
-		} else {
-			BTIF_INFO_FUNC("btif_open succeed\n");
-			*p_id = p_new_user->u_id;
-/*mark enable flag to true*/
-			p_new_user->enable = true;
-/*add to uer lsit*/
-			list_add_tail(&(p_new_user->entry), p_user_list);
-		}
-	} else {
-		*p_id = 0;
-		i_ret = -ENOMEM;
-		BTIF_ERR_FUNC("alloc memory struct _mtk_btif_user_ failed\n");
-	}
-	BTIF_MUTEX_UNLOCK(&(p_btif->ops_mtx));
-	BTIF_DBG_FUNC("--");
-	return i_ret;
+	*p_id = 0;
+	if (!p_owner)
+		return E_BTIF_INVAL_PARAM;
+	if (!port->private_data)
+		return -ENODEV;
+	/* An IRQ can wake the RX thread as soon as setup enables the line. */
+	guard(mutex)(&port->rx_thread_mtx);
+	ret = btif_open(port);
+	if (ret)
+		return ret;
+	if (!++next_id)
+		++next_id;
+	/* Publish all controller and buffer state to the SRCU readers. */
+	smp_store_release(&port->user_id, next_id);
+	*p_id = next_id;
+	return 0;
 }
 EXPORT_SYMBOL(mtk_wcn_btif_open);
+
+int btif_disconnect_locked(struct _mtk_btif_ *port)
+{
+	lockdep_assert_held(&port->ops_mtx);
+	if (!port->user_id)
+		return 0;
+	WRITE_ONCE(port->user_id, 0);
+	synchronize_srcu(&btif_users);
+	/* The callback may send an ACK. Drain it after revoking the ID. */
+	guard(mutex)(&port->rx_thread_mtx);
+	return btif_close(port);
+}
 
 /*****************************************************************************
  * FUNCTION
@@ -162,41 +122,14 @@ EXPORT_SYMBOL(mtk_wcn_btif_open);
  *****************************************************************************/
 int mtk_wcn_btif_close(unsigned long u_id)
 {
-	int i_ret = -1;
-	struct _mtk_btif_ *p_btif = NULL;
-	struct list_head *pos = NULL;
-	struct list_head *p_user_list = NULL;
+	struct _mtk_btif_ *port = &g_btif[0];
 
-	BTIF_DBG_FUNC("++");
-	p_btif = btif_exp_srh_id(u_id);
-
-	if (p_btif == NULL)
-		return E_BTIF_INVAL_PARAM;
-
-	if (mutex_lock_killable(&(p_btif->ops_mtx))) {
-		BTIF_ERR_FUNC("mutex_lock_killable return failed\n");
+	if (current == READ_ONCE(port->p_task))
 		return E_BTIF_INTR;
-	}
-	p_user_list = &(p_btif->user_list);
-	list_for_each(pos, p_user_list) {
-		struct _mtk_btif_user_ *p_user =
-		    container_of(pos, struct _mtk_btif_user_, entry);
-
-		if (p_user->u_id == u_id) {
-			BTIF_INFO_FUNC
-			    ("user who's id is 0x%lx deleted from user list\n",
-			     u_id);
-			list_del(pos);
-			vfree(p_user);
-			i_ret = btif_close(p_btif);
-			if (i_ret)
-				BTIF_WARN_FUNC("BTIF close failed");
-			break;
-		}
-	}
-	BTIF_MUTEX_UNLOCK(&(p_btif->ops_mtx));
-	BTIF_DBG_FUNC("--");
-	return 0;
+	guard(mutex)(&port->ops_mtx);
+	if (!u_id || port->user_id != u_id)
+		return E_BTIF_INVAL_PARAM;
+	return btif_disconnect_locked(port);
 }
 EXPORT_SYMBOL(mtk_wcn_btif_close);
 
@@ -238,6 +171,7 @@ EXPORT_SYMBOL(mtk_wcn_btif_close);
 int mtk_wcn_btif_write(unsigned long u_id,
 		       const unsigned char *p_buf, unsigned int len)
 {
+	CLASS(btif_use, idx)();
 	int i_ret = -1;
 	struct _mtk_btif_ *p_btif = NULL;
 
@@ -295,6 +229,7 @@ int mtk_wcn_btif_read(unsigned long u_id,
 int mtk_wcn_btif_dpidle_ctrl(unsigned long u_id,
 			     enum _ENUM_BTIF_DPIDLE_ en_flag)
 {
+	CLASS(btif_use, idx)();
 	int i_ret = -1;
 	struct _mtk_btif_ *p_btif = NULL;
 
@@ -329,7 +264,7 @@ EXPORT_SYMBOL(mtk_wcn_btif_dpidle_ctrl);
  *****************************************************************************/
 int mtk_wcn_btif_rx_cb_register(unsigned long u_id, MTK_WCN_BTIF_RX_CB rx_cb)
 {
-	int i_ret = -1;
+	CLASS(btif_use, idx)();
 	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
@@ -337,9 +272,10 @@ int mtk_wcn_btif_rx_cb_register(unsigned long u_id, MTK_WCN_BTIF_RX_CB rx_cb)
 	if (p_btif == NULL)
 		return E_BTIF_INVAL_PARAM;
 
-	i_ret = btif_rx_cb_reg(p_btif, rx_cb);
-
-	return i_ret;
+	if (current == p_btif->p_task)
+		return btif_rx_cb_reg(p_btif, rx_cb);
+	guard(mutex)(&p_btif->rx_thread_mtx);
+	return btif_rx_cb_reg(p_btif, rx_cb);
 }
 EXPORT_SYMBOL(mtk_wcn_btif_rx_cb_register);
 
@@ -358,6 +294,7 @@ EXPORT_SYMBOL(mtk_wcn_btif_rx_cb_register);
  *****************************************************************************/
 int mtk_wcn_btif_wakeup_consys(unsigned long u_id)
 {
+	CLASS(btif_use, idx)();
 	int i_ret = -1;
 	struct _mtk_btif_ *p_btif = NULL;
 
@@ -397,6 +334,7 @@ EXPORT_SYMBOL(mtk_wcn_btif_wakeup_consys);
 int mtk_wcn_btif_loopback_ctrl(unsigned long u_id,
 			       enum _ENUM_BTIF_LPBK_MODE_ enable)
 {
+	CLASS(btif_use, idx)();
 	int i_ret = -1;
 	struct _mtk_btif_ *p_btif = NULL;
 
@@ -431,6 +369,7 @@ EXPORT_SYMBOL(mtk_wcn_btif_loopback_ctrl);
  *****************************************************************************/
 int mtk_wcn_btif_dbg_ctrl(unsigned long u_id, enum _ENUM_BTIF_DBG_ID_ flag)
 {
+	CLASS(btif_use, idx)();
 	int i_ret = -1;
 	struct _mtk_btif_ *p_btif = NULL;
 
@@ -502,13 +441,14 @@ EXPORT_SYMBOL(mtk_wcn_btif_dbg_ctrl);
 bool mtk_wcn_btif_parser_wmt_evt(unsigned long u_id,
 	const char *sub_str, unsigned int str_len)
 {
+	CLASS(btif_use, idx)();
 	bool b_ret = false;
 	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
 
-	if (p_btif == NULL)
-		return E_BTIF_INVAL_PARAM;
+	if (!p_btif || !sub_str || !str_len)
+		return false;
 	b_ret = btif_parser_wmt_evt(p_btif, sub_str, str_len);
 	BTIF_INFO_FUNC("parser wmt evt %s\n", b_ret ? "ok" : "fail");
 
@@ -797,6 +737,7 @@ void mtk_btif_read_cpu_sw_rst_debug_exp(void)
 
 int mtk_btif_exp_rx_has_pending_data(unsigned long u_id)
 {
+	CLASS(btif_use, idx)();
 	struct _mtk_btif_ *p_btif = NULL;
 	int has_pending_data = 0;
 
@@ -825,6 +766,7 @@ EXPORT_SYMBOL(mtk_btif_exp_rx_has_pending_data);
 
 int mtk_btif_exp_tx_has_pending_data(unsigned long u_id)
 {
+	CLASS(btif_use, idx)();
 	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
@@ -839,6 +781,7 @@ EXPORT_SYMBOL(mtk_btif_exp_tx_has_pending_data);
 
 int mtk_btif_is_tx_complete(unsigned long u_id)
 {
+	CLASS(btif_use, idx)();
 	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);
@@ -853,6 +796,7 @@ EXPORT_SYMBOL(mtk_btif_is_tx_complete);
 
 struct task_struct *mtk_btif_exp_rx_thread_get(unsigned long u_id)
 {
+	CLASS(btif_use, idx)();
 	struct _mtk_btif_ *p_btif = NULL;
 
 	p_btif = btif_exp_srh_id(u_id);

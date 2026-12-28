@@ -39,6 +39,7 @@ struct _MTK_DMA_INFO_STR_ *hal_btif_dma_info_get(enum _ENUM_DMA_DIR_ dma_dir);
  *  0 means success, negative means fail
  *****************************************************************************/
 int hal_btif_dma_hw_init(struct _MTK_DMA_INFO_STR_ *p_dma_info);
+int hal_btif_dma_ier_ctrl(struct _MTK_DMA_INFO_STR_ *p_dma_info, bool en);
 
 /*****************************************************************************
  * FUNCTION
