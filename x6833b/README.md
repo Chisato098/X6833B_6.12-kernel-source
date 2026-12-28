@@ -21,9 +21,34 @@ Both push workflows use the full commit in [`board-modules.rev`](board-modules.r
 
 `report-bsp.py --bundle` checks the ARM64 image, release, built-in storage options, and the 13 signatures against the public module certificate in `vmlinux`. Both workflows check the kernel image and its embedded certificate. The built-in options cover V908 UFS, EROFS for the system and vendor partitions, ext4 for metadata and compressed F2FS with inline encryption for userdata. The BSP check verifies full vermagic, dependency order and imported symbol CRCs for the UFS stack, its DT providers and the board drivers. A successful check produces `x6833b-6.12-bsp-offline` containing the kernel, matching modules, DT files, dependency orders, and coverage reports. The `*.candidates` lists compare names against V908; they are unsuitable as `modules.load`. A failed check can leave **unverified** inputs in the separate `x6833b-6.12-bsp-report` artifact. Keep development and 5.10 binaries out of the BSP.
 
-The stock module lists contain names and order only: 169 from the normal boot list, 199 from recovery, and 178 from `vendor_dlkm`. On the inspected phone, `super` and `userdata` are UFS partitions behind the `11270000.ufshci` controller. The 6.12 DTB preserves the stock UFS register range, interrupt, clock and reset connections, and VEMC regulator limits. The X6833B overlay keeps VEMC always on and disables the internal MMC host (`mmc0`), matching the live V908 device tree. The SD controller at `11240000.mmc` uses active-high GPIO7 for card detection, matching both the stock base and running 115SP08 trees. `check-dt.sh` checks the controller phandle and polarity after the board overlay is applied. A separate recovery build with this polarity enumerated UFS and mounted both `/metadata` and the microSD partition on the phone. Authenticated `/data` access and file export from the recovery UI still need hardware verification.
+The stock module lists contain names and order only: 169 from the normal boot list, 199 from recovery, and 178 from `vendor_dlkm`. On the inspected phone, `super` and `userdata` are UFS partitions behind the `11270000.ufshci` controller. The 6.12 DTB preserves the stock UFS register range, interrupt, clock and reset connections, and VEMC regulator limits. The X6833B overlay keeps VEMC always on and disables the internal MMC host (`mmc0`), matching the live V908 device tree. The SD controller at `11240000.mmc` uses active-high GPIO7 for card detection, matching both the stock base and running 115SP08 trees. `check-dt.sh` checks the controller phandle and polarity after the board overlay is applied. A separate recovery build with this polarity enumerated UFS and mounted both `/metadata` and the microSD partition on the phone.
 
 `x6833b/check-dt.sh OUTPUT_DIR [STOCK_BASE_DTB [STOCK_RUNNING_DTB]]` compiles the DTB and DTBO and checks the merged device tree. Pass the extracted raw X6833B stock DTB to verify the gauge source, UFS resets, PMIC interrupt and regulator bindings against V908. The running DTB also checks storage host selection, both panel variants, bias and backlight wiring, touch and NFC. `x6833b_peripherals.dtsi` keeps the untested peripheral nodes disabled.
+
+### OrangeFox R12.0 on HiOS 16.3 Stable
+
+The [recovery tools](recovery/) rebuild the recovery fragment of a specific X6833B OrangeFox D `vendor_boot.img` for slot `_a`. The paired 6.12.121 `boot.img` is separate from the development BSP above. Keep both original images and a data backup off the phone. The kernel build does not run these tools.
+
+E1 validates the active `system_a` and `vendor_a` dm-linear extents against the actual UFS `super` capacity and checks the loop device number assigned by the kernel. It retains the ROM checks, OEM authentication services and 107 recovery modules. The device owner confirmed that E1 displayed internal storage and opened files. Export to the host still needs verification.
+
+The recovery exposes `/data` through a temporary snapshot with 256 MiB of RAM for changes. **Changes disappear on reboot.** Avoid installations, repairs, wipes and restores. Raw partition operations are outside the snapshot. For a status summary, run `adb shell sh /cek`.
+
+From the repository root on Linux x86-64, use Python 3.10+, Android NDK r26c, LZ4 1.10.0 and avbtool 1.3.0:
+
+```sh
+export ANDROID_NDK_HOME=/path/to/android-ndk-r26c
+out=$(mktemp -d)
+sh x6833b/recovery/build.sh "$out"
+python3 x6833b/recovery/repack.py /path/to/D/vendor_boot.img "$out" \
+    "$out/vendor_boot.img" --avbtool /path/to/avbtool.py
+sha256sum "$out/vendor_boot.img"
+```
+
+| Image | SHA-256 |
+| --- | --- |
+| Paired `boot.img` (unchanged) | `1453369addb1d701dfb27df0476840e66f1ac2bad412d39635fc922691ccc3d0` |
+| D `vendor_boot.img` (required input) | `1d22bd51fbfe4cda1268dec35fe95a7a69031324181ec94824e68b508cb5c3fa` |
+| E1 `vendor_boot.img` | `23cb71dc94cb318f30a2588fb5393d2803eb0c6c989e78b8b9c9dd7cb1060064` |
 
 ### MT6366 battery gauge in recovery
 
