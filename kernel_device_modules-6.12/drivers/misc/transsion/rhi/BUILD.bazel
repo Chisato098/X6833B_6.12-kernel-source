@@ -9,3 +9,9 @@ define_mgk_ddk_ko(
     hdrs = ["tran_rhi.h"],
     includes = ["."],
 )
+
+define_mgk_ddk_ko(
+    name = "atomic_info",
+    srcs = ["atomic_info.c"],
+    ko_deps = [":tran_rhi"],
+)

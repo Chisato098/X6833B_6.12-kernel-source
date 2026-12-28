@@ -5012,6 +5012,7 @@ def _x6833b_board_modules():
             "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/tkv:tkv_recovery".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/rhi:tran_rhi".format(kernel_version),
+            "//kernel_device_modules-{}/drivers/misc/transsion/rhi:atomic_info".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/transsion/camera:trancam_driver_elapsedtime".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:ccci_md_clk".format(kernel_version),
             "//kernel_device_modules-{}/drivers/misc/mediatek/eccci:ccci_rtc".format(kernel_version),
@@ -5026,6 +5027,7 @@ def _x6833b_board_modules():
             # V908 also ships these alternatives. Keep probing DT/I2C driven.
             "//kernel_device_modules-{}/sound/soc/codecs/richtek:richtek_spm_cls".format(kernel_version),
             "//kernel_device_modules-{}/sound/soc/codecs/richtek:snd-soc-rt5512".format(kernel_version),
+            "//kernel_device_modules-{}/sound/soc/codecs/tfa98xx:snd-soc-tfa98xx".format(kernel_version),
         ])
 
 _x6833b_board_modules()
