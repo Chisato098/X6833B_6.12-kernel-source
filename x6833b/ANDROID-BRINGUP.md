@@ -74,6 +74,51 @@ two are built-in and 14 remain unresolved. Twelve unresolved entries are in
 the main list. This includes unported OEM performance policies and haptics;
 matching the remaining module names is not a claim of complete hardware support.
 
+### Remaining stock ports and the incremental audio candidate
+
+The published v3b counts above are unchanged by the following source work.
+`audio_scp:mtk-scp-audio` now has a separate DDK target, but it is deliberately
+in `stage-android.py`'s `HOLD` set. Do not count a source target as a built or
+validated hardware port. The earlier PCM code accepted an `iov_iter` in its
+ASoC callback but passed it to helpers expecting raw userspace pointers.
+`scp_audio_iter.h` uses the real 6.12 iterator API in both directions, handles
+ring wrap, rewinds the iterator on partial faults, and commits ring indices
+only after successful copying. Its standalone QEMU test passed 23,325 cases
+on each of three insertions using the final v3b Image (69,975 cases total),
+including genuine faults across an unmapped user page. This does **not** test
+the complete PCM driver, SCP firmware, shared-memory lifetime or physical audio.
+
+The first incremental DDK build of the audio target succeeded: all 17 stock
+export names, both stock DT aliases and 1,133 imported-symbol CRCs across its
+20-module dependency closure match the final v3b baseline. Later probe/genpool
+error-unwind changes are a development checkpoint, not a validated release.
+The target remains outside the board's automatic build and deployment lists.
+
+`drivers/misc/transsion/shrink_slabd/` is an **unfinished, unvalidated source
+checkpoint**, not a release module. Its explicit DDK target is outside the
+board build, and `HOLD` also excludes it from automatic staging. It retains the
+stock cloud setting ID/key but deliberately leaves direct reclaim synchronous.
+Queue/busy fallback, memcg references, configuration races, freezer handling and
+worker teardown need build/runtime tests before it can be deployed. No new
+stock-module coverage is claimed for this checkpoint. The published v3b images
+and OrangeFox E1/E2 remain unchanged.
+
+The complete 202-file inventory still has these 14 unresolved v3b entries:
+
+| Stock modules | Work still required |
+| --- | --- |
+| `gpueb`, `vcp` | Validate the actual MT6789 firmware/DT providers and shared exports; do not enable another SoC's coprocessor just to match a filename. |
+| `mtk-scp-audio` | Complete the new target's build/API checks, probe error handling, memory and callback lifecycle validation before deployment. |
+| `fpsgo`, `pnpmgr`, `tran_fre` | Port OEM performance policies and their missing private FPSGO interfaces; existing generic FPSGO is not an equivalent implementation of these policies. |
+| `fair`, `trans_sched` | Adapt scheduler policies to the 6.12 scheduler and hook contracts, including the removed preemption hook and Transsion interface. |
+| `aw862xx_haptic`, `fs3xxx_haptic` | Establish matching chip/DT, force-feedback ABI, calibration and firmware support. A related GPL AWINIC driver is not yet a validated stock replacement. |
+| `look_around` | Convert page-based reference/migration behavior to the actual folio hooks without reusing obsolete page-flag bits. |
+| `shrink_slabd` | Adapt asynchronous reclaim, memcg references, worker teardown and configuration callbacks; preserve synchronous reclaim when work cannot be queued. |
+| `dev_gc`, `defrag_gc_ko` | Replace obsolete 4.19-only UFS/F2FS internal interfaces with safe 6.12 implementations and storage regression tests. |
+
+There are no placeholder modules for these entries. Symbol-name availability
+alone is not a CRC, ABI, policy or hardware compatibility check.
+
 The final v3b filesystem has 226 files in 48,234,496 bytes and SHA-256
 `bfbb37253ebd4496377767e239fc196e36dadafd1782e241116c49524438da6e`.
 Its independent rebuild is byte-identical. On the final kernel/module pair,

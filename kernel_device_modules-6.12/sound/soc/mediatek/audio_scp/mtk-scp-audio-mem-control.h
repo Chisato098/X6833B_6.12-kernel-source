@@ -13,6 +13,7 @@
 #define SCP_AUD_A2D_D2A_MEM_SIZE 0x1000
 
 int mtk_scp_audio_init_mem(void);
+void scp_audio_free_message_pool(struct mtk_scp_audio_base *scp_audio);
 int mtk_scp_get_memif_buf_size(void);
 bool is_scp_genpool_addr_valid(struct snd_pcm_substream *substream);
 int mtk_scp_allocate_mem(struct snd_pcm_substream *substream,

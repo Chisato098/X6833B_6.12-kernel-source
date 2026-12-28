@@ -6,6 +6,7 @@
 #include "scp_audio_ipi.h"
 #include "scp.h"
 #include "mtk-scp-audio-mem-control.h"
+#include "scp_audio_iter.h"
 #include <audio_task_manager.h>
 
 static int rv_standby_flag;//TODO
@@ -147,6 +148,9 @@ int get_daiid_by_taskname(const char *task_name)
 	int ret = -1;
 	int id;
 
+	if (!task_name)
+		return -EINVAL;
+
 	for (id = 0; id < SCP_AUD_TASK_DAI_NUM; id++) {
 		if (strstr(task_name, scp_task_name[id]))
 			ret = id;
@@ -164,7 +168,7 @@ struct scp_aud_task_base *get_taskbase_by_daiid(const int daiid)
 {
 	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
 
-	if (daiid < 0 || daiid >= SCP_AUD_TASK_DAI_NUM) {
+	if (!scp_audio || daiid < 0 || daiid >= SCP_AUD_TASK_DAI_NUM) {
 		pr_info("%s(), daiid err: %d\n", __func__, daiid);
 		return NULL;
 	}
@@ -1007,7 +1011,7 @@ static int mtk_scp_audio_pcm_hw_trigger(struct snd_soc_component *component,
 static int mtk_scp_audio_pcm_copy_dl(struct snd_pcm_substream *substream,
 			       int copy_size,
 			       struct scp_aud_task_base *task_base,
-			       void __user *buf)
+			       struct iov_iter *buf)
 {
 	int ret = 0, availsize = 0;
 	int ack_type;
@@ -1051,8 +1055,15 @@ static int mtk_scp_audio_pcm_copy_dl(struct snd_pcm_substream *substream,
 		return -1;
 	}
 
-	RingBuf_copyFromUserLinear(ringbuf, buf, copy_size);
+	ret = scp_audio_copy_iter(ringbuf->pBufBase, ringbuf->bufLen,
+				 ringbuf->pWrite - ringbuf->pBufBase, buf,
+				 copy_size, true);
+	if (ret)
+		return ret;
+	spin_lock_irqsave(ringbuf_lock, flags);
+	RingBuf_update_writeptr(ringbuf, copy_size);
 	RingBuf_Bridge_update_writeptr(buf_bridge, copy_size);
+	spin_unlock_irqrestore(ringbuf_lock, flags);
 
 	/* send audio_hw_buffer to SCP side*/
 	ipi_audio_buf = (void *)task_base->msg_atod_share_buf.va_addr;
@@ -1079,7 +1090,7 @@ static int mtk_scp_audio_pcm_copy_dl(struct snd_pcm_substream *substream,
 static int mtk_scp_audio_pcm_copy_ul(struct snd_pcm_substream *substream,
 			       int copy_size,
 			       struct scp_aud_task_base *task_base,
-			       void __user *buf)
+			       struct iov_iter *buf)
 {
 	int ret = 0, availsize = 0;
 	void *ipi_audio_buf; /* dsp <-> audio data struct */
@@ -1110,8 +1121,13 @@ static int mtk_scp_audio_pcm_copy_ul(struct snd_pcm_substream *substream,
 	}
 
 	/* get audio_buffer from ring buffer */
-	ringbuf_copyto_user_linear(buf, &task_base->ring_buf, copy_size);
+	ret = scp_audio_copy_iter(ringbuf->pBufBase, ringbuf->bufLen,
+				 ringbuf->pRead - ringbuf->pBufBase, buf,
+				 copy_size, false);
+	if (ret)
+		return ret;
 	spin_lock_irqsave(ringbuf_lock, flags);
+	RingBuf_update_readptr(ringbuf, copy_size);
 	sync_bridge_ringbuf_readidx(&task_base->share_hw_buf.aud_buffer.buf_bridge,
 				    &task_base->ring_buf);
 	spin_unlock_irqrestore(ringbuf_lock, flags);
@@ -1150,7 +1166,7 @@ static int mtk_scp_audio_pcm_copy(struct snd_soc_component *component,
 		return -1;
 	}
 
-	if (bytes <= 0) {
+	if (!bytes || bytes > INT_MAX) {
 		pr_info(
 			"error %s channel = %d pos = %lu count = %lu bytes = %lu\n",
 			__func__, channel, pos, bytes, bytes);

@@ -3,6 +3,7 @@
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
 
 STAGE = runpy.run_path(str(Path(__file__).with_name('stage-android.py')))
@@ -84,3 +85,20 @@ class AndroidStageTest(unittest.TestCase):
         self.assertEqual(len(all_vendor), 202)
         self.assertIn('read_ahead.ko', lists['vendor_dlkm.optional'])
         self.assertIn('dev_gc.ko', lists['vendor_dlkm.insmod'])
+
+    def test_unvalidated_candidates_cannot_enter_automatic_staging(self):
+        for name in ('mtk-scp-audio', 'shrink_slabd'):
+            with self.subTest(module=name):
+                key = STAGE['normalize'](name)
+                self.assertIn(key, STAGE['HOLD'])
+                mods = {key: module(name)}
+                labels = {label: {} for label in ('vendor_boot.load', 'vendor_dlkm.load',
+                                                  'vendor_dlkm.insmod', 'vendor_dlkm.optional')}
+                labels['vendor_dlkm.load'][name + '.ko'] = name + '.ko'
+                overrides = {'EARLY': [], 'REPORT': dict(STAGE['REPORT'], STORAGE_ROOTS=[])}
+                with patch.dict(STAGE['plan'].__globals__, overrides):
+                    self.assertEqual(STAGE['plan'](mods, {'stock': labels}), ([], [], [], []))
+                    mods['consumer'] = module('consumer', (key,))
+                    labels['vendor_dlkm.load']['consumer.ko'] = 'consumer.ko'
+                    with self.assertRaisesRegex(ValueError, 'held driver was added via a dependency'):
+                        STAGE['plan'](mods, {'stock': labels})

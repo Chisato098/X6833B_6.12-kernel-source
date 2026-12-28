@@ -44,3 +44,27 @@ define_mgk_ddk_ko(
         "//kernel_device_modules-{}/drivers/misc/mediatek/audio_ipi:audio_ipi".format(kernel_version),
     ],
 )
+
+# Separate stock speaker-processing PCM provider. Keep out of automatic board
+# lists until firmware, callback teardown and physical audio are validated.
+define_mgk_ddk_ko(
+    name = "mtk-scp-audio",
+    srcs = [
+        "mtk-scp-audio-driver.c",
+        "mtk-scp-audio-mem-control.c",
+        "mtk-scp-audio-pcm.c",
+        "scp_audio_buf.c",
+    ],
+    hdrs = glob(["*.h"]),
+    includes = ["."],
+    header_deps = [
+        "//kernel_device_modules-{}/drivers/misc/mediatek/scp/include:scp_public_headers".format(kernel_version),
+        "//kernel_device_modules-{}/sound/soc/mediatek/common:ddk_public_headers".format(kernel_version),
+    ],
+    ko_deps = [
+        "//kernel_device_modules-{}/drivers/misc/mediatek/scp/rv:scp".format(kernel_version),
+        ":mtk-scp-audiocommon",
+        "//kernel_device_modules-{}/drivers/misc/mediatek/audio_ipi:audio_ipi".format(kernel_version),
+        "//kernel_device_modules-{}/drivers/soc/mediatek:mtk_tinysys_ipi".format(kernel_version),
+    ],
+)

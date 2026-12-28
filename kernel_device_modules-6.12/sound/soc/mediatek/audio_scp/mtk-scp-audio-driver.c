@@ -64,9 +64,12 @@ static int scp_user_event_notify(struct notifier_block *nb,
 				 unsigned long event, void *ptr)
 {
 	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct device *dev = scp_audio->dev;
+	struct device *dev;
 	int ret = 0;
 
+	if (!scp_audio)
+		return NOTIFY_DONE;
+	dev = scp_audio->dev;
 	if (!dev)
 		return NOTIFY_DONE;
 
@@ -101,7 +104,7 @@ static struct notifier_block scp_audio_recover_notifier = {
 static int scp_audio_dev_probe(struct platform_device *pdev)
 {
 	struct mtk_scp_audio_base *scp_audio;
-	struct scp_audio_task_attr task_attr;
+	struct scp_audio_task_attr task_attr = {};
 	int ret = 0;
 	//struct device *dev;
 
@@ -110,8 +113,8 @@ static int scp_audio_dev_probe(struct platform_device *pdev)
 					 (unsigned int *)&task_attr,
 					 SND_SCP_AUDIO_DTS_SIZE);
 	if (ret != 0) {
-		pr_info("%s cannot get spkProcess attr\n", __func__);
-		init_scp_spk_process_enable(0);
+		return dev_err_probe(&pdev->dev, ret,
+				     "missing scp-spk-process-enable configuration\n");
 	} else {
 		pr_info("%s enable=0x%x, 0x%x 0x%x 0x%x\n", __func__,
 			task_attr.default_enable,
@@ -146,7 +149,13 @@ static int scp_audio_dev_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, scp_audio);
 	pm_runtime_enable(&pdev->dev);
 	set_scp_audio_base(scp_audio);
-	mtk_scp_audio_init_mem();
+	ret = mtk_scp_audio_init_mem();
+	if (ret) {
+		set_scp_audio_base(NULL);
+		pm_runtime_disable(&pdev->dev);
+		return dev_err_probe(&pdev->dev, ret,
+				     "SCP audio shared memory unavailable\n");
+	}
 
 	pr_info("dev name %s\n", pdev->name);
 	ret = snd_soc_register_component(&pdev->dev,
@@ -155,7 +164,10 @@ static int scp_audio_dev_probe(struct platform_device *pdev)
 					 scp_audio->num_dai_drivers);
 	if (ret) {
 		dev_info(&pdev->dev, "%s() err_platform: %d\n", __func__, ret);
-		return -1;
+		scp_audio_free_message_pool(scp_audio);
+		set_scp_audio_base(NULL);
+		pm_runtime_disable(&pdev->dev);
+		return ret;
 	}
 
 	scp_A_register_notify(&scp_audio_recover_notifier);

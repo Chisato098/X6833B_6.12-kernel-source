@@ -6,4 +6,6 @@ package(default_visibility = ["//visibility:public"])
 define_mgk_ddk_ko(
     name = "transsion_tranlog",
     srcs = ["transsion_tranlog.c", "tranlog.h"],
+    hdrs = ["tranlog.h"],
+    includes = ["."],
 )

@@ -24,6 +24,17 @@ and the matching `read_ahead.ko`. The script mounts that RAM-backed image read-o
 checks both hook counters and file hashes, and reloads the module three times.
 Success is `RA result=0`; read-only sysfs writes must be rejected.
 
+`scp-audio-iter-test.c` tests the real Linux 6.12 iterator API without loading
+SCP or any audio hardware driver. Select it with `X6833B_TEST=scp-audio-iter-test`
+when building this directory against the matching prepared kernel. The RAM-only
+guest needs the test module at `/scp-audio-iter-test.ko`; run
+`scp-audio-iter-test.sh`. Each successful insertion runs 23,325 cases covering
+every ring offset, count and two-vector split for sizes 1 through 16, both copy
+directions, invalid geometry, and genuine partial user-copy faults across an
+unmapped page. A fault must rewind the iterator, including when the ring wraps.
+The script checks read-only counters and three reloads (`DRIVERS result=0`).
+These are copy-helper tests, not a claim of working SCP firmware or PCM audio.
+
 Pure host tests require Python 3.10+, pyelftools, OpenSSL, clang and a C compiler:
 
 ```sh

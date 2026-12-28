@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+load("@mgk_info//:kernel_version.bzl", "kernel_version")
+
+package(default_visibility = ["//visibility:public"])
+
+define_mgk_ddk_ko(
+    name = "shrink_slabd",
+    srcs = ["shrink_slabd.c"],
+    ko_deps = [
+        "//kernel_device_modules-{}/drivers/misc/transsion/tranlog:transsion_tranlog".format(kernel_version),
+    ],
+)
