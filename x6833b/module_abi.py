@@ -94,14 +94,14 @@ def module_versions(path):
     return imports, exports
 
 
-def check_versions(modules, vmlinux):
+def check_versions(modules, vmlinux, read_versions=module_versions):
     """Check each import against vmlinux or a declared provider loaded earlier."""
     available = {name: (crc, "vmlinux") for name, crc in vmlinux.items()}
     errors, count = [], 0
     for mod in modules:
         name = mod.path.stem.replace("-", "_")
         try:
-            imports, exports = module_versions(mod.path)
+            imports, exports = read_versions(mod.path)
         except ValueError as e:
             errors.append(f"{name}: {e}")
             continue

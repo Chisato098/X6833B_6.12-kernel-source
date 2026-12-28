@@ -1,6 +1,7 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("@mgk_info//:kernel_version.bzl","kernel_version",)
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
+load(":mcupm_deps.bzl", "MCUPM_DEPS")
 
 FEATURE_SSPM_EMI = "y"
 FEATURE_GPU = "y"
@@ -160,8 +161,7 @@ define_mgk_ddk_ko(
     ko_deps = [
     "//kernel_device_modules-{}/drivers/misc/mediatek/tinysys_scmi:tinysys-scmi".format(kernel_version),
     "//kernel_device_modules-{}/drivers/misc/mediatek/sspm/v3:sspm_v3".format(kernel_version),
-    "//kernel_device_modules-{}/drivers/misc/mediatek/mcupm/v2:mcupm".format(kernel_version),
-    "//kernel_device_modules-{}/drivers/misc/mediatek/mcupm/v3:mcupm".format(kernel_version),
+    ] + MCUPM_DEPS + [
     "//kernel_device_modules-{}/drivers/gpu/mediatek/gpueb:mtk_gpueb".format(kernel_version),
     ],
 

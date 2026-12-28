@@ -3415,8 +3415,11 @@ static int __init scp_init(void)
 	}
 	scp_dvfs_cali_ready = 0;
 
-	pr_notice("scp_dvfs_init status = %d\n", scp_dvfs_init());
-	wait_scp_dvfs_init_done();
+	ret = scp_dvfs_init();
+	if (ret) {
+		pr_err("SCP DVFS failed to bind: %d\n", ret);
+		return ret;
+	}
 
 	if (scp_dvfs_feature_enable()) {
 		/* pll maybe gate, request pll before access any scp reg/sram */

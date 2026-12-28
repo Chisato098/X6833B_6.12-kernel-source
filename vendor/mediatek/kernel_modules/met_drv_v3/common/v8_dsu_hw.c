@@ -60,6 +60,8 @@ struct cpu_dsu_hw *cpu_dsu_hw_init(void)
 {
 
 	init_dsu();
+	if (armv8_dsu.event_count <= 0 || armv8_dsu.event_count > MXNR_DSU_EVENTS)
+		return NULL;
 	armv8_dsu.pmu = pmus;
 	DBG("name=%s\n", armv8_dsu.name);
 	return &armv8_dsu;

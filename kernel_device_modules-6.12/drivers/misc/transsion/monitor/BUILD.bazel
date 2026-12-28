@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
+
+package(default_visibility = ["//visibility:public"])
+
+define_mgk_ddk_ko(
+    name = "tran_perf_util",
+    srcs = ["tran_perf_util.c", "tran_cpu.h"],
+)
+
+define_mgk_ddk_ko(
+    name = "transsion_resmonitor",
+    srcs = ["transsion_resmonitor.c", "tran_cpu.h"],
+)

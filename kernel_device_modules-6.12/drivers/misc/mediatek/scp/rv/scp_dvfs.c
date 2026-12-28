@@ -142,11 +142,9 @@ struct ipi_request_freq_data {
 
 /*
  * g_is_scp_dvfs_feature_enable: enable feature or not (by dts)
- * g_scp_dvfs_init_done: if probe was finished or feature was not enabled
  * g_scp_dvfs_flow_enable: run dvfs flow or not (by dts or adb command)
  */
 static atomic_t g_is_scp_dvfs_feature_enable;
-static atomic_t g_scp_dvfs_init_done;
 static bool g_scp_dvfs_flow_enable = true; /* 1: RUN DVFS FLOW, others: NO DVFS */
 /*
  * -1  : No SCP Debug CMD
@@ -808,20 +806,6 @@ int scp_request_freq(void)
 		return scp_request_freq_vlp();
 	else
 		return scp_request_freq_vcore();
-}
-
-void wait_scp_dvfs_init_done(void)
-{
-	int count = 0;
-
-	while (atomic_read(&g_scp_dvfs_init_done) != 1) {
-		mdelay(1);
-		count++;
-		if (count > 3000) {
-			pr_notice("SCP dvfs driver init fail\n");
-			WARN_ON(1);
-		}
-	}
 }
 
 static int set_scp_clk_mux(unsigned int  pll_ctrl_flag)
@@ -2412,10 +2396,8 @@ static int __init mt_scp_dts_ulposc_cali_init(struct device_node *node,
 		return ret;
 	g_dvfs_dev.clk_hw->scp_clk_regmap = syscon_regmap_lookup_by_phandle(node,
 						PROPNAME_SCP_CLK_CTRL);
-	if (!g_dvfs_dev.clk_hw->scp_clk_regmap) {
-		pr_notice("[%s]: get scp clk regmap failed\n", __func__);
-		return ret;
-	}
+	if (IS_ERR(g_dvfs_dev.clk_hw->scp_clk_regmap))
+		return PTR_ERR(g_dvfs_dev.clk_hw->scp_clk_regmap);
 	g_dvfs_dev.clk_hw->vlp_scp_clk_regmap = syscon_regmap_lookup_by_phandle(node,
 						PROPNAME_SCP_CLK_CTRL_VLP);
 
@@ -2495,9 +2477,9 @@ static int __init mt_scp_dts_init_dvfs_data(struct device_node *node,
 	if ((ret / OPP_ELEM_CNT) <= 0 || (ret % OPP_ELEM_CNT) != 0) {
 		pr_notice("[%s]: get dvfs opp count failed, count: %d\n",
 			__func__, ret);
-		return ret;
+		return ret < 0 ? ret : -EINVAL;
 	}
-	g_dvfs_dev.scp_opp_nums = ret / 7;
+	g_dvfs_dev.scp_opp_nums = ret / OPP_ELEM_CNT;
 
 	*opp = kcalloc(g_dvfs_dev.scp_opp_nums, sizeof(struct dvfs_opp), GFP_KERNEL);
 	if (!(*opp))
@@ -2684,6 +2666,35 @@ FINISH:
 	return ret;
 }
 
+/* The MT6789 DVFS table votes on DVFSRC and both SSHUB supplies. Do not
+ * start calibration or touch a regulator until all required votes are possible.
+ */
+static int __init mt_scp_dvfs_get_supplies(struct device *dev)
+{
+	unsigned int i;
+
+	if (g_dvfs_dev.vlp_support)
+		return 0;
+	for (i = 0; i < g_dvfs_dev.scp_opp_nums; i++) {
+		if (g_dvfs_dev.opp[i].dvfsrc_opp == NO_DVFSRC_OPP)
+			continue;
+		dvfsrc_vscp_power = devm_regulator_get_optional(dev, PROPNAME_SCP_DVFSRC);
+		if (IS_ERR(dvfsrc_vscp_power))
+			return dev_err_probe(dev, PTR_ERR(dvfsrc_vscp_power),
+					     "missing DVFSRC supply\n");
+		break;
+	}
+	if (!g_dvfs_dev.pmic_sshub_en)
+		return 0;
+	reg_vcore = devm_regulator_get_optional(dev, PROPNAME_SCP_VCORE);
+	if (IS_ERR(reg_vcore))
+		return dev_err_probe(dev, PTR_ERR(reg_vcore), "missing SSHUB vcore\n");
+	reg_vsram = devm_regulator_get_optional(dev, PROPNAME_SCP_VSRAM);
+	if (IS_ERR(reg_vsram))
+		return dev_err_probe(dev, PTR_ERR(reg_vsram), "missing SSHUB vsram\n");
+	return 0;
+}
+
 static int __init mt_scp_dts_init(struct platform_device *pdev)
 {
 	struct device_node *node;
@@ -2809,37 +2820,16 @@ static int __init mt_scp_dts_init(struct platform_device *pdev)
 		goto DTS_FAILED_FREE_RES;
 	}
 
+	ret = mt_scp_dvfs_get_supplies(&pdev->dev);
+	if (ret)
+		goto DTS_FAILED_FREE_RES;
+
 	/* init ulposc cali dts data */
 	ret = mt_scp_dts_ulposc_cali_init(node, &g_dvfs_dev.ulposc_hw);
 	if (ret) {
 		pr_notice("[%s]: init scp ulposc cali data with err: %d\n",
 			__func__, ret);
 		goto DTS_FAILED_FREE_RES;
-	}
-
-	if (!g_dvfs_dev.vlp_support) {
-		/* get dvfsrc regulator */
-		dvfsrc_vscp_power = regulator_get(&pdev->dev, PROPNAME_SCP_DVFSRC);
-		if (IS_ERR(dvfsrc_vscp_power) || !dvfsrc_vscp_power) {
-			pr_notice("regulator dvfsrc-vscp is not available\n");
-			ret = PTR_ERR(dvfsrc_vscp_power);
-			goto PASS;
-		}
-
-		/* get Vcore/Vsram Regulator */
-		reg_vcore = devm_regulator_get_optional(&pdev->dev, PROPNAME_SCP_VCORE);
-		if (IS_ERR(reg_vcore) || !reg_vcore) {
-			pr_notice("regulator vcore sshub supply is not available\n");
-			ret = PTR_ERR(reg_vcore);
-			goto PASS;
-		}
-
-		reg_vsram = devm_regulator_get_optional(&pdev->dev, PROPNAME_SCP_VSRAM);
-		if (IS_ERR(reg_vsram) || !reg_vsram) {
-			pr_notice("regulator vsram sshub supply is not available\n");
-			ret = PTR_ERR(reg_vsram);
-			goto PASS;
-		}
 	}
 
 	/* get secure_access_scp node */
@@ -2860,7 +2850,6 @@ static int __init mt_scp_dts_init(struct platform_device *pdev)
 		pr_notice("g_scp_dvfs_flow_enable = %d\n", g_scp_dvfs_flow_enable);
 	}
 
-PASS:
 	return 0;
 
 DTS_FAILED_FREE_RES:
@@ -2904,11 +2893,10 @@ static int __init mt_scp_dvfs_pdrv_probe(struct platform_device *pdev)
 	if (ret) {
 		pr_notice("[%s]: dts init failed with err: %d\n",
 			__func__, ret);
-		goto DTS_INIT_FAILED;
+		return ret;
 	}
 
 	if (!scp_dvfs_feature_enable()) {
-		atomic_set(&g_scp_dvfs_init_done, 1);
 		pr_notice("bypass scp dvfs init\n");
 		return 0;
 	}
@@ -2942,15 +2930,9 @@ static int __init mt_scp_dvfs_pdrv_probe(struct platform_device *pdev)
 
 	device_enable_async_suspend(&pdev->dev);
 
-	atomic_set(&g_scp_dvfs_init_done, 1);
 	pr_notice("[%s]: scp_dvfs probe done\n", __func__);
 
 	return 0;
-
-DTS_INIT_FAILED:
-	WARN_ON(1);
-
-	return -ESCP_DVFS_INIT_FAILED;
 }
 
 /***************************************
@@ -2971,8 +2953,7 @@ static void mt_scp_dvfs_pdrv_remove(struct platform_device *pdev)
 
 }
 
-static struct platform_driver mt_scp_dvfs_pdrv __refdata = {
-	.probe = mt_scp_dvfs_pdrv_probe,
+static struct platform_driver mt_scp_dvfs_pdrv = {
 	.remove = mt_scp_dvfs_pdrv_remove,
 	.driver = {
 		.name = "scp-dvfs",
@@ -2987,21 +2968,11 @@ static struct platform_driver mt_scp_dvfs_pdrv __refdata = {
  ***********************************/
 int __init scp_dvfs_init(void)
 {
-	int ret = 0;
-
-	pr_debug("%s\n", __func__);
-
-	ret = platform_driver_register(&mt_scp_dvfs_pdrv);
-	if (ret) {
-		pr_notice("fail to register scp dvfs driver @ %s()\n", __func__);
-		goto fail;
-	}
-
-	pr_notice("[%s]: scp_dvfs init done\n", __func__);
-	return 0;
-fail:
-	WARN_ON(1);
-	return -ESCP_DVFS_INIT_FAILED;
+	/* The on-chip DVFS device must bind before SCP starts. Its probe is
+	 * __init, so it cannot run again after module init. A missing node or
+	 * failed probe must return control to Android's early modprobe process.
+	 */
+	return platform_driver_probe(&mt_scp_dvfs_pdrv, mt_scp_dvfs_pdrv_probe);
 }
 
 void scp_dvfs_exit(void)

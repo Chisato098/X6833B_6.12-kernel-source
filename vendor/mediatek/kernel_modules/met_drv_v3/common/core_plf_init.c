@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/kallsyms.h>
 #include "met_drv.h"
 #include "interface.h"
@@ -124,6 +125,32 @@ EXPORT_SYMBOL(met_gpueb_api_ready);
 long met_ipi_api_ready = 0;
 EXPORT_SYMBOL(met_ipi_api_ready);
 
+#ifdef MET_CPUDSU
+static bool cpudsu_registered;
+
+/* MET programs DSU events through perf. Reading the implementation-defined
+ * CLUSTERPMCR_EL1 in create_subfs can trap on CPUs without a DSU. Require
+ * a probed DSU PMU before accessing it, even when the DT lists a PMU.
+ */
+static bool met_has_dsu_pmu(void)
+{
+	struct platform_device *pdev;
+	struct device_node *np;
+	bool bound;
+
+	np = of_find_compatible_node(NULL, NULL, "arm,dsu-pmu");
+	pdev = of_device_is_available(np) ? of_find_device_by_node(np) : NULL;
+	of_node_put(np);
+	if (!pdev)
+		return false;
+	device_lock(&pdev->dev);
+	bound = device_is_bound(&pdev->dev);
+	device_unlock(&pdev->dev);
+	put_device(&pdev->dev);
+	return bound;
+}
+#endif
+
 int core_plf_init(void)
 {
 #ifdef MET_GPU
@@ -181,7 +208,8 @@ int core_plf_init(void)
 #endif
 
 #ifdef MET_CPUDSU
-	met_register(&met_cpudsu);
+	if (met_has_dsu_pmu())
+		cpudsu_registered = !met_register(&met_cpudsu);
 #endif
 
 #ifdef MET_BACKLIGHT
@@ -258,7 +286,10 @@ void core_plf_exit(void)
 #endif
 
 #ifdef MET_CPUDSU
-	met_deregister(&met_cpudsu);
+	if (cpudsu_registered) {
+		met_deregister(&met_cpudsu);
+		cpudsu_registered = false;
+	}
 #endif
 
 #ifdef MET_BACKLIGHT

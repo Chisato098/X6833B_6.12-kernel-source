@@ -76,6 +76,13 @@ Without the cell, the GPL-2.0 Kinibi 510 driver in `kernel_device_modules-6.12/d
 
 `python3 x6833b/verify-candidates.py BUNDLE report.json` checks the dependency graph and symbol versions for each of the three stock inventories and the combined normal boot plus vendor_dlkm set. It selects legacy SWPM, LPM, GPU-frequency and CM providers for MT6789, checks the TFA9874 alternative codec and reports built-ins and remaining gaps separately. The report describes offline candidates only; do not copy it to `modules.load`. The TFA9874 target leaves the existing FourSemi wiring and firmware selection unchanged. Real audio and Android userspace compatibility still need device tests.
 
+The [Android bring-up notes](ANDROID-BRINGUP.md) cover the complete 202-file vendor
+inventory, split-stage module metadata, raw ext4 generation and the synthetic
+Android-init tests. These remain offline engineering inputs, not a bootable ROM
+or a flash package. The supplied read-only collector can capture the active
+HiOS boot/DLKM inputs from an already-authorized OrangeFox session without
+mounting, remounting or writing any phone partition.
+
 `tnek.ko` provides the `/dev/tnek` event queue for the TNE vendor service. The source adapts the [GPL-2.0-only X6871 reconstruction](https://github.com/ramabondanp/alps-kernel_device_modules/tree/701c96fc85841ce37b66dade93104088e3b037e5/drivers/misc/transsion/tnek) to the X6833B V908 record: 1000 bytes, type at offset 32, PID at 40 and data at 44. In the HiOS 16.3 reference vendor, `vendor.tne@1.0-service` reads 1000 bytes and `libtnev.so` writes 1000. Only the six V908 exports are provided. There is no DT binding or firmware dependency. The module requires the vendor device permissions and SELinux policy. Synthetic QEMU tests cover the record layout, nine-entry FIFO, poll, blocking and non-blocking reads, and reload. Hardware testing with the active vendor is still required. The event queue is independent of Trustonic transport and user authentication.
 
 `tran_common_class.ko` adapts the [GPL-2.0 X6837 power class](https://github.com/mt6789-transsion/android_kernel_devices_modules/tree/b04ff35de179f9f57a6c2a8d5a1fa2e380abae0d/drivers/power/supply) to the seven V908 exports. Registration creates the `name` and `tran_wd_cmd` attributes. The `water_detect` provider expected by `init.charger.rc` still needs a matching driver. The class alone creates no charger devices, binds no DT nodes and needs no firmware. Providers must unregister before freeing their data, and clients must release lookup references. QEMU tested sysfs, notifier delivery, failed writes and removal using a synthetic provider. Charger policy and physical water detection remain untested.

@@ -55,6 +55,7 @@ class Module:
     depends: tuple[str, ...]
     aliases: tuple[str, ...] = ()
     firmware: tuple[str, ...] = ()
+    softdeps: tuple[str, ...] = ()
 
     @property
     def release(self):
@@ -97,7 +98,8 @@ def read_module(path):
         raise ValueError(f"{path}: invalid dependency name")
     aliases = re.findall(r"^\s*\[\s*[0-9a-fA-F]+\]\s+alias=(.*)$", result.stdout, re.MULTILINE)
     firmware = re.findall(r"^\s*\[\s*[0-9a-fA-F]+\]\s+firmware=(.*)$", result.stdout, re.MULTILINE)
-    return Module(path, vermagic, depends, tuple(aliases), tuple(firmware))
+    softdeps = re.findall(r"^\s*\[\s*[0-9a-fA-F]+\]\s+softdep=(.*)$", result.stdout, re.MULTILINE)
+    return Module(path, vermagic, depends, tuple(aliases), tuple(firmware), tuple(softdeps))
 
 
 def check_board_bindings(selected):

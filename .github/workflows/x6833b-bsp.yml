@@ -19,7 +19,17 @@ on:
       - x6833b/module_abi.py
       - x6833b/report-bsp.py
       - x6833b/test_report_bsp.py
+      - x6833b/verify-candidates.py
+      - x6833b/test_candidates.py
+      - x6833b/stage-android.py
+      - x6833b/test_stage_android.py
+      - x6833b/make-dlkm.py
+      - x6833b/test_make_dlkm.py
+      - x6833b/test_read_ahead.py
+      - x6833b/collect-android-inputs.py
+      - x6833b/test_collect_inputs.py
       - x6833b/stock/**
+      - vendor/mediatek/kernel_modules/met_drv_v3/**
   workflow_dispatch:
 
 permissions:
@@ -49,7 +59,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends device-tree-compiler kmod \
             build-essential clang bc bison flex git lz4 rsync unzip zip libelf-dev libssl-dev cpio \
-            openssl python3-pyelftools zstd lld qemu-system-arm
+            openssl python3-pyelftools zstd lld llvm e2fsprogs qemu-system-arm
           repo_dir="$RUNNER_TEMP/git-repo"
           git init -q "$repo_dir"
           git -C "$repo_dir" fetch -q --depth=1 https://gerrit.googlesource.com/git-repo 16f1a021f00cb62b8cc8b46e60b4a62060a37dac
@@ -105,6 +115,11 @@ jobs:
             | tee "$RUNNER_TEMP/x6833b-report/bsp-coverage.txt"
           cp -r "$RUNNER_TEMP/x6833b-report/device-tree" "$RUNNER_TEMP/x6833b-bsp/"
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/x6833b-bsp/kernel.rev"
+          python3 -B x6833b/stage-android.py "$RUNNER_TEMP/x6833b-bsp" \
+            "$RUNNER_TEMP/x6833b-bsp/android-stage"
+          python3 -B x6833b/make-dlkm.py "$RUNNER_TEMP/x6833b-bsp/android-stage" \
+            "$RUNNER_TEMP/x6833b-bsp/vendor_dlkm.offline.ext4" \
+            --tools "$RUNNER_TEMP/kleaf/prebuilts/kernel-build-tools/linux-x86/bin"
           tar --zstd -cf "$RUNNER_TEMP/x6833b-bsp.tar.zst" -C "$RUNNER_TEMP" x6833b-bsp
           (cd "$RUNNER_TEMP" && sha256sum x6833b-bsp.tar.zst > x6833b-bsp.tar.zst.sha256)
 

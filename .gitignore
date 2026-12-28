@@ -185,6 +185,8 @@ sphinx_*/
 # Markdown files except root README
 *.md
 !/README.md
+!/x6833b/ANDROID-BRINGUP.md
+!/x6833b/tests/README.md
 
 # Android Soong/Kati finder prune markers and Bazel template
 !.find-ignore
