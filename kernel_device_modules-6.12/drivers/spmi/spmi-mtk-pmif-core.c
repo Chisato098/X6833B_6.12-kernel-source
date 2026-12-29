@@ -653,12 +653,31 @@ static bool pmif_is_fsm_vldclr(void __iomem *addr, struct pmif *arb)
 	return GET_SWINF(reg_rdata) == SWINF_WFVLDCLR;
 }
 
+static int pmif_check_path(struct pmif *arb, u8 sid)
+{
+	unsigned int path;
+
+	if (!arb || sid >= SPMI_MAX_SLAVE_ID)
+		return -EINVAL;
+	path = spmidev[sid].path;
+	if (path >= ARRAY_SIZE(arb->pmif_base) ||
+	    IS_ERR_OR_NULL(arb->pmif_base[path]) ||
+	    IS_ERR_OR_NULL(arb->spmimst_base[path]))
+		return -ENODEV;
+	return 0;
+}
+
 static int pmif_arb_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid)
 {
 	struct pmif *arb = spmi_controller_get_drvdata(ctrl);
 	u32 rdata;
 	u8 cmd;
 	int ret;
+	unsigned long flags;
+
+	ret = pmif_check_path(arb, sid);
+	if (ret)
+		return ret;
 
 	/* Check the opcode */
 	if (opc == SPMI_CMD_RESET)
@@ -672,10 +691,12 @@ static int pmif_arb_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid)
 	else
 		return -EINVAL;
 
+	raw_spin_lock_irqsave(&arb->lock_m, flags);
 	mtk_spmi_writel(arb->spmimst_base[spmidev[sid].path], arb, (cmd << 0x4) | sid, SPMI_OP_ST_CTRL);
 	ret = readl_poll_timeout_atomic(arb->spmimst_base[spmidev[sid].path] + arb->spmimst_regs[SPMI_OP_ST_STA],
 					rdata, (rdata & SPMI_OP_ST_BUSY) == SPMI_OP_ST_BUSY,
 					PMIF_DELAY_US, PMIF_TIMEOUT);
+	raw_spin_unlock_irqrestore(&arb->lock_m, flags);
 	if (ret < 0)
 		dev_err(&ctrl->dev, "timeout, err = %d\r\n", ret);
 
@@ -689,17 +710,19 @@ static int pmif_spmi_read_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	struct ch_reg *inf_reg = NULL;
 	int ret;
 	u32 data = 0;
-	u8 bc = len - 1;
+	u8 bc;
 	unsigned long flags_m = 0;
 	unsigned int opc_u32 = 0, sid_u32 = 0, bc_u32 = 0, addr_u32 = 0;
 	int swinf_err = 0;
 
 	/* Check for argument validation. */
-	if (sid & ~(0xf))
+	if (!buf || !len || len > sizeof(data))
 		return -EINVAL;
 
-	if (!arb)
-		return -EINVAL;
+	ret = pmif_check_path(arb, sid);
+	if (ret)
+		return ret;
+	bc = len - 1;
 
 	inf_reg = &arb->chan;
 	/* Check the opcode */
@@ -760,13 +783,13 @@ static int pmif_spmi_read_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	swinf_err = GET_SWINF_ERR(data);
 
 	data = pmif_readl(arb->pmif_base[spmidev[sid].path], arb, inf_reg->rdata);
-	memcpy(buf, &data, (bc & 3) + 1);
 	pmif_writel(arb->pmif_base[spmidev[sid].path], arb, 1, inf_reg->ch_rdy);
 
 	if (swinf_err) {
 		raw_spin_unlock_irqrestore(&arb->lock_m, flags_m);
 		return -EIO;
 	}
+	memcpy(buf, &data, len);
 
 	raw_spin_unlock_irqrestore(&arb->lock_m, flags_m);
 
@@ -780,17 +803,19 @@ static int pmif_spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	struct ch_reg *inf_reg = NULL;
 	int ret;
 	u32 data = 0;
-	u8 bc = len - 1;
+	u8 bc;
 	unsigned long flags_m = 0;
 	unsigned int opc_u32 = 0, sid_u32 = 0, bc_u32 = 0, addr_u32 = 0;
 	int swinf_err = 0;
 
 	/* Check for argument validation. */
-	if (sid & ~(0xf))
+	if (!buf || !len || len > sizeof(data))
 		return -EINVAL;
 
-	if (!arb)
-		return -EINVAL;
+	ret = pmif_check_path(arb, sid);
+	if (ret)
+		return ret;
+	bc = len - 1;
 
 	inf_reg = &arb->chan;
 
@@ -825,7 +850,7 @@ static int pmif_spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 	}
 
 	/* Set the write data. */
-	memcpy(&data, buf, (bc & 3) + 1);
+	memcpy(&data, buf, len);
 	pmif_writel(arb->pmif_base[spmidev[sid].path], arb, data, inf_reg->wdata);
 
 	/* Send the command. */
@@ -867,7 +892,7 @@ static int pmif_spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
 
 static struct platform_driver mtk_spmi_driver;
 
-static struct pmif mt6853_pmif_arb[] = {
+static const struct pmif mt6853_pmif_arb[] = {
 	{
 		.regs = mt6853_regs,
 		.spmimst_regs = mt6853_spmi_regs,
@@ -876,7 +901,7 @@ static struct pmif mt6853_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6877_pmif_arb[] = {
+static const struct pmif mt6877_pmif_arb[] = {
 	{
 		.regs = mt6xxx_regs,
 		.spmimst_regs = mt6853_spmi_regs,
@@ -885,7 +910,7 @@ static struct pmif mt6877_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6873_pmif_arb[] = {
+static const struct pmif mt6873_pmif_arb[] = {
 	{
 		.regs = mt6873_regs,
 		.spmimst_regs = mt6873_spmi_regs,
@@ -894,7 +919,7 @@ static struct pmif mt6873_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6893_pmif_arb[] = {
+static const struct pmif mt6893_pmif_arb[] = {
 	{
 		.regs = mt6873_regs,
 		.spmimst_regs = mt6873_spmi_regs,
@@ -903,7 +928,7 @@ static struct pmif mt6893_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6xxx_pmif_arb[] = {
+static const struct pmif mt6xxx_pmif_arb[] = {
 	{
 		.regs = mt6xxx_regs,
 		.spmimst_regs = mt6853_spmi_regs,
@@ -916,7 +941,7 @@ static struct pmif mt6xxx_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6989_pmif_arb[] = {
+static const struct pmif mt6989_pmif_arb[] = {
 	{
 		.regs = mt6xxx_regs,
 		.spmimst_regs = mt6853_spmi_regs,
@@ -929,7 +954,7 @@ static struct pmif mt6989_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6991_pmif_arb[] = {
+static const struct pmif mt6991_pmif_arb[] = {
 	{
 		.regs = mt6xxx_regs,
 		.spmimst_regs = mt6853_spmi_regs,
@@ -942,7 +967,7 @@ static struct pmif mt6991_pmif_arb[] = {
 	},
 };
 
-static struct pmif mt6993_pmif_arb[] = {
+static const struct pmif mt6993_pmif_arb[] = {
 	{
 		.regs = mt6xxx_regs,
 		.spmimst_regs = mt6853_spmi_regs,
@@ -2264,6 +2289,29 @@ static void pmif_spmi_mrdump_register(struct platform_device *pdev, struct pmif 
 }
 #endif
 
+/* Match data is immutable configuration, never storage for live controllers. */
+static int pmif_init_controller(struct spmi_controller *ctrl, const struct pmif *data)
+{
+	struct pmif *arb;
+
+	if (!data)
+		return -ENODEV;
+	arb = spmi_controller_get_drvdata(ctrl);
+	*arb = *data;
+	arb->spmic = ctrl;
+	raw_spin_lock_init(&arb->lock_m);
+	raw_spin_lock_init(&arb->lock_p);
+	arb->chan.ch_sta = PMIF_SWINF_0_STA + PMIF_CHAN_OFFSET * arb->soc_chan;
+	arb->chan.wdata = PMIF_SWINF_0_WDATA_31_0 + PMIF_CHAN_OFFSET * arb->soc_chan;
+	arb->chan.rdata = PMIF_SWINF_0_RDATA_31_0 + PMIF_CHAN_OFFSET * arb->soc_chan;
+	arb->chan.ch_send = PMIF_SWINF_0_ACC + PMIF_CHAN_OFFSET * arb->soc_chan;
+	arb->chan.ch_rdy = PMIF_SWINF_0_VLD_CLR + PMIF_CHAN_OFFSET * arb->soc_chan;
+	ctrl->cmd = pmif_arb_cmd;
+	ctrl->read_cmd = pmif_spmi_read_cmd;
+	ctrl->write_cmd = pmif_spmi_write_cmd;
+	return 0;
+}
+
 static int mtk_spmi_probe(struct platform_device *pdev)
 {
 	struct pmif *arb;
@@ -2280,14 +2328,10 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 	if (!ctrl)
 		return -ENOMEM;
 
-	ctrl->cmd = pmif_arb_cmd;
-	ctrl->read_cmd = pmif_spmi_read_cmd;
-	ctrl->write_cmd = pmif_spmi_write_cmd;
-
-	/* re-assign of_id->data */
-	spmi_controller_set_drvdata(ctrl, (void *)of_device_get_match_data(&pdev->dev));
+	err = pmif_init_controller(ctrl, of_device_get_match_data(&pdev->dev));
+	if (err)
+		goto err_put_ctrl;
 	arb = spmi_controller_get_drvdata(ctrl);
-	arb->spmic = ctrl;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pmif");
 	arb->pmif_base[spmi_path_cnt] = devm_ioremap_resource(&pdev->dev, res);
@@ -2299,10 +2343,12 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "spmimst");
 	arb->spmimst_base[spmi_path_cnt] = devm_ioremap_resource(&pdev->dev, res);
-	if (IS_ERR_OR_NULL(arb->spmimst_base[spmi_path_cnt]))
+	if (IS_ERR(arb->spmimst_base[spmi_path_cnt])) {
 		dev_notice(&pdev->dev, "[PMIF]:no spmimst found\n");
-	else
-		spmi_path_cnt++;
+		err = PTR_ERR(arb->spmimst_base[spmi_path_cnt]);
+		goto err_put_ctrl;
+	}
+	spmi_path_cnt++;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pmif-m2");
 	arb->pmif_base[spmi_path_cnt] = devm_ioremap_resource(&pdev->dev, res);
@@ -2380,6 +2426,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 	if (arb->caps == 1) {
 		arb->pmif_sys_ck = devm_clk_get(&pdev->dev, "pmif_sys_ck");
 		if (IS_ERR_OR_NULL(arb->pmif_sys_ck)) {
+			err = PTR_ERR_OR_ZERO(arb->pmif_sys_ck);
+			if (!err)
+				err = -ENODEV;
 			dev_notice(&pdev->dev, "[PMIF]:failed to get ap clock: %ld\n",
 			PTR_ERR(arb->pmif_sys_ck));
 			goto err_put_ctrl;
@@ -2387,6 +2436,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 
 		arb->pmif_tmr_ck = devm_clk_get(&pdev->dev, "pmif_tmr_ck");
 		if (IS_ERR_OR_NULL(arb->pmif_tmr_ck)) {
+			err = PTR_ERR_OR_ZERO(arb->pmif_tmr_ck);
+			if (!err)
+				err = -ENODEV;
 			dev_notice(&pdev->dev, "[PMIF]:failed to get tmr clock: %ld\n",
 			PTR_ERR(arb->pmif_tmr_ck));
 			goto err_put_ctrl;
@@ -2394,6 +2446,9 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 
 		arb->spmimst_clk_mux = devm_clk_get(&pdev->dev, "spmimst_clk_mux");
 		if (IS_ERR_OR_NULL(arb->spmimst_clk_mux)) {
+			err = PTR_ERR_OR_ZERO(arb->spmimst_clk_mux);
+			if (!err)
+				err = -ENODEV;
 			dev_notice(&pdev->dev, "[SPMIMST]:failed to get clock: %ld\n",
 			PTR_ERR(arb->spmimst_clk_mux));
 			goto err_put_ctrl;
@@ -2407,14 +2462,6 @@ static int mtk_spmi_probe(struct platform_device *pdev)
 #else
 	dev_notice(&pdev->dev, "[PMIF]:no need to get clock at fpga\n");
 #endif /* #if defined(CONFIG_MTK_FPGA) || defined(CONFIG_FPGA_EARLY_PORTING) */
-	arb->chan.ch_sta = PMIF_SWINF_0_STA + (PMIF_CHAN_OFFSET * arb->soc_chan);
-	arb->chan.wdata = PMIF_SWINF_0_WDATA_31_0 + (PMIF_CHAN_OFFSET * arb->soc_chan);
-	arb->chan.rdata = PMIF_SWINF_0_RDATA_31_0 + (PMIF_CHAN_OFFSET * arb->soc_chan);
-	arb->chan.ch_send = PMIF_SWINF_0_ACC + (PMIF_CHAN_OFFSET * arb->soc_chan);
-	arb->chan.ch_rdy = PMIF_SWINF_0_VLD_CLR + (PMIF_CHAN_OFFSET * arb->soc_chan);
-
-	raw_spin_lock_init(&arb->lock_m);
-	raw_spin_lock_init(&arb->lock_p);
 	arb->pmif_m_Thread_lock =
 		wakeup_source_register(NULL, "pmif_m wakelock");
 	arb->pmif_p_Thread_lock =
