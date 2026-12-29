@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
 import runpy
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,20 @@ BUILD = runpy.run_path(str(Path(__file__).with_name('build-recovery-local.py')))
 
 
 class IncrementalRecoveryBuildTest(unittest.TestCase):
+    def test_matching_generator_retains_android_stable_mode_as_one_make_argument(self):
+        self.assertEqual(BUILD['generator_flags'](None), [])
+        with tempfile.TemporaryDirectory(dir='/tmp/opencode') as temp:
+            generator = Path(temp) / 'gendwarfksyms'
+            generator.write_text('#!/bin/sh\nexit 0\n')
+            with self.assertRaises(ValueError):
+                BUILD['generator_flags'](generator)
+            generator.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+            self.assertEqual(BUILD['generator_flags'](generator),
+                             ['gendwarfksyms=' + str(generator) + ' --stable'])
+        for path in (Path('relative'), Path('/missing-generator'), Path('/tmp/$(shell id)')):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                BUILD['generator_flags'](path)
+
     def test_kernel_api_drivers_and_tests_remain_separate_modules(self):
         names = BUILD['source_names']([Path('mtk_chg_det.c'), Path('chg-det-test.c')])
         self.assertEqual(names, ['mtk_chg_det', 'chg-det-test'])

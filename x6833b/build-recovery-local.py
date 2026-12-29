@@ -33,7 +33,8 @@ def source_names(sources):
 
 
 def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
-          module_name=None, headers=(), include_dirs=(), build_tools=None, provider_roots=()):
+          module_name=None, headers=(), include_dirs=(), build_tools=None, provider_roots=(),
+          gendwarfksyms=None):
     names = source_names(sources)
     targets, kbuild = build_layout(names, module_name, headers)
     kbuild = include_flags(include_dirs) + kbuild
@@ -67,14 +68,14 @@ def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
         env['LD_LIBRARY_PATH'] = str(build_tools / 'lib64') + os.pathsep + env.get('LD_LIBRARY_PATH', '')
     if llvm_bin:
         env['PATH'] = str(llvm_bin) + os.pathsep + env.get('PATH', '')
-    extra = []
+    extra = generator_flags(gendwarfksyms)
     if providers:
         symbols = output / 'providers.symvers'
         symbols.write_text(provider_symvers(providers))
-        extra = ['KBUILD_EXTRA_SYMBOLS=' + str(symbols)]
-    subprocess.run(['make', '--no-print-directory', '-s', f'-j{jobs}', '-C', str(source),
-                    'ARCH=arm64', 'LLVM=1', f'O={prepared}', f'M={output}', *extra, 'modules'],
-                   env=env, check=True)
+        extra += ['KBUILD_EXTRA_SYMBOLS=' + str(symbols)]
+    command = ['make', '--no-print-directory', '-s', f'-j{jobs}', '-C', str(source),
+               'ARCH=arm64', 'LLVM=1', f'O={prepared}', f'M={output}', *extra, 'modules']
+    subprocess.run(command, env=env, check=True)
     modules = []
     for name in targets:
         mod = REPORT['read_module'](output / (name + '.ko'))
@@ -92,6 +93,10 @@ def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
                                  for m in modules},
                'include_directories': [str(p) for p in include_dirs],
                'matching_build_tools': str(build_tools) if build_tools else None,
+               'make_command': command,
+               'gendwarfksyms': str(gendwarfksyms) if gendwarfksyms else None,
+               'gendwarfksyms_sha256': hashlib.sha256(gendwarfksyms.read_bytes()).hexdigest() if gendwarfksyms else None,
+               'gendwarfksyms_mode': 'stable' if gendwarfksyms else 'kbuild-default',
                'provider_sha256': {m.path.name: hashlib.sha256(m.path.read_bytes()).hexdigest()
                                    for m in providers},
               'vmlinux_symvers_sha256': hashlib.sha256((bundle / 'vmlinux.symvers').read_bytes()).hexdigest()}
@@ -99,6 +104,18 @@ def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
     print(f'{len(modules)} candidate module(s), {len(providers)} existing providers, '
           f'{count} matching imported-symbol CRCs in closure; not staged')
     return result
+
+
+def generator_flags(path):
+    if path is None:
+        return []
+    if (not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK) or
+            not re.fullmatch(r'[A-Za-z0-9_./+-]+', str(path))):
+        raise ValueError('generator must be an executable absolute Kbuild-safe path')
+    # Android's existing kABI rules require the same stable mode as the BSP.
+    # A command-line variable replaces the entire default expression, including
+    # its optional --stable suffix: explicitly retain it as one make argument.
+    return ['gendwarfksyms=' + str(path) + ' --stable']
 
 
 def provider_closure(bundle, roots, release, versions):
@@ -178,7 +195,9 @@ if __name__ == '__main__':
     parser.add_argument('--include-dir', type=Path, action='append', default=[],
                         help='existing BSP header directory; repeat for distinct include roots')
     parser.add_argument('--build-tools', type=Path,
-                        help='matching kernel-build-tools root (bin/pahole and lib64 for gendwarfksyms)')
+                         help='matching kernel-build-tools root (bin/pahole and lib64 for gendwarfksyms)')
+    parser.add_argument('--gendwarfksyms', type=Path,
+                        help='matching generator executable, retaining Android BSP --stable mode')
     parser.add_argument('--provider', type=Path, action='append', default=[],
                         help='actual matching provider .ko; dependencies and original CRC/GPL/namespaces are retained')
     args = parser.parse_args()
@@ -191,4 +210,5 @@ if __name__ == '__main__':
             args.module_name, [p.resolve(strict=True) for p in args.headers],
             [p.resolve(strict=True) for p in args.include_dir],
             args.build_tools.resolve(strict=True) if args.build_tools else None,
-            [p.resolve(strict=True) for p in args.provider])
+            [p.resolve(strict=True) for p in args.provider],
+            args.gendwarfksyms.resolve(strict=True) if args.gendwarfksyms else None)
