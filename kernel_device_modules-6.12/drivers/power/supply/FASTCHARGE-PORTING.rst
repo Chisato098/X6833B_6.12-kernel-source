@@ -1,5 +1,42 @@
-X6833B HVDCP20/TC30 continuation -- not deployable algorithms
+X6833B HVDCP20/TC30 experimental algorithms -- not deployable
 ===========================================================
+
+Algorithm continuation (batch-v16)
+----------------------------------
+
+mtk_tran_hvdcp20_driver.c and mtk_tran_tc30_driver.c now register separate real
+charger algorithms using tran_fastcharge_algorithm.c, rather than renaming the
+voltage helper as two modules. They implement class operations, settings,
+single/series current/CV/MIVR/6-pin programming, periodic VBUS/watchdog/policy
+monitoring, session timeout, full/recharge/reset and teardown. Both require an
+experimental DT, explicit calibrated settings and the actual charge/factory
+providers. Gauge temperature is kept in tenths of Celsius for JEITA decisions.
+An active lease cannot be silently discarded on a new plug/recharge event.
+
+The connector lease is shared with USB/RFC/OTG. Its REQUIRED real guardian must
+own main-controller policy, bypass and BOTH hardware/software OVP. Absence is a
+failure, never a successful policy stub. Cleanup disables chargers, requests
+verified 5 V recovery, restores MIVR and retires the lease; an uncertain route
+stays faulted. No automatic physical negotiation or protection change occurs
+just from module insertion.
+
+The charger-algorithm class now has a private operation SRCU domain, separate
+from its public notifier domain. Unregister blocks new dispatch and drains
+sleeping operations; data is set before publication and device-add failures
+release the initialized device correctly. Its 17 export CRCs, and the adapter
+class's 17, match the unchanged BSP exactly. These support modules are EXPLICIT
+disposable-test replacements, not silent BSP or production-stage edits.
+
+Batch-v16 builds both algorithms. Combined-v4 loads all 17 candidates and the
+real experimental MMC bridge (37 modules, 1857 matching imports). The actual
+class API/unregister tests pass 117 checks per reload, three reloads. This is
+load/ABI/lifetime evidence, not success-path algorithm or phone charging proof.
+Full stock timer/bypass/topoff/series/adapter policy, probed error/PM lifecycle,
+the real guardian and calibrated physical measurements remain gates. The two
+stock rows stay unresolved and no test ZIP/GoFile upload is authorized yet.
+
+Earlier voltage component work
+-------------------------------
 
 ``tran_fastcharge_voltage.c`` implements only the voltage transaction shared
 by the two unresolved stock algorithms. It is NOT a replacement named
@@ -77,7 +114,7 @@ exact forward/reset call order, correct provider routing, initial non-5V refusal
 and full-u32 ADC/tolerance boundaries. These are RAM provider tests, NOT proof
 that a physical adapter or the board's protection policy is safe.
 
-Still required: actual stock algorithm state machines and class publication/
+At that component-only milestone, still required: actual stock algorithm state machines and class publication/
 teardown, complete DT settings, JEITA/PCB/series current/CV/6-pin behavior,
 Huawei timer behavior, real smart_charging bypass/USB ownership contracts,
 MIVR/OVP transitions, adapter selection, fault/unplug/replug integration and

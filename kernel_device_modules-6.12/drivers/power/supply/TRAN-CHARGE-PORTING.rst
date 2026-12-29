@@ -27,6 +27,10 @@ and factory-stop/OTG exclusion. Missing sensors and failed enabling attempt
 disable plus high-impedance recovery; errors are not converted into success.
 Clearing a stop/OTG flag does not automatically enable charging. Full ownership
 by the real charger/algorithm controller is still a mandatory integration gate.
+The typed snapshot now also retains temperature_decicelsius. Capacity safety
+and the new fast-charge consumers use it, so e.g. -0.1 C cannot become an
+apparently permissible zero through integer truncation. The integer-Celsius
+field remains for existing informational consumers.
 
 The aging source reads real battery/charger PSY measurements and a dedicated
 ``plug-times`` NVMEM cell. That cell must be independently established as

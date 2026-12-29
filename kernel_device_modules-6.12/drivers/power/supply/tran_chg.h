@@ -11,6 +11,7 @@ struct charger_device;
  */
 struct tran_charge_state {
 	int soc, temperature, pcb_temperature, voltage_uv, current_ua;
+	int temperature_decicelsius;
 	int fg, qmax, plug_times;
 	bool online, dcp, otg_active;
 };

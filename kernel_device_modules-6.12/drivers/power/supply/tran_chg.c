@@ -88,6 +88,7 @@ static int read_state(struct tran_charge *p, struct tran_charge_state *out)
 	    s.voltage_uv <= 0 || online < 0 || online > 1 || pcb < -60000 || pcb > 160000)
 		return -ERANGE;
 	s.temperature = temp / 10;
+	s.temperature_decicelsius = temp;
 	s.pcb_temperature = pcb / 1000;
 	s.qmax = full / 100;
 	s.fg /= 100;
@@ -242,7 +243,7 @@ int tran_ctl_aging_capacity(struct charger_device *charger, bool enable)
 	}
 	/* Factory mode6 never overrides the real caller's safety refusal. */
 	permitted = enable && !p->capacity_hold && mode != 5 && !p->stop && !p->otg &&
-		s.online && s.temperature >= 0 && s.temperature < 50;
+		s.online && s.temperature_decicelsius >= 0 && s.temperature_decicelsius < 500;
 	if (!permitted) {
 		ret = charger_dev_enable(charger, false);
 		hzret = charger_dev_enable_hz(charger, true);
