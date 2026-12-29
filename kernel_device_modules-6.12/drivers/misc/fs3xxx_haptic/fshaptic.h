@@ -18,7 +18,6 @@
 #include <linux/syscalls.h>
 #include <linux/input.h>
 
-//#define FS_HAPSTREAM
 #define FS_HAPSTREAM_NAME "tiktap_buf"
 
 //normal macro
@@ -55,28 +54,6 @@ enum haptic_nv_read_chip_type {
 	FS_FIRST_TRY = 0,
 	FS_LAST_TRY = 1,
 };
-
-enum { MMAP_BUF_DATA_VALID = 0x55,
-       MMAP_BUF_DATA_FINISHED = 0xAA,
-       MMAP_BUF_DATA_INVALID = 0xFF,
-};
-
-#define HAPSTREAM_MMAP_BUF_SIZE 1000
-#define HAPSTREAM_MMAP_PAGE_ORDER 2
-#define HAPSTREAM_MMAP_BUF_SUM 16
-
-#pragma pack(4)
-struct mmap_buf_format {
-	uint8_t status;
-	uint8_t bit;
-	int16_t length;
-
-	struct mmap_buf_format *kernel_next;
-	struct mmap_buf_format *user_next;
-	uint8_t reg_addr;
-	int8_t data[HAPSTREAM_MMAP_BUF_SIZE];
-};
-#pragma pack()
 
 #ifdef INPUT_DEV
 enum actutor_type {
@@ -147,6 +124,7 @@ struct fileops {
 
 struct foursemi {
 	struct i2c_client *i2c;
+	struct i2c_client *bus_i2c;
 	struct device *dev;
 	unsigned char name;
 	bool IsUsedIRQ;

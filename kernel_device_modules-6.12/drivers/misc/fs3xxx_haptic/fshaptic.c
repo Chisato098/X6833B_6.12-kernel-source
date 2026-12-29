@@ -45,8 +45,6 @@ const char *const pctl_names[] = {
 };
 #endif
 
-extern struct foursemi *g_foursemi;
-
 static int foursemi_i2c_read(struct foursemi *foursemi, unsigned char reg_addr,
 			     unsigned char *reg_data)
 {
@@ -54,7 +52,7 @@ static int foursemi_i2c_read(struct foursemi *foursemi, unsigned char reg_addr,
 	unsigned char cnt = 0;
 
 	while (cnt < FS_I2C_RETRIES) {
-		ret = i2c_smbus_read_byte_data(foursemi->i2c, reg_addr);
+		ret = i2c_smbus_read_byte_data(foursemi->bus_i2c, reg_addr);
 		if (ret < 0) {
 			pr_err("%s:i2c_read addr=0x%02X, cnt=%d error=%d\n",
 			       FSERROR, reg_addr, cnt, ret);
@@ -78,7 +76,7 @@ static int foursemi_i2c_write(struct foursemi *foursemi, unsigned char reg_addr,
 	unsigned char cnt = 0;
 
 	while (cnt < FS_I2C_RETRIES) {
-		ret = i2c_smbus_write_byte_data(foursemi->i2c, reg_addr,
+		ret = i2c_smbus_write_byte_data(foursemi->bus_i2c, reg_addr,
 						reg_data);
 		if (ret < 0) {
 			pr_err("%s:i2c_write addr=0x%02X, data=0x%02X, cnt=%d, error=%d\n",
@@ -140,15 +138,21 @@ static int foursemi_hw_reset(struct foursemi *foursemi)
 
 	if (foursemi == NULL) {
 		pr_err("%s:foursemi is NULL\n", FSERROR);
-		return 0;
+		return -EINVAL;
 	}
 
 #ifdef ENABLE_PIN_CONTROL
-	rc = select_pin_ctl(foursemi, "foursemi_reset_active");
-	msleep(5);
-	rc = select_pin_ctl(foursemi, "foursemi_reset_reset");
-	msleep(5);
-	rc = select_pin_ctl(foursemi, "foursemi_reset_active");
+	if (foursemi->enable_pin_control) {
+		rc = select_pin_ctl(foursemi, "foursemi_reset_active");
+		if (rc)
+			return rc;
+		msleep(5);
+		rc = select_pin_ctl(foursemi, "foursemi_reset_reset");
+		if (rc)
+			return rc;
+		msleep(5);
+		return select_pin_ctl(foursemi, "foursemi_reset_active");
+	}
 #endif
 	if (foursemi && gpio_is_valid(foursemi->reset_gpio)) {
 		gpio_set_value_cansleep(foursemi->reset_gpio, 0);
@@ -158,6 +162,7 @@ static int foursemi_hw_reset(struct foursemi *foursemi)
 		pr_info("hw_reset success\n");
 	} else {
 		pr_err("%s:hw_reset fail\n", FSERROR);
+		return -EINVAL;
 	}
 
 	return 0;
@@ -165,8 +170,11 @@ static int foursemi_hw_reset(struct foursemi *foursemi)
 
 int foursemi_haptic_softreset(struct foursemi *foursemi)
 {
-	pr_info("enter\n");
-	foursemi_i2c_write(foursemi, FS_REG_RESET, 0x02);
+	int ret;
+
+	ret = foursemi_i2c_write(foursemi, FS_REG_RESET, 0x02);
+	if (ret < 0)
+		return ret;
 	usleep_range(2000, 2500);
 	return 0;
 }
@@ -179,7 +187,7 @@ static int foursemi_read_chipid(struct foursemi *foursemi, unsigned char *reg,
 
 	pr_info("foursemi i2c addr = 0x%02x", foursemi->i2c->addr);
 	while (cnt < FS_I2C_RETRIES) {
-		ret = i2c_smbus_read_byte_data(foursemi->i2c, FS_REG_DEVID);
+		ret = i2c_smbus_read_byte_data(foursemi->bus_i2c, FS_REG_DEVID);
 		if (ret < 0) {
 			if (type == FS_FIRST_TRY) {
 				pr_info("reading chip id\n");
@@ -210,36 +218,47 @@ static int foursemi_parse_chipid(struct foursemi *foursemi)
 	pr_info("enter\n");
 	while (cnt < FS_READ_CHIPID_RETRIES) {
 		//hardware reset
-		foursemi_hw_reset(foursemi);
+		ret = foursemi_hw_reset(foursemi);
+		if (ret)
+			return ret;
 		ret = foursemi_read_chipid(foursemi, &reg, FS_FIRST_TRY);
 		if (ret < 0) {
-			//i2c->addr is from fshaptic@58, maybe it's different from fs3001_i2c_addr
-			foursemi->i2c->addr = (u16)foursemi->fs3001_i2c_addr;
-			pr_info("try to replace i2c addr [(0x%02X)] to read chip id again\n",
-				foursemi->i2c->addr);
+			/* Reserve an explicitly described alternate address, never mutate
+			 * the primary client's address behind the I2C core's ownership.
+			 */
+			if (foursemi->bus_i2c == foursemi->i2c &&
+			    foursemi->fs3001_i2c_addr != foursemi->i2c->addr) {
+				struct i2c_client *alternate;
+
+				alternate = devm_i2c_new_dummy_device(foursemi->dev,
+						foursemi->i2c->adapter,
+						foursemi->fs3001_i2c_addr);
+				if (IS_ERR(alternate))
+					return PTR_ERR(alternate);
+				foursemi->bus_i2c = alternate;
+			}
 			ret = foursemi_read_chipid(foursemi, &reg, FS_LAST_TRY);
 			if (ret < 0)
-				break;
+				return ret;
 		}
 		//rev_id
 		switch (reg) {
 		case FS3001_CHIP_ID:
-			foursemi_i2c_read(foursemi, FS_REG_REVID, &rev_id);
+			ret = foursemi_i2c_read(foursemi, FS_REG_REVID, &rev_id);
+			if (ret < 0)
+				return ret;
 			if (rev_id == FS3001_A1) {
 				foursemi->name = FS3001_A1;
 				pr_info("FS3001_A1 detected\n");
-				foursemi_haptic_softreset(foursemi);
-				return 0;
+				return foursemi_haptic_softreset(foursemi);
 			} else if (rev_id == FS3001_A2) {
 				foursemi->name = FS3001_A2;
 				pr_info("FS3001_A2 detected\n");
-				foursemi_haptic_softreset(foursemi);
-				return 0;
+				return foursemi_haptic_softreset(foursemi);
 			} else if (rev_id == FS3001_A3) {
 				foursemi->name = FS3001_A3;
 				pr_info("FS3001_A3 detected\n");
-				foursemi_haptic_softreset(foursemi);
-				return 0;
+				return foursemi_haptic_softreset(foursemi);
 			} else {
 				pr_info("unsupported ef_id = (0x%02X)\n",
 					rev_id);
@@ -268,13 +287,14 @@ static int foursemi_parse_dt(struct device *dev, struct foursemi *foursemi,
 	if (foursemi->reset_gpio >= 0) {
 		pr_info("reset gpio provided ok\n");
 	} else {
-		foursemi->reset_gpio = -1;
 		pr_err("%s:no reset gpio provided, will not HW reset device\n",
 		       FSERROR);
-		return -1;
+		return foursemi->reset_gpio;
 	}
 	foursemi->irq_gpio = of_get_named_gpio(np, "irq-gpio", 0);
 	if (foursemi->irq_gpio < 0) {
+		if (foursemi->irq_gpio != -ENOENT && foursemi->irq_gpio != -ENODATA)
+			return foursemi->irq_gpio;
 		dev_err(dev, "no irq gpio provided.\n");
 		foursemi->IsUsedIRQ = false;
 	} else {
@@ -282,13 +302,46 @@ static int foursemi_parse_dt(struct device *dev, struct foursemi *foursemi,
 		foursemi->IsUsedIRQ = true;
 	}
 	//fs3001_i2c_addr = < 0x34 >;
-	val = of_property_read_u32(np, "fs3001_i2c_addr",
-				   &foursemi->fs3001_i2c_addr);
-	if (val)
-		pr_err("%s:configure fs3001_i2c_addr error\n", FSERROR);
-	else
-		pr_info("configure fs3001_i2c_addr ok\n");
+	foursemi->fs3001_i2c_addr = foursemi->i2c->addr;
+	if (of_property_present(np, "fs3001_i2c_addr")) {
+		val = of_property_read_u32(np, "fs3001_i2c_addr",
+					  &foursemi->fs3001_i2c_addr);
+		if (val)
+			return val;
+		if (foursemi->fs3001_i2c_addr < 0x08 || foursemi->fs3001_i2c_addr > 0x77)
+			return -EINVAL;
+	}
 	return 0;
+}
+
+static void foursemi_cleanup(struct foursemi *foursemi)
+{
+	struct fs3001 *fs3001 = foursemi->fs3001;
+
+	if (fs3001 && fs3001->runtime_ready) {
+		fs3001->initializing = false;
+		/* Wake sleepers before input unregister waits for an FF upload. */
+		WRITE_ONCE(fs3001->stopping, true);
+		atomic_set(&fs3001->exit_in_rtp_loop, 1);
+		wake_up_all(&fs3001->wait_q);
+		wake_up_all(&fs3001->stop_wait_q);
+		fs3001_vibrator_unregister(fs3001);
+		if (fs3001->input_dev) {
+			if (fs3001->input_registered)
+				input_unregister_device(fs3001->input_dev);
+			else
+				input_free_device(fs3001->input_dev);
+			fs3001->input_dev = NULL;
+			fs3001->input_registered = false;
+		}
+		if (fs3001->irq >= 0) {
+			/* Drain the threaded handler before freeing RTP/work state. */
+			devm_free_irq(foursemi->dev, fs3001->irq, fs3001);
+			fs3001->irq = -1;
+		}
+		fs3001_vibrator_cleanup(fs3001);
+	}
+	i2c_set_clientdata(foursemi->i2c, NULL);
 }
 
 static int foursemi_i2c_probe(struct i2c_client *i2c)
@@ -346,13 +399,14 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 	int rc = 0;
 	int effect_count_max;
 	int ret = -1;
-	int irq_flags = 0;
+	int irq;
 #ifdef ENABLE_PIN_CONTROL
 	int i;
 #endif
 
 	pr_info("enter\n");
-	if (!i2c_check_functionality(i2c->adapter, I2C_FUNC_I2C)) {
+	if (!i2c_check_functionality(i2c->adapter,
+				     I2C_FUNC_I2C | I2C_FUNC_SMBUS_BYTE_DATA)) {
 		pr_err("%s:check_functionality failed\n", FSERROR);
 		return -EIO;
 	}
@@ -361,17 +415,19 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 	if (foursemi == NULL)
 		return -ENOMEM;
 
-	//input dev
-	input_dev = devm_input_allocate_device(&i2c->dev);
-	if (!input_dev)
-		return -ENOMEM;
-
 	//save i2c_client,device to foursemi struct
 	foursemi->dev = &i2c->dev;
 	foursemi->i2c = i2c;
+	foursemi->bus_i2c = i2c;
+	foursemi->reset_gpio = -1;
+	foursemi->irq_gpio = -1;
 	//save foursemi to i2c->dev->driver_data  (Driver data, set and get with dev_set/get_drvdata)
 	i2c_set_clientdata(i2c, foursemi);
 	//get data from dts
+	if (!np) {
+		ret = -EINVAL;
+		goto err_parse_dt;
+	}
 	if (np) {
 		ret = foursemi_parse_dt(&i2c->dev, foursemi, np);
 		if (ret) {
@@ -383,31 +439,29 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 
 	foursemi->enable_pin_control = 0;
 #ifdef ENABLE_PIN_CONTROL
-	//devm_pinctrl_get gets pinctrl info, reture value is a struct pinctrl *foursemi_pinctrl;
-	foursemi->foursemi_pinctrl = devm_pinctrl_get(&i2c->dev);
-	if (IS_ERR(foursemi->foursemi_pinctrl)) {
-		if (PTR_ERR(foursemi->foursemi_pinctrl) == -EPROBE_DEFER) {
-			pr_err("%s:pinctrl not ready\n", FSERROR);
-			return -EPROBE_DEFER;
+	/* GPIO-only MediaTek bindings do not supply the Qualcomm pinctrl names. */
+	if (of_property_match_string(np, "pinctrl-names", pctl_names[0]) >= 0 ||
+	    of_property_match_string(np, "pinctrl-names", pctl_names[1]) >= 0 ||
+	    of_property_match_string(np, "pinctrl-names", pctl_names[2]) >= 0) {
+		foursemi->foursemi_pinctrl = devm_pinctrl_get(&i2c->dev);
+		if (IS_ERR(foursemi->foursemi_pinctrl)) {
+			ret = PTR_ERR(foursemi->foursemi_pinctrl);
+			goto err_parse_dt;
 		}
-		pr_err("%s:target does not use pinctrl\n", FSERROR);
-		foursemi->foursemi_pinctrl = NULL;
-		rc = -EINVAL;
-		return rc;
-	}
-	for (i = 0; i < ARRAY_SIZE(foursemi->pinctrl_state); i++) {
-		const char *n = pctl_names[i];
-		//get pin_state(get it from different pctl_names setting)
-		struct pinctrl_state *state =
-			pinctrl_lookup_state(foursemi->foursemi_pinctrl, n);
-		if (!IS_ERR(state)) {
-			pr_info("found pin control %s\n", n);
+		for (i = 0; i < ARRAY_SIZE(foursemi->pinctrl_state); i++) {
+			struct pinctrl_state *state = pinctrl_lookup_state(
+				foursemi->foursemi_pinctrl, pctl_names[i]);
+
+			if (IS_ERR(state)) {
+				ret = PTR_ERR(state);
+				goto err_parse_dt;
+			}
 			foursemi->pinctrl_state[i] = state;
-			foursemi->enable_pin_control = 1;
-			foursemi_set_interrupt(foursemi);
-			continue;
 		}
-		pr_err("%s:cannot find '%s'\n", FSERROR, n);
+		foursemi->enable_pin_control = 1;
+		ret = foursemi_set_interrupt(foursemi);
+		if (ret)
+			goto err_parse_dt;
 	}
 #endif
 	//if not find pin_control or ENABLE_PIN_CONTROL not defined
@@ -431,7 +485,7 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 	if (gpio_is_valid(foursemi->irq_gpio)) {
 		pr_info("gpio_is_valid(foursemi->irq_gpio)==1\n");
 		ret = devm_gpio_request_one(&i2c->dev, foursemi->irq_gpio,
-					    GPIOF_DIR_IN, "foursemi_int");
+					    GPIOF_IN, "foursemi_int");
 		if (ret) {
 			pr_err("%s:int request failed\n", FSERROR);
 			goto err_irq_gpio_request;
@@ -450,12 +504,13 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 			&i2c->dev, sizeof(struct fs3001), GFP_KERNEL);
 		if (foursemi->fs3001 == NULL) {
 			/* GPIOs and allocations belong to this device's devres. */
-			return -ENOMEM;
+			ret = -ENOMEM;
+			goto err_id;
 		}
 
 		//save settings
 		foursemi->fs3001->dev = foursemi->dev;
-		foursemi->fs3001->i2c = foursemi->i2c;
+		foursemi->fs3001->i2c = foursemi->bus_i2c;
 		foursemi->fs3001->reset_gpio = foursemi->reset_gpio;
 		foursemi->fs3001->irq_gpio = foursemi->irq_gpio;
 		foursemi->fs3001->isUsedIntn = foursemi->IsUsedIRQ;
@@ -464,10 +519,17 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 		foursemi->fs3001->f0_cali_data = 0x90;
 		foursemi->fs3001->osc_cali_data = 0x90;
 		foursemi->fs3001->offset = 512;
+		foursemi->fs3001->name = foursemi->name;
+		ret = fs3001_vibrator_init(foursemi->fs3001);
+		if (ret)
+			goto err_fs3001_check_qualify;
 
 		//otp?
-		if (!fs3001_check_qualify(foursemi->fs3001)) {
+		ret = fs3001_check_qualify(foursemi->fs3001);
+		if (ret <= 0) {
 			pr_err("%s:unqualified chip!\n", FSERROR);
+			if (!ret)
+				ret = -ENODEV;
 			goto err_fs3001_check_qualify; //zzzz: remove it for fpga test
 		}
 
@@ -481,40 +543,19 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 			}
 		}
 
-		//irq
-		if (gpio_is_valid(foursemi->fs3001->irq_gpio) &&
-		    !(foursemi->fs3001->flags & FS3001_FLAG_SKIP_INTERRUPTS)) {
-			//register irq handler
-			fs3001_interrupt_setup(foursemi->fs3001);
-			irq_flags = IRQF_TRIGGER_FALLING | IRQF_ONESHOT;
-			ret = devm_request_threaded_irq(
-				&i2c->dev,
-				gpio_to_irq(foursemi->fs3001->irq_gpio), NULL,
-				fs3001_irq, irq_flags, "fs3001",
-				foursemi->fs3001);
-			if (ret != 0) {
-				pr_err("%s:failed to request IRQ %d: %d\n",
-				       FSERROR,
-				       gpio_to_irq(foursemi->fs3001->irq_gpio),
-				       ret);
-				goto err_fs3001_irq;
-			}
-		} else {
-			pr_err("%s:skipping IRQ registration\n", FSERROR);
-			//disable feature support if gpio was invalid
-			foursemi->fs3001->flags |= FS3001_FLAG_SKIP_INTERRUPTS;
-		}
-
-		//fs3001_vibrator_init
-		//1:init fs3001->timer
-		//2:init fs3001->long_vibrate_work,fs3001->rtp_work
-		//3:init fs3001->lock,fs3001->rtp_lock
-		//4:init fs3001->wait_q,fs3001->stop_wait_q
-		fs3001_vibrator_init(foursemi->fs3001);
 		//fs3001 reg init
+		foursemi->fs3001->initializing = true;
 		fs3001_reg_init(foursemi->fs3001);
+		if (foursemi->fs3001->init_error) {
+			ret = foursemi->fs3001->init_error;
+			goto err_fs3001_irq;
+		}
 		//fs3001 f0 cali setting
 		fs3001_f0_cali_setting_init(foursemi->fs3001);
+		if (foursemi->fs3001->init_error) {
+			ret = foursemi->fs3001->init_error;
+			goto err_fs3001_irq;
+		}
 		//fs3001_haptic_init
 		//1:init fs3001->haptic_audio.timer
 		//2:init fs3001->haptic_audio.ctr_list(list_head)
@@ -525,44 +566,76 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 		//7:vbat
 		//8:auto brake
 		//9:f0 cali
-		fs3001_haptic_init(foursemi->fs3001);
-		//load ram bin
-		fs3001_ram_work_init(foursemi->fs3001);
-
+		ret = fs3001_haptic_init(foursemi->fs3001);
+		if (foursemi->fs3001->init_error)
+			ret = foursemi->fs3001->init_error;
+		foursemi->fs3001->initializing = false;
+		if (ret < 0)
+			goto err_fs3001_irq;
+		WRITE_ONCE(foursemi->fs3001->hardware_ready, true);
+		/* No interrupt can run until every lock/work/timer is initialized. */
+		if (gpio_is_valid(foursemi->fs3001->irq_gpio) &&
+		    !(foursemi->fs3001->flags & FS3001_FLAG_SKIP_INTERRUPTS)) {
+			irq = gpio_to_irq(foursemi->fs3001->irq_gpio);
+			if (irq < 0) {
+				ret = irq;
+				goto err_fs3001_irq;
+			}
+			ret = fs3001_interrupt_setup(foursemi->fs3001);
+			if (ret)
+				goto err_fs3001_irq;
+			ret = devm_request_threaded_irq(&i2c->dev, irq, NULL,
+					fs3001_irq, IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+					"fs3001", foursemi->fs3001);
+			if (ret)
+				goto err_fs3001_irq;
+			foursemi->fs3001->irq = irq;
+		} else {
+			foursemi->fs3001->flags |= FS3001_FLAG_SKIP_INTERRUPTS;
+			foursemi->fs3001->isUsedIntn = false;
+		}
+		ret = device_init_wakeup(&i2c->dev, true);
+		if (ret)
+			goto err_fs3001_irq;
+		foursemi->fs3001->wakeup_enabled = true;
+		input_dev = input_allocate_device();
+		if (!input_dev) {
+			ret = -ENOMEM;
+			goto err_fs3001_irq;
+		}
+		input_dev->dev.parent = &i2c->dev;
 		//fs3001 input config
 		input_dev->name = "fshaptic";
 		input_set_drvdata(input_dev, foursemi->fs3001);
 		foursemi->fs3001->input_dev = input_dev;
 		input_set_capability(input_dev, EV_FF, FF_CONSTANT);
 		input_set_capability(input_dev, EV_FF, FF_GAIN);
-		if (foursemi->fs3001->effects_count != 0) {
-			input_set_capability(input_dev, EV_FF, FF_PERIODIC);
-			input_set_capability(input_dev, EV_FF, FF_CUSTOM);
-		}
+		input_set_capability(input_dev, EV_FF, FF_PERIODIC);
+		input_set_capability(input_dev, EV_FF, FF_CUSTOM);
 
 		if (foursemi->fs3001->effects_count + 1 > FF_EFFECT_COUNT_MAX)
 			effect_count_max = foursemi->fs3001->effects_count + 1;
 		else
 			effect_count_max = FF_EFFECT_COUNT_MAX;
 
+		foursemi->fs3001->ff_slots = devm_kcalloc(&i2c->dev, effect_count_max,
+					 sizeof(*foursemi->fs3001->ff_slots), GFP_KERNEL);
+		if (!foursemi->fs3001->ff_slots) {
+			ret = -ENOMEM;
+			goto err_fs3001_irq;
+		}
+		foursemi->fs3001->ff_slot_count = effect_count_max;
+		foursemi->fs3001->ff_active_id = -1;
 		rc = input_ff_create(input_dev, effect_count_max);
 		if (rc < 0) {
 			dev_err(foursemi->fs3001->dev,
 				"create FF input device failed, rc=%d\n", rc);
-			return rc;
+			ret = rc;
+			goto err_fs3001_irq;
 		} else {
 			pr_info("input_ff_create ok, rc=%d\n", rc);
 		}
 
-		foursemi->fs3001->work_queue = create_singlethread_workqueue(
-			"fs3001_vibrator_work_queue");
-		if (!foursemi->fs3001->work_queue) {
-			dev_err(&i2c->dev,
-				"Error creating fs3001_vibrator_work_queue\n");
-			goto err_fs3001_sysfs;
-		}
-		INIT_WORK(&foursemi->fs3001->set_gain_work,
-			  fs3001_haptics_set_gain_work_routine);
 		ff = input_dev->ff;
 		ff->upload = fs3001_haptics_upload_effect;
 		ff->playback = fs3001_haptics_playback;
@@ -571,44 +644,36 @@ static int foursemi_i2c_probe(struct i2c_client *i2c)
 		rc = input_register_device(input_dev);
 		if (rc < 0) {
 			pr_err("%s:register input device failed, rc=%d\n",
-			       FSERROR, rc);
-			goto fs3001_destroy_ff;
+				       FSERROR, rc);
+			ret = rc;
+			goto err_fs3001_irq;
 		} else {
 			pr_info("input_register_device ok, rc=%d\n", rc);
 		}
+		foursemi->fs3001->input_registered = true;
 	} else {
+		ret = -ENODEV;
 		goto err_parse_dt;
 	}
 
 	dev_set_drvdata(&i2c->dev, foursemi);
-	g_foursemi = foursemi;
+	/* Publish the user interfaces only after the complete device is ready. */
+	ret = fs3001_vibrator_register(foursemi->fs3001);
+	if (ret)
+		goto err_fs3001_irq;
+	/* Only a fully successful probe may queue firmware work. */
+	fs3001_ram_work_init(foursemi->fs3001);
 	pr_info("probe completed successfully!\n");
 	return 0;
 
-err_fs3001_sysfs:
-	if (foursemi->name == FS3001_A1 || foursemi->name == FS3001_A2 ||
-	    foursemi->name == FS3001_A3)
-		devm_free_irq(&i2c->dev,
-			      gpio_to_irq(foursemi->fs3001->irq_gpio),
-			      foursemi->fs3001);
-fs3001_destroy_ff:
-	if (foursemi->name == FS3001_A1 || foursemi->name == FS3001_A2 ||
-	    foursemi->name == FS3001_A3)
-		input_ff_destroy(foursemi->fs3001->input_dev);
 err_fs3001_irq:
 err_fs3001_parse_dt:
 err_fs3001_check_qualify: //for fpga test + //
-	if (foursemi->name == FS3001_A1 || foursemi->name == FS3001_A2 ||
-	    foursemi->name == FS3001_A3) {
-		devm_kfree(&i2c->dev, foursemi->fs3001);
-		foursemi->fs3001 = NULL;
-	}
 err_id:
 err_irq_gpio_request:
 err_reset_gpio_request:
 err_parse_dt:
-	devm_kfree(&i2c->dev, foursemi);
-	foursemi = NULL;
+	foursemi_cleanup(foursemi);
 	return ret;
 }
 
@@ -616,43 +681,8 @@ static void foursemi_i2c_remove(struct i2c_client *i2c)
 {
 	struct foursemi *foursemi = i2c_get_clientdata(i2c);
 
-	pr_info("enter \n");
-
-	if (foursemi->name == FS3001_A1 || foursemi->name == FS3001_A2 ||
-	    foursemi->name == FS3001_A3) {
-		pr_info("remove fs3001\n");
-		cancel_delayed_work_sync(&foursemi->fs3001->ram_work);
-		cancel_work_sync(&foursemi->fs3001->haptic_audio.work);
-		hrtimer_cancel(&foursemi->fs3001->haptic_audio.timer);
-		if (foursemi->fs3001->isUsedIntn)
-			cancel_work_sync(&foursemi->fs3001->rtp_work);
-		cancel_work_sync(&foursemi->fs3001->long_vibrate_work);
-#ifdef FS_HAPSTREAM
-		proc_remove(foursemi->fs3001->fs_config_proc);
-		free_pages((unsigned long)foursemi->fs3001->start_buf,
-			   HAPSTREAM_MMAP_PAGE_ORDER);
-		foursemi->fs3001->start_buf = NULL;
-#endif
-		hrtimer_cancel(&foursemi->fs3001->timer);
-		mutex_destroy(&foursemi->fs3001->lock);
-		mutex_destroy(&foursemi->fs3001->rtp_lock);
-		mutex_destroy(&foursemi->fs3001->haptic_audio.lock);
-		sysfs_remove_group(&foursemi->fs3001->i2c->dev.kobj,
-				   &fs3001_vibrator_attribute_group);
-		devm_free_irq(&i2c->dev,
-			      gpio_to_irq(foursemi->fs3001->irq_gpio),
-			      foursemi->fs3001);
-#ifdef TIMED_OUTPUT
-		timed_output_dev_unregister(&foursemi->fs3001->vib_dev);
-#endif
-		devm_kfree(&i2c->dev, foursemi->fs3001);
-		foursemi->fs3001 = NULL;
-	} else {
-		pr_err("%s:no chip\n", FSERROR);
-		return;
-	}
-
-	pr_info("exit\n");
+	if (foursemi)
+		foursemi_cleanup(foursemi);
 }
 
 static const struct i2c_device_id foursemi_i2c_id[] = { { FOURSEMI_I2C_NAME,

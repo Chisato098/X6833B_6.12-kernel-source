@@ -26,203 +26,40 @@
 #include "fshaptic3001_reg.h"
 #include "fshaptic3001.h"
 #include "fshaptic.h"
+#include "fs3001_firmware.h"
+#include "fs3001_calibration.h"
+#include "fs3001_audio.h"
+#include "fs3001_bootargs.h"
+#include "fs3001_control.h"
 
 static unsigned char ERROR_CODE = 0xFF;
 static char *FSERROR = "FSERROR";
 static char *FSREAD = "FSREAD";
 static char *FSWRITE = "FSWRITE";
 static char *FSWRITEBULK = "FSWRITEBULK";
-static unsigned char fs3001_haptic_osc_read_status(struct fs3001 *fs3001);
-static void fs3001_haptic_diagnostic_sequence(struct fs3001 *fs3001);
-static void
-fs3001_haptic_set_diagnostic_reg_to_default_value(struct fs3001 *fs3001);
+struct fs3001_diagnostic_state {
+	bool valid;
+	u8 interrupt, analog, software, sar;
+};
+static int fs3001_haptic_diagnostic_sequence(struct fs3001 *fs,
+					   struct fs3001_diagnostic_state *saved);
+static int fs3001_haptic_diagnostic_restore(struct fs3001 *fs,
+					  const struct fs3001_diagnostic_state *saved);
+static int fs3001_haptic_sar_sample(struct fs3001 *fs, u8 capture, unsigned int *sample);
 static int fs3001_haptic_offset_calibration(struct fs3001 *fs3001);
 //zzzz static void fs3001_haptic_duration_ram_play_config(struct fs3001 *fs3001,int duration);
 
 static char *fs3001_ram_name = "fs3001_haptic.bin";
-static char fs3001_rtp_name[][FS3001_RTP_NAME_MAX] = {
-	{ "aw8622x_osc_rtp_24K_5s.bin" },
-	{ "AcousticGuitar_RTP.bin" }, //21
-	{ "Blues_RTP.bin" },
-	{ "Candy_RTP.bin" },
-	{ "Carousel_RTP.bin" },
-	{ "Celesta_RTP.bin" },
-	{ "Childhood_RTP.bin" },
-	{ "Country_RTP.bin" },
-	{ "Cowboy_RTP.bin" },
-	{ "Echo_RTP.bin" },
-	{ "Fairyland_RTP.bin" },
-	{ "Fantasy_RTP.bin" }, //31
-	{ "Field_Trip_RTP.bin" },
-	{ "Glee_RTP.bin" },
-	{ "Glockenspiel_RTP.bin" },
-	{ "Ice_Latte_RTP.bin" },
-	{ "Kung_Fu_RTP.bin" },
-	{ "Leisure_RTP.bin" },
-	{ "Lollipop_RTP.bin" },
-	{ "MiMix2_RTP.bin" },
-	{ "Mi_RTP.bin" },
-	{ "MiHouse_RTP.bin" }, //41
-	{ "MiJazz_RTP.bin" },
-	{ "MiRemix_RTP.bin" },
-	{ "Mountain_Spring_RTP.bin" },
-	{ "Orange_RTP.bin" },
-	{ "WindChime_RTP.bin" }, //46
-	{ "Space_Age_RTP.bin" },
-	{ "ToyRobot_RTP.bin" },
-	{ "Vigor_RTP.bin" },
-	{ "Bottle_RTP.bin" },
-	{ "Bubble_RTP.bin" }, //51
-	{ "Bullfrog_RTP.bin" },
-	{ "Burst_RTP.bin" },
-	{ "Chirp_RTP.bin" },
-	{ "Clank_RTP.bin" },
-	{ "Crystal_RTP.bin" },
-	{ "FadeIn_RTP.bin" },
-	{ "FadeOut_RTP.bin" },
-	{ "Flute_RTP.bin" },
-	{ "Fresh_RTP.bin" },
-	{ "Frog_RTP.bin" }, //61
-	{ "Guitar_RTP.bin" },
-	{ "Harp_RTP.bin" },
-	{ "IncomingMessage_RTP.bin" },
-	{ "MessageSent_RTP.bin" },
-	{ "Moment_RTP.bin" },
-	{ "NotificationXylophone_RTP.bin" },
-	{ "Potion_RTP.bin" },
-	{ "Radar_RTP.bin" },
-	{ "Spring_RTP.bin" },
-	{ "Swoosh_RTP.bin" }, //71
-	{ "Gesture_UpSlide_RTP.bin" },
-	{ "Gesture_UpHold_RTP.bin" },
-	{ "Charge_Wire_RTP.bin" },
-	{ "Charge_Wireless_RTP.bin" },
-	{ "Unlock_Failed_RTP.bin" },
-	{ "FOD_Motion1_RTP.bin" },
-	{ "FOD_Motion2_RTP.bin" },
-	{ "FOD_Motion3_RTP.bin" },
-	{ "FOD_Motion4_RTP.bin" },
-	{ "FaceID_Wrong1_RTP.bin" },
-	{ "FaceID_Wrong2_RTP.bin" }, //82
-	{ "uninstall_animation_rtp.bin" },
-	{ "uninstall_dialog_rtp.bin" },
-	{ "screenshot_rtp.bin" },
-	{ "lockscreen_camera_entry_rtp.bin" },
-	{ "launcher_edit_rtp.bin" },
-	{ "launcher_icon_selection_rtp.bin" },
-	{ "taskcard_remove_rtp.bin" },
-	{ "task_cleanall_rtp.bin" },
-	{ "new_iconfolder_rtp.bin" },
-	{ "notification_remove_rtp.bin" },
-	{ "notification_cleanall_rtp.bin" },
-	{ "notification_setting_rtp.bin" },
-	{ "game_turbo_rtp.bin" },
-	{ "NFC_card_rtp.bin" },
-	{ "wakeup_voice_assistant_rtp.bin" },
-	{ "NFC_card_slow_rtp.bin" },
-	{ "POCO_RTP.bin" }, //99
-	{ "aw8622x_rtp.bin" }, //100
-	{ "offline_countdown_RTP.bin" },
-	{ "scene_bomb_injury_RTP.bin" },
-	{ "scene_bomb_RTP.bin" }, //103
-	{ "door_open_RTP.bin" },
-	{ "aw8622x_rtp.bin" },
-	{ "scene_step_RTP.bin" }, //106
-	{ "crawl_RTP.bin" },
-	{ "scope_on_RTP.bin" },
-	{ "scope_off_RTP.bin" },
-	{ "magazine_quick_RTP.bin" },
-	{ "grenade_RTP.bin" },
-	{ "scene_getshot_RTP.bin" }, //112
-	{ "grenade_explosion_RTP.bin" },
-	{ "punch_RTP.bin" },
-	{ "pan_RTP.bin" },
-	{ "bandage_RTP.bin" },
-	{ "aw8622x_rtp.bin" },
-	{ "scene_jump_RTP.bin" },
-	{ "vehicle_plane_RTP.bin" }, //119
-	{ "scene_openparachute_RTP.bin" }, //120
-	{ "scene_closeparachute_RTP.bin" }, //121
-	{ "vehicle_collision_RTP.bin" },
-	{ "vehicle_buggy_RTP.bin" }, //123
-	{ "vehicle_dacia_RTP.bin" }, //124
-	{ "vehicle_moto_RTP.bin" }, //125
-	{ "firearms_akm_RTP.bin" }, //126
-	{ "firearms_m16a4_RTP.bin" }, //127
-	{ "aw8622x_rtp.bin" },
-	{ "firearms_awm_RTP.bin" }, //129
-	{ "firearms_mini14_RTP.bin" }, //130
-	{ "firearms_vss_RTP.bin" }, //131
-	{ "firearms_qbz_RTP.bin" }, //132
-	{ "firearms_ump9_RTP.bin" }, //133
-	{ "firearms_dp28_RTP.bin" }, //134
-	{ "firearms_s1897_RTP.bin" }, //135
-	{ "aw8622x_rtp.bin" },
-	{ "firearms_p18c_RTP.bin" }, //137
-	{ "aw8622x_rtp.bin" },
-	{ "aw8622x_rtp.bin" },
-	{ "CFM_KillOne_RTP.bin" },
-	{ "CFM_Headshot_RTP.bin" }, //141
-	{ "CFM_MultiKill_RTP.bin" },
-	{ "CFM_KillOne_Strong_RTP.bin" },
-	{ "CFM_Headshot_Strong_RTP.bin" },
-	{ "CFM_MultiKill_Strong_RTP.bin" },
-	{ "CFM_Weapon_Grenade_Explode_RTP.bin" },
-	{ "CFM_Weapon_Grenade_KillOne_RTP.bin" },
-	{ "CFM_ImpactFlesh_Normal_RTP.bin" },
-	{ "CFM_Weapon_C4_Installed_RTP.bin" },
-	{ "CFM_Hero_Appear_RTP.bin" },
-	{ "CFM_UI_Reward_OpenBox_RTP.bin" },
-	{ "CFM_UI_Reward_Task_RTP.bin" },
-	{ "CFM_Weapon_BLT_Shoot_RTP.bin" }, //153
-	{ "Atlantis_RTP.bin" },
-	{ "DigitalUniverse_RTP.bin" },
-	{ "Reveries_RTP.bin" },
-	{ "FOD_Motion_Triang_RTP.bin" },
-	{ "FOD_Motion_Flare_RTP.bin" },
-	{ "FOD_Motion_Ripple_RTP.bin" },
-	{ "FOD_Motion_Spiral_RTP.bin" },
-	{ "gamebox_launch_rtp.bin" }, // 161
-	{ "Gesture_Back_Pull_RTP.bin" }, // 162
-	{ "Gesture_Back_Release_RTP.bin" }, // 163
-	{ "alert_rtp.bin" }, // 164
-	{ "feedback_negative_light_rtp.bin" }, // 165
-	{ "feedback_neutral_rtp.bin" }, // 166
-	{ "feedback_positive_rtp.bin" }, // 167
-	{ "fingerprint_record_rtp.bin" }, // 168
-	{ "lockdown_rtp.bin" }, // 169
-	{ "sliding_damping_rtp.bin" }, // 170
-	{ "todo_alldone_rtp.bin" }, // 171
-	{ "uninstall_animation_icon_rtp.bin" }, // 172
-	{ "signal_button_highlight_rtp.bin" }, //173
-	{ "signal_button_negative_rtp.bin" },
-	{ "signal_button_rtp.bin" },
-	{ "signal_clock_high_rtp.bin" }, //176
-	{ "signal_clock_rtp.bin" },
-	{ "signal_clock_unit_rtp.bin" },
-	{ "signal_inputbox_rtp.bin" },
-	{ "signal_key_high_rtp.bin" },
-	{ "signal_key_unit_rtp.bin" }, //181
-	{ "signal_list_highlight_rtp.bin" },
-	{ "signal_list_rtp.bin" },
-	{ "signal_picker_rtp.bin" },
-	{ "signal_popup_rtp.bin" },
-	{ "signal_seekbar_rtp.bin" }, //186
-	{ "signal_switch_rtp.bin" },
-	{ "signal_tab_rtp.bin" },
-	{ "signal_text_rtp.bin" },
-	{ "signal_transition_light_rtp.bin" },
-	{ "signal_transition_rtp.bin" }, //191
-	{ "haptics_video_rtp.bin" }, //192
+/* Exact filename table from the pinned X6833B stock module, not Xiaomi effects.
+ * Firmware contents remain external, supplied by the owner's stock installation.
+ */
+static const char fs3001_rtp_name[][FS3001_RTP_NAME_MAX] = {
+	"fs3001_osc_rtp_12K_10s.bin",
+	"fs3001_1.bin",
+	"fs3001_2.bin",
 };
 
-struct pm_qos_request fs3001_pm_qos_req_vb;
-
 static int wf_repeat[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
-
-struct foursemi *g_foursemi = NULL;
-
-char str[300];
 
 void fs3001_debug_message(struct fs3001 *fs3001, const char *p_char)
 {
@@ -233,27 +70,16 @@ void fs3001_debug_message(struct fs3001 *fs3001, const char *p_char)
 
 static void pm_qos_enable(struct fs3001 *fs3001, bool b_enable)
 {
-#ifdef FS_KERNEL_VER_OVER_5_10
-	sprintf(str, "%s,OVER_5_10 enable=%d, Qos_time=%d\n", __func__,
-		b_enable, fs3001->Qos_time);
-	fs3001_debug_message(fs3001, str);
-	if (b_enable) {
-		cpu_latency_qos_add_request(&fs3001_pm_qos_req_vb,
-					    fs3001->Qos_time);
-	} else {
-		cpu_latency_qos_remove_request(&fs3001_pm_qos_req_vb);
+	/* RTP and calibration may overlap; neither owns another device's request. */
+	mutex_lock(&fs3001->qos_lock);
+	if (b_enable && !READ_ONCE(fs3001->stopping)) {
+		if (!fs3001->qos_users++)
+			cpu_latency_qos_add_request(&fs3001->qos_request,
+						    fs3001->Qos_time);
+	} else if (!b_enable && fs3001->qos_users && !--fs3001->qos_users) {
+		cpu_latency_qos_remove_request(&fs3001->qos_request);
 	}
-#else
-	sprintf(str, "%s,NOT OVER_5_10 enable=%d, Qos_time=%d\n", __func__,
-		b_enable, fs3001->Qos_time);
-	fs3001_debug_message(fs3001, str);
-	if (b_enable) {
-		pm_qos_add_request(&fs3001_pm_qos_req_vb,
-				   PM_QOS_CPU_DMA_LATENCY, fs3001->Qos_time);
-	} else {
-		pm_qos_remove_request(&fs3001_pm_qos_req_vb);
-	}
-#endif
+	mutex_unlock(&fs3001->qos_lock);
 }
 
 //fs3001 i2c write/read
@@ -305,6 +131,9 @@ static int fs3001_i2c_write(struct fs3001 *fs3001, unsigned char reg_addr,
 		usleep_range(FS3001_I2C_RETRY_DELAY * 1000,
 			     FS3001_I2C_RETRY_DELAY * 1000 + 500);
 	}
+	/* Preserve the first probe-programming failure across legacy void helpers. */
+	if (ret < 0 && fs3001->initializing && !fs3001->init_error)
+		fs3001->init_error = ret;
 	return ret;
 }
 
@@ -330,14 +159,23 @@ static int fs3001_i2c_read(struct fs3001 *fs3001, unsigned char reg_addr,
 		usleep_range(FS3001_I2C_RETRY_DELAY * 1000,
 			     FS3001_I2C_RETRY_DELAY * 1000 + 500);
 	}
-	return ret;
+	if (ret < 0 && fs3001->initializing && !fs3001->init_error)
+		fs3001->init_error = ret;
+	return ret < 0 ? ret : 0;
 }
 
 static int fs3001_i2c_writes(struct fs3001 *fs3001, unsigned char reg_addr,
-			     unsigned char *buf, unsigned int len)
+			     const unsigned char *buf, unsigned int len)
 {
+	char str[300];
 	int ret = -1;
 	unsigned char *data = NULL;
+	const struct i2c_adapter_quirks *quirks = fs3001->i2c->adapter->quirks;
+
+	if (!buf || !len || len > U16_MAX - 1)
+		return -EINVAL;
+	if (quirks && quirks->max_write_len && len + 1 > quirks->max_write_len)
+		return -EMSGSIZE;
 
 	data = kmalloc(len + 1, GFP_KERNEL);
 	if (data == NULL) {
@@ -347,9 +185,12 @@ static int fs3001_i2c_writes(struct fs3001 *fs3001, unsigned char reg_addr,
 	data[0] = reg_addr;
 	memcpy(&data[1], buf, len);
 	ret = i2c_master_send(fs3001->i2c, data, len + 1);
-	if (ret < 0)
+	if (ret != len + 1) {
 		pr_err("%s:i2c master send error\n", FSERROR);
-	else {
+		if (ret >= 0)
+			ret = -EIO;
+	} else {
+		ret = 0;
 		sprintf(str, "%s,%s,addr=0x%02X, data=[%d]\n", __func__,
 			FSWRITEBULK, reg_addr, len);
 		fs3001_debug_message(fs3001, str);
@@ -385,6 +226,32 @@ static int fs3001_i2c_write_bits_1(struct fs3001 *fs3001,
 		return ret;
 	}
 	return 0;
+}
+
+/* Two-register controls publish their software value only after both writes.
+ * A failed write may have reached the chip: restore both saved bytes, and stop
+ * trusting RAM/playback state if that recovery itself cannot be confirmed.
+ */
+static int fs3001_write_pair(struct fs3001 *fs, u8 first, u8 first_value,
+			     u8 second, u8 second_value)
+{
+	u8 saved_first, saved_second;
+	int result, cleanup;
+
+	result = fs3001_i2c_read(fs, first, &saved_first);
+	if (!result)
+		result = fs3001_i2c_read(fs, second, &saved_second);
+	if (result)
+		return result;
+	result = fs3001_i2c_write(fs, first, first_value);
+	if (!result)
+		result = fs3001_i2c_write(fs, second, second_value);
+	if (!result)
+		return 0;
+	cleanup = fs3001_i2c_write(fs, first, saved_first);
+	if (fs3001_i2c_write(fs, second, saved_second) || cleanup)
+		fs->ram_init = 0;
+	return result;
 }
 
 static unsigned char fs3001_i2c_read_bits(struct fs3001 *fs3001,
@@ -423,6 +290,7 @@ unsigned char fs3001_haptic_rtp_get_fifo_afs(struct fs3001 *fs3001)
 
 unsigned char fs3001_haptic_rtp_get_fifo_afs_0xAF(struct fs3001 *fs3001)
 {
+	char str[300];
 	unsigned char reg_val = 0;
 
 	sprintf(str, "%s,enter\n", __func__);
@@ -432,19 +300,20 @@ unsigned char fs3001_haptic_rtp_get_fifo_afs_0xAF(struct fs3001 *fs3001)
 }
 
 //rtp
-void fs3001_haptic_set_rtp_aei(struct fs3001 *fs3001, bool flag)
+int fs3001_haptic_set_rtp_aei(struct fs3001 *fs3001, bool flag)
 {
 	pr_info("enter flag=%d\n", flag);
 	if (flag) {
-		fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK2, 0, 0, 0);
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK2, 0, 0, 0);
 	} else {
-		fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK2, 1, 0, 0);
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK2, 1, 0, 0);
 	}
 }
 
 int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		    struct device_node *np)
 {
+	char str[300];
 	unsigned int val = 0;
 	unsigned int reg_inits[10];
 	unsigned int duration_time[3];
@@ -784,6 +653,15 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		}
 	}
 	memcpy(fs3001->dts_info.fs3001_reg_inits, reg_inits, sizeof(reg_inits));
+	for (i = 0; i < ARRAY_SIZE(reg_inits); i++) {
+		u32 last = (reg_inits[i] >> 8) & 0xf;
+		u32 width_minus_one = (reg_inits[i] >> 12) & 0xf;
+
+		if (reg_inits[i] == FS3001_REG_INITS_DEFAULT)
+			continue;
+		if (reg_inits[i] > 0xffffff || last > 7 || last + width_minus_one > 7)
+			return -EINVAL;
+	}
 
 	//	fs3001_rtp_id_boundary
 	val = of_property_read_u32(np, "fs3001_rtp_id_boundary",
@@ -811,6 +689,9 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 	}
 
 	//fs3001_rtp_time
+	if (of_property_present(np, "fs3001_rtp_time") &&
+	    of_property_count_u32_elems(np, "fs3001_rtp_time") != ARRAY_SIZE(rtp_time))
+		return -EINVAL;
 	val = of_property_read_u32_array(np, "fs3001_rtp_time", rtp_time,
 					 ARRAY_SIZE(rtp_time));
 	if (val != 0) {
@@ -824,6 +705,21 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		fs3001_debug_message(fs3001, str);
 	}
 	memcpy(fs3001->dts_info.fs3001_rtp_time, rtp_time, sizeof(rtp_time));
+	if (fs3001->dts_info.fs3001_f0_cali_data_mode > FS3001_F0_CALI_DATA_DTS_MODE)
+		return -EINVAL;
+	if (fs3001->dts_info.fs3001_f0_cali_data_mode == FS3001_F0_CALI_DATA_DTS_MODE &&
+	    fs3001->dts_info.fs3001_lk_f0_cali > U8_MAX)
+		return -ERANGE;
+	if (!fs3001->dts_info.fs3001_f0_ref ||
+	    fs3001->dts_info.fs3001_rtp_max >= ARRAY_SIZE(rtp_time) ||
+	    fs3001->dts_info.fs3001_rtp_id_boundary > fs3001->dts_info.fs3001_rtp_max)
+		return -EINVAL;
+	if (fs3001->dts_info.fs3001_f0_ref > FS3001_BASE_FRE * 10 ||
+	    FS3001_BASE_FRE * 10 / fs3001->dts_info.fs3001_f0_ref > U16_MAX)
+		return -ERANGE;
+	for (i = 0; i < ARRAY_SIZE(rtp_time); i++)
+		if (rtp_time[i] > S16_MAX)
+			return -ERANGE;
 
 	//xxxx_play_rate_us(not find it in dts)
 	config->play_rate_us = HAP_PLAY_RATE_US_DEFAULT;
@@ -855,6 +751,8 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		return -ENOMEM;
 
 	tmp = of_get_available_child_count(np);
+	if (tmp >= FF_MAX_EFFECTS)
+		return -E2BIG;
 	//devm_kcalloc alloc tmp size of sizeof(*fs3001->predefined)
 	fs3001->predefined = devm_kcalloc(
 		fs3001->dev, tmp, sizeof(*fs3001->predefined), GFP_KERNEL);
@@ -869,8 +767,9 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		//qcom,effect-id = <0>;
 		rc = of_property_read_u32(child_node, "qcom,effect-id",
 					  &effect->id);
-		if (rc != 0) {
-			pr_err("%s:Read qcom,effect-id failed\n", FSERROR);
+		if (rc || effect->id != i - 1) {
+			rc = -EINVAL;
+			goto err_child;
 		} else {
 			sprintf(str, "%s,effect_id: %d\n", __func__,
 				effect->id);
@@ -892,6 +791,10 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		//get qcom,wf-pattern = [3e 3e] number
 		rc = of_property_count_elems_of_size(
 			child_node, "qcom,wf-pattern", sizeof(u8));
+		if (rc <= 0 || rc > HAP_WAVEFORM_BUFFER_MAX) {
+			rc = -EINVAL;
+			goto err_child;
+		}
 		if (rc < 0) {
 			pr_err("%s:Count qcom,wf-pattern property failed !\n",
 			       FSERROR);
@@ -909,6 +812,10 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		effect->pattern =
 			devm_kcalloc(fs3001->dev, effect->pattern_length,
 				     sizeof(u8), GFP_KERNEL);
+		if (!effect->pattern) {
+			rc = -ENOMEM;
+			goto err_child;
+		}
 
 		rc = of_property_read_u8_array(child_node, "qcom,wf-pattern",
 					       effect->pattern,
@@ -916,6 +823,7 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		if (rc < 0) {
 			pr_err("%s:Read qcom,wf-pattern property failed !\n",
 			       FSERROR);
+			goto err_child;
 		} else {
 			for (j = 0; j < effect->pattern_length; j++) {
 				sprintf(str, "%s,effect->pattern[%d] = =%d \n",
@@ -932,6 +840,10 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 			pr_err("%s:Read qcom,wf-play-rate-us failed !\n",
 			       FSERROR);
 		else {
+			if (tmp < 1 || tmp > HAP_PLAY_RATE_US_MAX) {
+				rc = -EINVAL;
+				goto err_child;
+			}
 			effect->play_rate_us = tmp;
 			sprintf(str, "%s,effect->play_rate_us=%d \n", __func__,
 				effect->play_rate_us);
@@ -946,6 +858,10 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 			       FSERROR);
 		} else {
 			for (j = 0; j < ARRAY_SIZE(wf_repeat); j++) {
+				if (tmp < 1 || tmp > wf_repeat[ARRAY_SIZE(wf_repeat) - 1]) {
+					rc = -EINVAL;
+					goto err_child;
+				}
 				if (tmp <= wf_repeat[j]) {
 					break;
 				}
@@ -970,6 +886,8 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		if (tmp > HAP_BRAKE_PATTERN_MAX) {
 			pr_err("%s:wf-brake-pattern shouldn't be more than %d bytes\n",
 			       FSERROR, HAP_BRAKE_PATTERN_MAX);
+			rc = -EINVAL;
+			goto err_child;
 		} else {
 			sprintf(str, "%s,qcom,wf-brake-pattern count=%d \n",
 				__func__, tmp);
@@ -983,6 +901,7 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		if (rc < 0) {
 			pr_err("%s:Failed to get wf-brake-pattern !\n",
 			       FSERROR);
+			goto err_child;
 		} else {
 			for (j = 0; j < tmp; j++) {
 				sprintf(str, "%s,effect->brake[%d] = =%d \n",
@@ -994,43 +913,48 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 		effect->brake_pattern_length = tmp;
 	}
 	return 0;
+err_child:
+	of_node_put(child_node);
+	return rc;
 }
 
 //set osc
-static void fs3001_haptic_upload_lra(struct fs3001 *fs3001, unsigned int flag)
+static int fs3001_haptic_upload_lra(struct fs3001 *fs3001, unsigned int flag)
 {
+	char str[300];
 	sprintf(str, "%s,enter flag=%d\n", __func__, flag);
 	fs3001_debug_message(fs3001, str);
 	switch (flag) {
 	case FS3001_WRITE_ZERO:
 		sprintf(str, "%s,write zero to trim_lra!\n", __func__);
 		fs3001_debug_message(fs3001, str);
-		fs3001_i2c_write(fs3001, FS3001_FTUNECFG, 0x90);
-		break;
+		return fs3001_i2c_write(fs3001, FS3001_FTUNECFG, 0x90);
 	case FS3001_F0_CALI:
 		sprintf(str, "%s,write f0_cali_data to trim_lra = 0x%02X\n",
 			__func__, fs3001->f0_cali_data);
 		fs3001_debug_message(fs3001, str);
-		fs3001_i2c_write(fs3001, FS3001_FTUNECFG,
-				 (char)fs3001->f0_cali_data);
-		break;
+		if (fs3001->f0_cali_data > U8_MAX)
+			return -ERANGE;
+		return fs3001_i2c_write(fs3001, FS3001_FTUNECFG, fs3001->f0_cali_data);
 	case FS3001_OSC_CALI:
 		sprintf(str, "%s,write osc_cali_data to trim_lra = 0x%02X\n",
 			__func__, fs3001->osc_cali_data);
 		fs3001_debug_message(fs3001, str);
-		fs3001_i2c_write(fs3001, FS3001_FTUNECFG,
-				 (char)fs3001->osc_cali_data);
-		break;
+		if (fs3001->osc_cali_data > U8_MAX)
+			return -ERANGE;
+		return fs3001_i2c_write(fs3001, FS3001_FTUNECFG, fs3001->osc_cali_data);
 	default:
-		break;
+		return -EINVAL;
 	}
 }
 
 static int fs3001_haptic_stop(struct fs3001 *fs3001)
 {
+	char str[300];
 	bool force_flag = true;
 	int i_count = 40;
 	unsigned char reg_val_00 = 0;
+	int ret;
 
 	sprintf(str, "%s, enter, vib_stop_flag = %d\n", __func__,
 		fs3001->vib_stop_flag);
@@ -1041,13 +965,15 @@ static int fs3001_haptic_stop(struct fs3001 *fs3001)
 	}
 
 	fs3001->play_mode = FS3001_HAPTIC_STANDBY_MODE;
-	fs3001_i2c_write(fs3001, FS3001_OPCTRL, 0);
+	ret = fs3001_i2c_write(fs3001, FS3001_OPCTRL, 0);
+	if (ret < 0)
+		return ret;
 	//fs3001_i2c_write_bits_1(fs3001, FS3001_TRGCTRL,1,0,0);//stop trig play
 
-	fs3001->vib_stop_flag = true;
-
 	while (i_count) {
-		fs3001_i2c_read(fs3001, FS3001_STATUS, &reg_val_00);
+		ret = fs3001_i2c_read(fs3001, FS3001_STATUS, &reg_val_00);
+		if (ret < 0)
+			return ret;
 		if ((reg_val_00 & 0x01) == 0) {
 			force_flag = false;
 			sprintf(str, "%s, standby state, FS3001_STATUS = %d\n",
@@ -1064,49 +990,55 @@ static int fs3001_haptic_stop(struct fs3001 *fs3001)
 	if (force_flag) {
 		pr_info("enter standby mode again\n");
 		fs3001_i2c_write(fs3001, FS3001_OPCTRL, 0);
+		return -ETIMEDOUT;
 	}
 
+	fs3001->vib_stop_flag = true;
 	return 0;
 }
 
-static void fs3001_haptic_raminit(struct fs3001 *fs3001, bool flag)
+static int fs3001_haptic_raminit(struct fs3001 *fs3001, bool flag)
 {
 	pr_info("enter flag = %d\n", flag);
 
 	if (flag) {
-		fs3001_i2c_write_bits_1(fs3001, FS3001_RAMACC, 0x03, 1, 0);
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_RAMACC, 0x03, 1, 0);
 	} else {
-		fs3001_i2c_write_bits_1(fs3001, FS3001_RAMACC, 0x00, 1, 0);
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_RAMACC, 0x00, 1, 0);
 	}
 }
 
-static void fs3001_haptic_enable_key(struct fs3001 *fs3001, bool flag)
+static int fs3001_haptic_enable_key(struct fs3001 *fs3001, bool flag)
 {
-	sprintf(str, "%s,enter flag = %d\n", __func__, flag);
-	fs3001_debug_message(fs3001, str);
-
-	if (flag) {
-		fs3001_i2c_write(fs3001, FS3001_ACCKEY, 0x91);
-	} else {
-		fs3001_i2c_write(fs3001, FS3001_ACCKEY, 0);
-	}
+	return fs3001_i2c_write(fs3001, FS3001_ACCKEY, flag ? 0x91 : 0);
 }
 
 static int fs3001_haptic_get_vbat(struct fs3001 *fs3001)
 {
+	char str[300];
 	unsigned char reg_val = 0;
 	unsigned int vbat_code = 0;
+	int result;
 
 	sprintf(str, "%s,enter\n", __func__);
 	fs3001_debug_message(fs3001, str);
 
-	fs3001_haptic_stop(fs3001);
-
-	fs3001_i2c_read(fs3001, FS3001_BATS_L, &reg_val);
-	fs3001_i2c_read(fs3001, FS3001_BATS_L, &reg_val);
+	result = fs3001_haptic_stop(fs3001);
+	if (result)
+		return result;
+	result = fs3001_i2c_read(fs3001, FS3001_BATS_L, &reg_val);
+	if (result < 0)
+		return result;
+	result = fs3001_i2c_read(fs3001, FS3001_BATS_L, &reg_val);
+	if (result < 0)
+		return result;
 	vbat_code = reg_val;
-	reg_val = fs3001_i2c_read_bits(fs3001, FS3001_BATS_H, 1, 0);
-	vbat_code = vbat_code | (reg_val << 8);
+	result = fs3001_i2c_read(fs3001, FS3001_BATS_H, &reg_val);
+	if (result < 0)
+		return result;
+	vbat_code |= (reg_val & 3) << 8;
+	if (!vbat_code)
+		return -ERANGE;
 
 	fs3001->vbat = 6000 * vbat_code / 1024;
 	if (fs3001->vbat > FS3001_VBAT_MAX) {
@@ -1122,286 +1054,196 @@ static int fs3001_haptic_get_vbat(struct fs3001 *fs3001)
 	return 0;
 }
 
-static void fs3001_interrupt_clear(struct fs3001 *fs3001)
+static int fs3001_interrupt_clear(struct fs3001 *fs3001)
 {
+	char str[300];
 	unsigned char reg_val = 0;
+	int result;
 
 	sprintf(str, "%s, enter\n", __func__);
 	fs3001_debug_message(fs3001, str);
-	fs3001_i2c_read(fs3001, FS3001_INTSTAT1, &reg_val);
+	result = fs3001_i2c_read(fs3001, FS3001_INTSTAT1, &reg_val);
+	if (result < 0)
+		return result;
 	sprintf(str, "%s,reg SYSINT=0x%02X\n", __func__, reg_val);
 	fs3001_debug_message(fs3001, str);
-	fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &reg_val);
+	result = fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &reg_val);
 	sprintf(str, "%s,reg SYSINT=0x%02X\n", __func__, reg_val);
 	fs3001_debug_message(fs3001, str);
+	return result < 0 ? result : 0;
 }
 
 static int fs3001_haptic_set_gain(struct fs3001 *fs3001, unsigned char gain)
 {
-	unsigned char comp_gain = 0;
-	unsigned char uc_VBD = 0;
+	unsigned int comp_gain, vbd;
+	int result;
 
-	sprintf(str, "%s, enter gain = 0x%x\n", __func__, gain);
-	fs3001_debug_message(fs3001, str);
-
+	if (gain > 0x80)
+		return -ERANGE;
 	switch (fs3001->dts_info.fs3001_vbat_mode) {
-	//set the gain normally in these 3 situations
 	case FS3001_HAPTIC_VBAT_COMP_DISABLE:
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_AUTO_BRK_DISABLE:
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_AUTO_BRK_ENABLE:
-		sprintf(str, "%s, vbat mode = %d, gain=0x%x", __func__,
-			fs3001->dts_info.fs3001_vbat_mode, gain);
-		fs3001_debug_message(fs3001, str);
-		fs3001_i2c_write(fs3001, FS3001_GAINCFG, gain);
-		break;
-	//by adjust the gain
+		return fs3001_i2c_write(fs3001, FS3001_GAINCFG, gain);
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_GAIN_BRK_DISABLE:
-		fs3001_haptic_get_vbat(fs3001);
-		sprintf(str,
-			"%s, vbat mode = %d, vbat=%d, vbat_min=%d, vbat_ref=%d",
-			__func__, fs3001->dts_info.fs3001_vbat_mode,
-			fs3001->vbat, FS3001_VBAT_MIN, FS3001_VBAT_REFER);
-		fs3001_debug_message(fs3001, str);
-
-		comp_gain = fs3001->gain * FS3001_VBAT_REFER / fs3001->vbat;
-		if (comp_gain > (128 * FS3001_VBAT_REFER / FS3001_VBAT_MIN)) {
-			comp_gain = 128 * FS3001_VBAT_REFER / FS3001_VBAT_MIN;
-			pr_info("gain limit=%d\n", comp_gain);
-		}
-		sprintf(str,
-			"%s, enable vbat comp, level = %x comp level = %x\n",
-			__func__, gain, comp_gain);
-		fs3001_debug_message(fs3001, str);
-		fs3001_i2c_write(fs3001, FS3001_GAINCFG, comp_gain);
-		break;
-	//manu vbat
+		result = fs3001_haptic_get_vbat(fs3001);
+		if (result)
+			return result;
+		comp_gain = gain * FS3001_VBAT_REFER / fs3001->vbat;
+		comp_gain = min_t(unsigned int, comp_gain,
+				  128 * FS3001_VBAT_REFER / FS3001_VBAT_MIN);
+		return fs3001_i2c_write(fs3001, FS3001_GAINCFG, comp_gain);
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_REG_BRK_DISABLE:
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_REG_BRK_ENABLE:
-		fs3001_i2c_write(fs3001, FS3001_GAINCFG, gain);
-
-		fs3001_haptic_get_vbat(fs3001);
-		uc_VBD = 64 * fs3001->vbat / 6;
-		sprintf(str, "%s, vbat mode = %d, vbat=%d, VBD=%d\n", __func__,
-			fs3001->dts_info.fs3001_vbat_mode, fs3001->vbat,
-			uc_VBD);
-		fs3001_debug_message(fs3001, str);
-		if (uc_VBD > 0) {
-			fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCFG, uc_VBD,
-						5, 0);
-		}
-		break;
+		result = fs3001_haptic_get_vbat(fs3001);
+		if (result)
+			return result;
+		/* Voltage is stored in mV, while the six-bit code spans six volts. */
+		vbd = min_t(unsigned int, 63, 64 * fs3001->vbat / 6000);
+		result = fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCFG, vbd, 5, 0);
+		return result ? result : fs3001_i2c_write(fs3001, FS3001_GAINCFG, gain);
 	default:
-		pr_info("unsupported vbat mode (0x%x)\n",
-			fs3001->dts_info.fs3001_vbat_mode);
-		fs3001_i2c_write(fs3001, FS3001_GAINCFG, gain);
-		break;
+		return -EINVAL;
 	}
-	return 0;
 }
 
 //vbat mode
 static int fs3001_haptic_vbat_mode_config(struct fs3001 *fs3001,
 					  unsigned int mode)
 {
+	char str[300];
 	sprintf(str, "%s, enter mode = %d\n", __func__, mode);
 	fs3001_debug_message(fs3001, str);
 
 	switch (mode) {
 	case FS3001_HAPTIC_VBAT_COMP_DISABLE:
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_GAIN_BRK_DISABLE:
-		fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x00, 4, 0);
-		break;
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x00, 4, 0);
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_REG_BRK_DISABLE:
-		fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x12, 4, 0);
-		break;
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x12, 4, 0);
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_AUTO_BRK_DISABLE:
-		fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x02, 4, 0);
-		break;
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x02, 4, 0);
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_REG_BRK_ENABLE:
-		fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x13, 4, 0);
-		break;
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x13, 4, 0);
 	case FS3001_HAPTIC_VBAT_COMP_PLAY_AUTO_BRK_ENABLE:
-		fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x03, 4, 0);
-		break;
+		return fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x03, 4, 0);
 	default:
-		pr_info("unsupported vbat mode (0x%x)\n", mode);
-		fs3001->dts_info.fs3001_vbat_mode =
-			FS3001_HAPTIC_VBAT_COMP_DISABLE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_VCOMPCTRL, 0x00, 4, 0);
-		break;
+		return -EINVAL;
 	}
-
-	return 0;
 }
 
 //vbat compensate
 static int fs3001_haptic_ram_vbat_compensate(struct fs3001 *fs3001, bool flag)
 {
+	char str[300];
 	sprintf(str, "%s, enter flag = %d\n", __func__, flag);
 	fs3001_debug_message(fs3001, str);
 
-	if (flag)
-		fs3001_haptic_vbat_mode_config(
-			fs3001, fs3001->dts_info.fs3001_vbat_mode);
-	else
-		fs3001_haptic_vbat_mode_config(fs3001,
-					       FS3001_HAPTIC_VBAT_COMP_DISABLE);
-
-	return 0;
+	return fs3001_haptic_vbat_mode_config(fs3001, flag ?
+		fs3001->dts_info.fs3001_vbat_mode : FS3001_HAPTIC_VBAT_COMP_DISABLE);
 }
 
 static int fs3001_haptic_play_mode(struct fs3001 *fs3001,
 				   unsigned char play_mode)
 {
-	sprintf(str, "%s, enter: mode=%d\n", __func__, play_mode);
-	fs3001_debug_message(fs3001, str);
+	u8 mode = 0, detect = 0, tune_disable = 1;
+	int result;
 
 	switch (play_mode) {
 	case FS3001_HAPTIC_STANDBY_MODE:
-		sprintf(str, "%s, enter standby mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_STANDBY_MODE;
-		fs3001_haptic_stop(fs3001);
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 0, 1, 0);
-		// disable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
+		result = fs3001_haptic_stop(fs3001);
+		if (result)
+			return result;
 		break;
 	case FS3001_HAPTIC_RAM_MODE:
-		sprintf(str, "%s, enter ram mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_RAM_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 0, 1, 0);
-		// disable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
-		break;
 	case FS3001_HAPTIC_RAM_LOOP_MODE:
-		sprintf(str, "%s, enter ram loop mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_RAM_LOOP_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 0, 1, 0);
-		// disable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
+	case FS3001_HAPTIC_TRIG_MODE:
 		break;
 	case FS3001_HAPTIC_RTP_MODE:
-		sprintf(str, "%s, enter rtp mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_RTP_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 1, 1, 0);
-		// disable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
-		break;
-	case FS3001_HAPTIC_TRIG_MODE:
-		sprintf(str, "%s, enter trig mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_TRIG_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 0, 1, 0);
-		// disable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
+		mode = 1;
 		break;
 	case FS3001_HAPTIC_CONT_MODE:
-		sprintf(str, "%s, enter cont mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_CONT_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 2, 1, 0);
-		// disable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
+		mode = 2;
 		break;
 	case FS3001_HAPTIC_F0_DETECT_MODE:
-		sprintf(str, "%s, enter F0 detect mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_F0_DETECT_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 2, 1, 0);
-		// enable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 7, 7);
-		// disable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 4, 4);
+		mode = 2;
+		detect = 1;
 		break;
 	case FS3001_HAPTIC_F0_CALI_MODE:
-		sprintf(str, "%s, enter F0 cali mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001->play_mode = FS3001_HAPTIC_F0_CALI_MODE;
-		fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, 3, 1, 0);
-		// enable f0 detect
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 1, 7, 7);
-		// enable f0 self tuning
-		fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, 0, 4, 4);
+		mode = 3;
+		detect = 1;
+		tune_disable = 0;
 		break;
 	default:
-		pr_err("%s:play mode %d error", FSERROR, play_mode);
-		break;
+		return -EINVAL;
 	}
-	return 0;
+	result = fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, mode, 1, 0);
+	if (!result)
+		result = fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, detect, 7, 7);
+	if (!result)
+		result = fs3001_i2c_write_bits_1(fs3001, FS3001_FDETCTRL, tune_disable, 4, 4);
+	if (!result)
+		fs3001->play_mode = play_mode;
+	return result;
 }
 
 static int fs3001_haptic_play_go(struct fs3001 *fs3001)
 {
 	unsigned char reg_val = 0;
+	int result, cleanup;
 
-	sprintf(str, "%s, enter\n", __func__);
-	fs3001_debug_message(fs3001, str);
-
-	fs3001_i2c_write(
-		fs3001, FS3001_OPCTRL,
-		0x00); //Do a stop action regardless of whether the flag is false
-
-	fs3001_haptic_enable_key(fs3001, true);
-	fs3001_i2c_write_bits_1(fs3001, FS3001_ANACTRL, 1, 6, 6);
-	fs3001_i2c_write(fs3001, FS3001_OPCTRL, 0x01);
-	fs3001_i2c_read(fs3001, FS3001_STATUS,
-			&reg_val); //read 0x0 to ensure osc off
-	fs3001_i2c_write_bits_1(fs3001, FS3001_ANACTRL, 0, 6, 6);
-	fs3001_haptic_enable_key(fs3001, false);
-
-	//mdelay(2);
-	fs3001->vib_stop_flag = false;
-
-	return 0;
+	result = fs3001_i2c_write(fs3001, FS3001_OPCTRL, 0);
+	if (result < 0)
+		return result;
+	result = fs3001_haptic_enable_key(fs3001, true);
+	if (!result)
+		result = fs3001_i2c_write_bits_1(fs3001, FS3001_ANACTRL, 1, 6, 6);
+	if (!result) {
+		/* A failed bus write may still have reached the chip. Do not let a
+		 * cached standby flag suppress the required recovery stop.
+		 */
+		fs3001->vib_stop_flag = false;
+		result = fs3001_i2c_write(fs3001, FS3001_OPCTRL, 1);
+	}
+	if (!result) {
+		result = fs3001_i2c_read(fs3001, FS3001_STATUS, &reg_val);
+		if (result >= 0)
+			result = 0;
+	}
+	cleanup = fs3001_i2c_write_bits_1(fs3001, FS3001_ANACTRL, 0, 6, 6);
+	if (!result)
+		result = cleanup;
+	cleanup = fs3001_haptic_enable_key(fs3001, false);
+	if (!result)
+		result = cleanup;
+	if (result)
+		fs3001_haptic_stop(fs3001);
+	return result;
 }
 
 static int fs3001_haptic_set_wav_seq(struct fs3001 *fs3001, unsigned char wav,
 				     unsigned char seq)
 {
+	char str[300];
 	sprintf(str, "%s, enter wav=%d  seq=%d\n", __func__, wav, seq);
 	fs3001_debug_message(fs3001, str);
 
-	fs3001_i2c_write_bits_1(fs3001, FS3001_WFSCFG1 + wav, seq, 6, 0);
-	return 0;
+	if (wav >= FS3001_SEQUENCER_SIZE || seq > 127)
+		return -EINVAL;
+	return fs3001_i2c_write_bits_1(fs3001, FS3001_WFSCFG1 + wav, seq, 6, 0);
 }
 
 static int fs3001_haptic_set_wav_loop(struct fs3001 *fs3001, unsigned char wav,
 				      unsigned char loop)
 {
+	char str[300];
 	sprintf(str, "%s, enter  wav=%d   loop=%d\n", __func__, wav, loop);
 	fs3001_debug_message(fs3001, str);
 
-	if (wav % 2 == 0) {
-		fs3001_i2c_write_bits_1(fs3001, FS3001_WFSLOOP1 + (wav / 2),
-					loop, 3, 0);
-	} else {
-		fs3001_i2c_write_bits_1(fs3001, FS3001_WFSLOOP1 + (wav / 2),
-					loop, 7, 4);
-	}
-	return 0;
+	if (wav >= FS3001_SEQUENCER_SIZE || loop > 15)
+		return -EINVAL;
+	return fs3001_i2c_write_bits_1(fs3001, FS3001_WFSLOOP1 + wav / 2,
+				      loop, wav % 2 ? 7 : 3, wav % 2 ? 4 : 0);
 }
 
 //haptic f0 cali
@@ -1415,16 +1257,22 @@ static int fs3001_haptic_read_lra_f0(struct fs3001 *fs3001)
 	pr_info("enter\n");
 	//F_LRA_F0_L
 	ret = fs3001_i2c_read(fs3001, FS3001_F0CALB_L, &reg_val);
+	if (ret < 0)
+		return ret;
 	ret = fs3001_i2c_read(fs3001, FS3001_F0CALB_L, &reg_val);
+	if (ret < 0)
+		return ret;
 	f0_reg = reg_val;
 	//F_LRA_F0_H
 	ret = fs3001_i2c_read(fs3001, FS3001_F0CALB_H, &reg_val);
+	if (ret < 0)
+		return ret;
 	f0_reg = f0_reg | (reg_val << 8);
 	if (!f0_reg) {
 		pr_err("%s:didn't get lra f0 because f0_reg value is 0!\n",
 		       FSERROR);
 		fs3001->f0 = 0;
-		return -1;
+		return -ERANGE;
 	} else {
 		f0_tmp = FS3001_BASE_FRE * 10 / f0_reg;
 		fs3001->f0 = (unsigned int)f0_tmp;
@@ -1443,16 +1291,21 @@ static int fs3001_haptic_read_cont_f0(struct fs3001 *fs3001)
 
 	pr_info("enter\n");
 	ret = fs3001_i2c_read(fs3001, FS3001_F0TRK_L, &reg_val);
+	if (ret < 0)
+		return ret;
 	ret = fs3001_i2c_read(fs3001, FS3001_F0TRK_L, &reg_val);
+	if (ret < 0)
+		return ret;
 	f0_reg = reg_val;
 	ret = fs3001_i2c_read(fs3001, FS3001_F0TRK_H, &reg_val);
+	if (ret < 0)
+		return ret;
 	f0_reg = f0_reg | (reg_val << 8);
 
 	if (!f0_reg) {
 		pr_err("%s:didn't get cont f0 because f0_reg value is 0!\n",
 		       FSERROR);
-		fs3001->cont_f0 = fs3001->dts_info.fs3001_f0_ref;
-		return -1;
+		return -ERANGE;
 	} else {
 		f0_tmp = FS3001_BASE_FRE * 10 / f0_reg;
 		fs3001->cont_f0 = (unsigned int)f0_tmp;
@@ -1464,154 +1317,83 @@ static int fs3001_haptic_read_cont_f0(struct fs3001 *fs3001)
 //get f0, no cali operation
 static int fs3001_haptic_cont_get_f0(struct fs3001 *fs3001)
 {
-	int ret = 0;
-	unsigned char reg_val = 0;
-	unsigned int cnt = 200;
-	bool get_f0_flag = false;
+	u8 mode = fs3001->play_mode, status;
+	unsigned int tries;
+	int result, cleanup;
 
-	pr_info("enter\n");
-	fs3001->f0 = fs3001->dts_info.fs3001_f0_ref;
-	// enter standby mode
-	fs3001_haptic_stop(fs3001);
-
-	// cont play go
-	fs3001_haptic_play_go(fs3001);
-	// 300ms
-	while (cnt) {
-		fs3001_i2c_read(fs3001, FS3001_DIGSTAT, &reg_val);
-		if ((reg_val >> 4) == FS3001_DIGSTAT_B7_4_OPS_OFF) {
-			get_f0_flag = true;
-			pr_info("entered standby mode! state=0x%02X,count=%d\n",
-				reg_val, cnt);
-			cnt = 0;
-		} else {
-			cnt--;
-			sprintf(str, "%s, waitting for standby, state=0x%02X\n",
-				__func__, reg_val);
-			fs3001_debug_message(fs3001, str);
+	if (mode != FS3001_HAPTIC_F0_DETECT_MODE && mode != FS3001_HAPTIC_F0_CALI_MODE)
+		return -EINVAL;
+	result = fs3001_haptic_stop(fs3001);
+	if (!result)
+		result = fs3001_haptic_play_mode(fs3001, mode);
+	if (!result)
+		result = fs3001_haptic_play_go(fs3001);
+	if (result)
+		goto stop;
+	for (tries = 0; tries < 200; tries++) {
+		if (READ_ONCE(fs3001->stopping) || !READ_ONCE(fs3001->hapstream_stop_flag)) {
+			result = -ECANCELED;
+			goto stop;
 		}
 		usleep_range(10000, 10500);
-	}
-
-	if (get_f0_flag) {
-		fs3001_haptic_read_lra_f0(fs3001);
-		fs3001_haptic_read_cont_f0(fs3001);
-	} else {
-		pr_err("%s:enter standby mode failed, stop reading f0!\n",
-		       FSERROR);
-	}
-	return ret;
-}
-
-static int fs3001_haptic_rtp_init(struct fs3001 *fs3001)
-{
-	unsigned int buf_len = 0;
-	unsigned char DIGSTAT_OPS = 0;
-
-	pr_info("enter fs3001->play_mode=%d\n", fs3001->play_mode);
-	pm_qos_enable(fs3001, true);
-	fs3001->rtp_cnt = 0;
-	mutex_lock(&fs3001->rtp_lock);
-	while ((!fs3001_haptic_rtp_get_fifo_afs_0xAF(fs3001)) &&
-	       (fs3001->play_mode == FS3001_HAPTIC_RTP_MODE) &&
-	       !atomic_read(&fs3001->exit_in_rtp_loop)) {
-		sprintf(str, "%s,rtp cnt = %d\n", __func__, fs3001->rtp_cnt);
-		fs3001_debug_message(fs3001, str);
-
-		if (!fs3001->rtp_container) {
-			pr_err("%s,fs3001->rtp_container is null, break!\n",
-			       FSERROR);
+		result = fs3001_i2c_read(fs3001, FS3001_DIGSTAT, &status);
+		if (result < 0)
+			goto stop;
+		if ((status >> 4) == FS3001_DIGSTAT_B7_4_OPS_OFF)
 			break;
-		}
-		if (fs3001->rtp_cnt < (fs3001->ram.base_addr)) {
-			if ((fs3001->rtp_container->len - fs3001->rtp_cnt) <
-			    (fs3001->ram.base_addr)) {
-				buf_len = fs3001->rtp_container->len -
-					  fs3001->rtp_cnt;
-			} else {
-				buf_len = fs3001->ram.base_addr;
-			}
-		} else if ((fs3001->rtp_container->len - fs3001->rtp_cnt) <
-			   (fs3001->ram.base_addr >> 2)) {
-			buf_len = fs3001->rtp_container->len - fs3001->rtp_cnt;
-		} else {
-			buf_len = fs3001->ram.base_addr >> 2;
-		}
-
-		sprintf(str, "%s,buf_len = %d\n", __func__, buf_len);
-		fs3001_debug_message(fs3001, str);
-
-		fs3001_i2c_writes(fs3001, FS3001_RTPWDATA,
-				  &fs3001->rtp_container->data[fs3001->rtp_cnt],
-				  buf_len);
-		fs3001->rtp_cnt += buf_len;
-		fs3001_i2c_read(fs3001, FS3001_DIGSTAT,
-				&DIGSTAT_OPS); //DIGSTAT_OPS == 0x00  inactive
-		DIGSTAT_OPS = DIGSTAT_OPS >> 4;
-		if ((fs3001->rtp_cnt == fs3001->rtp_container->len) ||
-		    (DIGSTAT_OPS == FS3001_DIGSTAT_B7_4_OPS_OFF)) {
-			if (fs3001->rtp_cnt == fs3001->rtp_container->len)
-				pr_info("rtp load completely! DIGSTAT_OPS=0x%02x fs3001->rtp_cnt=%d\n",
-					DIGSTAT_OPS, fs3001->rtp_cnt);
-			else
-				pr_err("%s:rtp load failed!! DIGSTAT_OPS=0x%02x fs3001->rtp_cnt=%d\n",
-				       FSERROR, DIGSTAT_OPS, fs3001->rtp_cnt);
-			fs3001->rtp_cnt = 0;
-			pm_qos_enable(fs3001, false);
-			fs3001_haptic_raminit(fs3001, false);
-			mutex_unlock(&fs3001->rtp_lock);
-			return 0;
-		}
 	}
-	mutex_unlock(&fs3001->rtp_lock);
-
-	if (fs3001->play_mode == FS3001_HAPTIC_RTP_MODE &&
-	    !atomic_read(&fs3001->exit_in_rtp_loop))
-		fs3001_haptic_set_rtp_aei(fs3001, true);
-
-	sprintf(str, "%s,exit\n", __func__);
-	fs3001_debug_message(fs3001, str);
-	pm_qos_enable(fs3001, false);
-	return 0;
-}
-
-static unsigned char fs3001_haptic_osc_read_status(struct fs3001 *fs3001)
-{
-	unsigned char reg_val = 0;
-	pr_info("enter\n");
-
-	fs3001_i2c_read(fs3001, FS3001_INTSTATR2, &reg_val);
-	return reg_val;
+	result = tries == 200 ? -ETIMEDOUT : fs3001_haptic_read_lra_f0(fs3001);
+	if (!result)
+		result = fs3001_haptic_read_cont_f0(fs3001);
+stop:
+	cleanup = fs3001_haptic_stop(fs3001);
+	return result ? result : cleanup;
 }
 
 static int fs3001_haptic_set_repeat_wav_seq(struct fs3001 *fs3001,
 					    unsigned char seq)
 {
-	pr_info("enter repeat wav seq %d\n", seq);
-	fs3001_haptic_set_wav_seq(fs3001, 0x00, seq);
-	fs3001_haptic_set_wav_loop(fs3001, 0x00, FS3001_WFSLOOP_INIFINITELY);
-	return 0;
+	u8 waveform, loop;
+	int result;
+
+	if (seq > 127)
+		return -EINVAL;
+	result = fs3001_i2c_read(fs3001, FS3001_WFSCFG1, &waveform);
+	if (!result)
+		result = fs3001_i2c_read(fs3001, FS3001_WFSLOOP1, &loop);
+	if (!result)
+		result = fs3001_write_pair(fs3001, FS3001_WFSCFG1, (waveform & 0x80) | seq,
+					   FS3001_WFSLOOP1, (loop & 0xf0) | 15);
+	if (!result) {
+		fs3001->seq[0] = seq;
+		fs3001->loop[0] = 15;
+	}
+	return result;
 }
 
 static int fs3001_haptic_set_pgagain(struct fs3001 *fs3001,
 				     unsigned char pgagain)
 {
 	pr_info("enter pgagain=0x%2x\n", pgagain);
-	fs3001_i2c_write_bits_1(fs3001, FS3001_PGACTRL, pgagain, 3, 0);
-	return 0;
+	if (pgagain > 15)
+		return -EINVAL;
+	return fs3001_i2c_write_bits_1(fs3001, FS3001_PGACTRL, pgagain, 3, 0);
 }
 
 static int fs3001_haptic_set_pwm(struct fs3001 *fs3001, unsigned char mode)
 {
+	char str[300];
 	sprintf(str, "%s, enter mode=%d\n", __func__, mode);
 	fs3001_debug_message(fs3001, str);
 
-	fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, mode, 5, 4);
-	return 0;
+	if (mode > 3)
+		return -EINVAL;
+	return fs3001_i2c_write_bits_1(fs3001, FS3001_SYSCTRL, mode, 5, 4);
 }
 
 static int16_t fs3001_haptic_effect_strength(struct fs3001 *fs3001)
 {
+	char str[300];
 	sprintf(str, "%s, enter fs3001->play.vmax_mv =0x%x\n", __func__,
 		fs3001->play.vmax_mv);
 	fs3001_debug_message(fs3001, str);
@@ -1647,305 +1429,58 @@ static int16_t fs3001_haptic_effect_strength(struct fs3001 *fs3001)
 	return 0;
 }
 
-static void fs3001_rtp_work_routine(struct work_struct *work)
+#include "fs3001_rtp.h"
+
+/* The common playback worker owns lock on entry and return. Its immutable
+ * firmware reference remains local while atomic commands invalidate generation.
+ */
+static int fs3001_play_rtp_locked(struct fs3001 *fs, u32 generation)
 {
-	const struct firmware *rtp_file;
-	int ret = -1;
-	unsigned int cnt = 200;
-	unsigned char reg_val = 0;
-	bool rtp_work_flag = false;
-	struct fs3001 *fs3001 = container_of(work, struct fs3001, rtp_work);
+	const struct firmware *firmware = NULL;
+	unsigned int index = fs->rtp_file_num;
+	int result;
 
-	sprintf(str,
-		"%s,enter fs3001->effect_id=%d,fs3001->dts_info.fs3001_rtp_id_boundary=%d, fs3001->dts_info.fs3001_rtp_max=%d,fs3001->dts_info.fs3001_bypass_system_gain=%d\n",
-		__func__, fs3001->effect_id,
-		fs3001->dts_info.fs3001_rtp_id_boundary,
-		fs3001->dts_info.fs3001_rtp_max,
-		fs3001->dts_info.fs3001_bypass_system_gain);
-	fs3001_debug_message(fs3001, str);
-
-	sprintf(str, "%s,effect_id =%d state = %d\n", __func__,
-		fs3001->effect_id, fs3001->state);
-	fs3001_debug_message(fs3001, str);
-
-	mutex_lock(&fs3001->lock);
-	fs3001_haptic_upload_lra(fs3001, FS3001_OSC_CALI);
-	fs3001_haptic_set_rtp_aei(fs3001, false);
-	fs3001_interrupt_clear(fs3001);
-	//wait for irq to exit
-	atomic_set(&fs3001->exit_in_rtp_loop, 1);
-	while (atomic_read(&fs3001->is_in_rtp_loop)) {
-		sprintf(str, "%s,goint to waiting irq exit\n", __func__);
-		fs3001_debug_message(fs3001, str);
-		ret = wait_event_interruptible(
-			fs3001->wait_q,
-			atomic_read(&fs3001->is_in_rtp_loop) == 0);
-		pr_info("wakeup \n");
-		if (ret == -ERESTARTSYS) {
-			atomic_set(&fs3001->exit_in_rtp_loop, 0);
-			wake_up_interruptible(&fs3001->stop_wait_q);
-			mutex_unlock(&fs3001->lock);
-			pr_err("%s:wake up by signal return error\n", FSERROR);
-			return;
-		}
+	if (index >= ARRAY_SIZE(fs3001_rtp_name)) {
+		result = -EINVAL;
+		goto out;
 	}
-	atomic_set(&fs3001->exit_in_rtp_loop, 0);
-	wake_up_interruptible(&fs3001->stop_wait_q);
-	fs3001_haptic_stop(fs3001);
-
-	if (fs3001->state) {
-		pm_stay_awake(fs3001->dev);
-		fs3001->wk_lock_flag = 1;
-
-		fs3001->rtp_file_num = fs3001->effect_id - 20;
-
-		if (fs3001->rtp_file_num < 0)
-			fs3001->rtp_file_num = 0;
-		if (fs3001->rtp_file_num >
-		    ((sizeof(fs3001_rtp_name) / FS3001_RTP_NAME_MAX) - 1))
-			fs3001->rtp_file_num = (sizeof(fs3001_rtp_name) /
-						FS3001_RTP_NAME_MAX) -
-					       1;
-
-		sprintf(str, "%s,fs3001->rtp_file_num =%d\n", __func__,
-			fs3001->rtp_file_num);
-		fs3001_debug_message(fs3001, str);
-
-		//fw loaded
-		ret = request_firmware(&rtp_file,
-				       fs3001_rtp_name[fs3001->rtp_file_num],
-				       fs3001->dev);
-		if (ret < 0) {
-			pr_err("%s:failed to read %s\n", FSERROR,
-			       fs3001_rtp_name[fs3001->rtp_file_num]);
-			if (fs3001->wk_lock_flag == 1) {
-				pm_relax(fs3001->dev);
-				fs3001->wk_lock_flag = 0;
-			}
-			mutex_unlock(&fs3001->lock);
-			return;
-		}
-		fs3001->rtp_init = 0;
-		vfree(fs3001->rtp_container);
-		fs3001->rtp_container = vmalloc(rtp_file->size + sizeof(int));
-		if (!fs3001->rtp_container) {
-			release_firmware(rtp_file);
-			pr_err("%s:error allocating memory\n", FSERROR);
-			if (fs3001->wk_lock_flag == 1) {
-				pm_relax(fs3001->dev);
-				fs3001->wk_lock_flag = 0;
-			}
-			mutex_unlock(&fs3001->lock);
-			return;
-		}
-		fs3001->rtp_container->len = rtp_file->size;
-
-		sprintf(str, "%s,rtp file:[%s] size = %dbytes\n", __func__,
-			fs3001_rtp_name[fs3001->rtp_file_num],
-			fs3001->rtp_container->len);
-		fs3001_debug_message(fs3001, str);
-
-		memcpy(fs3001->rtp_container->data, rtp_file->data,
-		       rtp_file->size);
-		release_firmware(rtp_file);
-		fs3001->rtp_init =
-			1; //memcpy(fs3001->rtp_container->data, rtp_file->data, rtp_file->size);
-		fs3001_haptic_upload_lra(fs3001, FS3001_OSC_CALI);
-		fs3001_haptic_set_pwm(
-			fs3001,
-			fs3001->dts_info.fs3001_play_rtp_srate); //20210601
-		//gain
-		fs3001_haptic_ram_vbat_compensate(fs3001, false);
-		if (fs3001->dts_info.fs3001_bypass_system_gain == 0) {
-			fs3001_haptic_effect_strength(fs3001);
-			fs3001_haptic_set_gain(fs3001,
-					       fs3001->level); //20210716
-		}
-
-		//rtp mode config
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RTP_MODE);
-		//enable ram access and bulk
-		fs3001_haptic_raminit(fs3001, true);
-		//haptic go
-		fs3001_haptic_play_go(fs3001);
-
-		fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &reg_val); //clear int
-		mutex_unlock(&fs3001->lock);
-		usleep_range(2000, 2500);
-		while (cnt) {
-			fs3001_i2c_read(fs3001, FS3001_DIGSTAT, &reg_val);
-			if ((reg_val >> 4) ==
-			    FS3001_DIGSTAT_B7_4_OPS_GO) //DIGSTAT_OPS == 0x20  go
-			{
-				cnt = 0;
-				rtp_work_flag = true;
-				sprintf(str, "%s,RTP_GO! OPS = 2\n", __func__);
-				fs3001_debug_message(fs3001, str);
-			} else {
-				cnt--;
-				sprintf(str, "%s,wait for RTP_GO, OPS=%d\n",
-					__func__, (reg_val >> 4));
-				fs3001_debug_message(fs3001, str);
-			}
-			usleep_range(2000, 2500);
-		}
-
-		if (rtp_work_flag) {
-			fs3001_haptic_rtp_init(fs3001);
-		} else {
-			//enter standby mode
-			fs3001_haptic_stop(fs3001);
-			pr_err("%s:failed to enter RTP_GO status!\n", FSERROR);
-		}
-	} else {
-		sprintf(str, "%s,fs3001->state=%d, fs3001->wk_lock_flag=%d\n",
-			__func__, fs3001->state, fs3001->wk_lock_flag);
-		fs3001_debug_message(fs3001, str);
-		if (fs3001->wk_lock_flag == 1) {
-			pm_relax(fs3001->dev);
-			fs3001->wk_lock_flag = 0;
-		}
-		fs3001->rtp_cnt = 0;
-		fs3001->rtp_init = 0;
-		mutex_unlock(&fs3001->lock);
+	/* No lock across a firmware lookup; stop/removal can invalidate generation.
+	 * The held device reference and drained work own the request's lifetime.
+	 */
+	mutex_unlock(&fs->lock);
+	result = request_firmware(&firmware, fs3001_rtp_name[index], fs->dev);
+	mutex_lock(&fs->lock);
+	if (result)
+		goto out;
+	if (fs3001_rtp_cancelled(fs, generation)) {
+		result = -ECANCELED;
+		goto out;
 	}
+	result = fs3001_haptic_upload_lra(fs, FS3001_OSC_CALI);
+	if (!result)
+		result = fs3001_rtp_transfer(fs, firmware->data, firmware->size, generation);
+out:
+	WRITE_ONCE(fs->rtp_update_flag, result);
+	release_firmware(firmware);
+	return result;
 }
 
 //play a 10s rtp file, then get fs3001->microsecond
 static int fs3001_rtp_osc_calibration(struct fs3001 *fs3001)
 {
 	const struct firmware *rtp_file;
-	int ret = -1;
-	unsigned int buf_len = 0;
-	unsigned char osc_int_state = 0;
+	int result;
 
-	fs3001->rtp_cnt = 0;
-	fs3001->timeval_flags = 1;
-
-	pr_info("enter\n");
-	//fw loaded
-	ret = request_firmware(&rtp_file, fs3001_rtp_name[0], fs3001->dev);
-	if (ret < 0) {
-		pr_err("%s:failed to read %s\n", FSERROR, fs3001_rtp_name[0]);
-		return ret;
-	}
-	//foursemi add stop,for irq interrupt during calibrate
-	fs3001_haptic_stop(fs3001);
-	fs3001->rtp_init = 0;
-	mutex_lock(&fs3001->rtp_lock);
-	vfree(fs3001->rtp_container);
-	fs3001->rtp_container = vmalloc(rtp_file->size + sizeof(int));
-	if (!fs3001->rtp_container) {
-		release_firmware(rtp_file);
-		mutex_unlock(&fs3001->rtp_lock);
-		pr_err("%s:error allocating memory\n", FSERROR);
-		return -ENOMEM;
-	}
-	fs3001->rtp_container->len = rtp_file->size;
-	fs3001->rtp_len = rtp_file->size;
-	pr_info("rtp file:[%s] size = %dbytes\n", fs3001_rtp_name[0],
-		fs3001->rtp_container->len);
-
-	memcpy(fs3001->rtp_container->data, rtp_file->data, rtp_file->size);
+	/* Caller owns lock and the interface gate throughout this measurement. */
+	result = request_firmware(&rtp_file, fs3001_rtp_name[0], fs3001->dev);
+	if (result)
+		return result;
+	result = fs3001_rtp_transfer(fs3001, rtp_file->data, rtp_file->size,
+				      READ_ONCE(fs3001->playback_generation));
+	if (!result)
+		fs3001->rtp_len = rtp_file->size;
 	release_firmware(rtp_file);
-	mutex_unlock(&fs3001->rtp_lock);
-	// gain
-	fs3001_haptic_ram_vbat_compensate(fs3001, false);
-	// rtp mode config
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RTP_MODE);
-	//burst mode enable
-	fs3001_haptic_raminit(fs3001, true);
-
-	//xxxx_set the INT mode here?
-	//fs3001_i2c_write_bits(fs3001, FS3001_REG_SYSCTRL7,FS3001_BIT_SYSCTRL7_INT_MODE_MASK,FS3001_BIT_SYSCTRL7_INT_MODE_EDGE);
-	disable_irq(gpio_to_irq(fs3001->irq_gpio));
-	//haptic go
-	fs3001_haptic_play_go(fs3001);
-	fs3001_interrupt_clear(
-		fs3001); //need to do it immediately, otherwise fs3001_haptic_rtp_get_fifo_afs will get wrong result
-	//require latency of CPU & DMA not more then PM_QOS_VALUE_VB us
-	pm_qos_enable(fs3001, true);
-	while (1) {
-		//!almost full
-		if (!fs3001_haptic_rtp_get_fifo_afs_0xAF(fs3001)) {
-			mutex_lock(&fs3001->rtp_lock);
-			if ((fs3001->rtp_container->len - fs3001->rtp_cnt) <
-			    (fs3001->ram.base_addr >> 2))
-				buf_len = fs3001->rtp_container->len -
-					  fs3001->rtp_cnt;
-			else
-				buf_len = (fs3001->ram.base_addr >> 2);
-
-			//transfered file len != total file len
-			if (fs3001->rtp_cnt != fs3001->rtp_container->len) {
-				if (fs3001->timeval_flags == 1) {
-					//start
-					ktime_get_real_ts64(&fs3001->start);
-					fs3001->timeval_flags = 0;
-				}
-				fs3001->rtp_update_flag = fs3001_i2c_writes(
-					fs3001, FS3001_RTPWDATA,
-					&fs3001->rtp_container
-						 ->data[fs3001->rtp_cnt],
-					buf_len);
-				fs3001->rtp_cnt += buf_len;
-			}
-			mutex_unlock(&fs3001->rtp_lock);
-		}
-		osc_int_state = fs3001_haptic_osc_read_status(fs3001);
-		if (util_get_bit(osc_int_state, 2) == 1) {
-			ktime_get_real_ts64(&fs3001->end);
-			pr_info("osc trim playback done fs3001->rtp_cnt= %d\n",
-				fs3001->rtp_cnt);
-			break;
-		}
-		ktime_get_real_ts64(&fs3001->end);
-		fs3001->microsecond =
-			(fs3001->end.tv_sec - fs3001->start.tv_sec) * 1000000 +
-			(fs3001->end.tv_nsec - fs3001->start.tv_nsec) / 1000000;
-		if (fs3001->microsecond > FS3001_OSC_CALI_MAX_LENGTH) {
-			pr_err("%s:osc trim time out! fs3001->rtp_cnt %d osc_int_state %02x\n",
-			       FSERROR, fs3001->rtp_cnt, osc_int_state);
-			break;
-		}
-	}
-	pm_qos_enable(fs3001, false);
-	enable_irq(gpio_to_irq(fs3001->irq_gpio));
-
-	//burst mode disable
-	fs3001_haptic_raminit(fs3001, false);
-
-	fs3001->microsecond =
-		(fs3001->end.tv_sec - fs3001->start.tv_sec) * 1000000 +
-		(fs3001->end.tv_nsec - fs3001->start.tv_nsec) / 1000000;
-	//calibration osc
-	pr_info("foursemi_microsecond: %ld\n", fs3001->microsecond);
-	pr_info("exit\n");
-	return 0;
-}
-
-static int fs3001_osc_trim_calculation(unsigned long int theory_time,
-				       unsigned long int real_time)
-{
-	unsigned int lra_code = 0;
-	unsigned int DFT_LRA_TRIM_CODE = 0x90;
-
-	pr_info("enter\n");
-	if (theory_time == real_time) {
-		pr_info("theory_time == real_time: %ld, no need to calibrate!\n",
-			real_time);
-		return DFT_LRA_TRIM_CODE;
-	} else if (abs(real_time - theory_time) > (theory_time / 50)) {
-		pr_info("|real_time - theory_time| > (theory_time/50), can't calibrate!\n");
-		return DFT_LRA_TRIM_CODE;
-	} else {
-		lra_code =
-			(100 * (real_time - theory_time) + 257064068) / 1776596;
-	}
-
-	pr_info("real_time: %ld, theory_time: %ld, lra_code:0x%02X\n",
-		real_time, theory_time, lra_code);
-	return lra_code;
+	return result;
 }
 
 static unsigned int get_d2sgain(unsigned char uc_0x2A)
@@ -1986,203 +1521,121 @@ static unsigned int get_d2sgain(unsigned char uc_0x2A)
 
 static int fs3001_haptic_get_lra_resistance(struct fs3001 *fs3001)
 {
-	unsigned char uc_0xBC = 0;
-	unsigned char uc_0xBD = 0;
-	unsigned int ui_BCBD = 0;
-	unsigned char uc_0x2A = 0;
-	int i = 0;
+	struct fs3001_diagnostic_state saved = { 0 };
+	unsigned int sample, total = 0, resistance = 0, i;
+	u8 gain;
+	int result, cleanup;
 
-	pr_info("enter\n");
-
-	mutex_lock(&fs3001->lock);
-	fs3001_haptic_stop(fs3001);
-	fs3001_haptic_diagnostic_sequence(fs3001);
-
-	fs3001_i2c_write(
-		fs3001, FS3001_SWDIAG1,
-		0xFA); //0xB5 = 0xFA		// Turn of S2F, turn on RL detection current sink
-	usleep_range(
-		1000,
-		2000); //usleep_range(100, 110); //Wait > 100 us(100);                                                           //Wait > 100 us
-
-	ui_BCBD = 0;
+	/* The caller serializes the whole gain/calibration/measurement transaction. */
+	result = fs3001_haptic_stop(fs3001);
+	if (!result)
+		result = fs3001_haptic_diagnostic_sequence(fs3001, &saved);
+	if (!result)
+		result = fs3001_i2c_write(fs3001, FS3001_SWDIAG1, 0xfa);
+	if (result)
+		goto restore;
+	usleep_range(1000, 2000);
 	for (i = 0; i < FS3001_OFFSET_RETRIES; i++) {
-		fs3001_i2c_write(
-			fs3001, FS3001_SARCTRL,
-			0x90); //0xBB = 0x90		// SAR capture data
-		usleep_range(1000, 2000); //usleep_range(10, 20); //Wait > 10 us
-		fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-				&uc_0xBC); //0xBC//low 8 offset value
-		fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-				&uc_0xBC); //0xBC//low 8 offset value
-		uc_0xBD = fs3001_i2c_read_bits(fs3001, FS3001_SARTS_H, 1,
-					       0); //0xBD//high 2 offset value
-		ui_BCBD = (uc_0xBD << 8 | uc_0xBC) + ui_BCBD;
+		result = fs3001_haptic_sar_sample(fs3001, 0x90, &sample);
+		if (result)
+			goto restore;
+		total += sample;
 	}
-	ui_BCBD = ui_BCBD / FS3001_OFFSET_RETRIES;
-	uc_0x2A = fs3001_i2c_read_bits(fs3001, FS3001_PGACTRL, 3, 0);
-
-	fs3001->lra = (fs3001->offset - ui_BCBD) * 428600 /
-		      (1024 * get_d2sgain(uc_0x2A));
-	fs3001->lra =
-		fs3001->lra *
-		100; //need to * 100 (In get_d2sgain function, gain has been amplified by 100 times )
-	pr_info("fs3001->offset=%d,ui_BCBD=%d,uc_0x2A=%d,fs3001->lra=%d\n",
-		fs3001->offset, ui_BCBD, uc_0x2A, fs3001->lra);
-	fs3001_haptic_set_diagnostic_reg_to_default_value(fs3001);
-	mutex_unlock(&fs3001->lock);
-	return 0;
-}
-
-static int fs3001_haptic_juge_RTP_is_going_on(struct fs3001 *fs3001)
-{
-	unsigned char rtp_state = 0;
-	unsigned char mode = 0;
-	unsigned char glb_st = 0;
-	pr_info("enter\n");
-
-	fs3001_i2c_read(fs3001, FS3001_SYSCTRL, &mode);
-	fs3001_i2c_read(fs3001, FS3001_DIGSTAT, &glb_st);
-	if (((mode & 0x3) == FS3001_SYSCTRL_B1_0_OPMODE_RTP) &&
-	    ((glb_st >> 4) == FS3001_DIGSTAT_B7_4_OPS_GO)) {
-		rtp_state = 1;
-	}
-	return rtp_state;
+	result = fs3001_i2c_read(fs3001, FS3001_PGACTRL, &gain);
+	if (!result)
+		result = fs3001_lra_resistance(fs3001->offset, total / FS3001_OFFSET_RETRIES,
+					      get_d2sgain(gain & 15), &resistance);
+restore:
+	cleanup = fs3001_haptic_diagnostic_restore(fs3001, &saved);
+	if (!result)
+		result = cleanup;
+	if (!result)
+		fs3001->lra = resistance;
+	return result;
 }
 
 static int fs3001_container_update(struct fs3001 *fs3001,
 				   struct fs3001_container *fs3001_cont)
 {
-	unsigned char reg_val = 0;
-	unsigned int shift = 0;
-	unsigned int temp = 0;
-	//int i = 0;
-	int ret = 0;
-#ifdef FS_CHECK_RAM_DATA
-	unsigned short check_sum = 0;
-#endif
+	const struct i2c_adapter_quirks *quirks = fs3001->i2c->adapter->quirks;
+	struct fs3001_fw_layout image;
+	unsigned int ae, af;
+	size_t offset, count, limit = 128;
+	int ret, cleanup;
 
-	pr_info("enter\n");
+	if (!fs3001_cont || fs3001_cont->len < 0)
+		return -EINVAL;
+	ret = fs3001_validate_firmware(fs3001_cont->data, fs3001_cont->len, &image);
+	if (ret)
+		return ret; /* Invalid input must cause no register access at all. */
+	if (quirks && quirks->max_write_len) {
+		if (quirks->max_write_len < 2)
+			return -EMSGSIZE;
+		limit = min_t(size_t, limit, quirks->max_write_len - 1);
+	}
+	ae = image.base >> 1;
+	af = image.base - (image.base >> 2);
 	mutex_lock(&fs3001->lock);
-	fs3001->ram.baseaddr_shift = 2;
-	fs3001->ram.ram_shift = 4;
-	//RAMINIT Enable
-	fs3001_haptic_raminit(fs3001, true);
-
-	//Enter standby mode
-	fs3001_haptic_stop(fs3001);
-	//base addr
-	shift = fs3001->ram.baseaddr_shift;
-	fs3001->ram.base_addr =
-		(unsigned int)((fs3001_cont->data[0 + shift] << 8) |
-			       (fs3001_cont->data[1 + shift]));
-
-	//BASE_ADDRH  WFSBASE_H
-	fs3001_i2c_write_bits_1(fs3001, FS3001_WFSBASE_H,
-				fs3001_cont->data[0 + shift], 3, 0);
-
-	//BASE_ADDRL  WFSBASE_L
-	fs3001_i2c_write(fs3001, FS3001_WFSBASE_L,
-			 fs3001_cont->data[1 + shift]);
-
-	//FIFO_AEH  1/2 of fifo
-	fs3001_i2c_write_bits_1(
-		fs3001, FS3001_RTPFIFOAE_H,
-		(unsigned char)(((fs3001->ram.base_addr >> 1) >> 8) & 0x0F), 3,
-		0);
-	//FIFO AEL
-	fs3001_i2c_write(
-		fs3001, FS3001_RTPFIFOAE_L,
-		(unsigned char)(((fs3001->ram.base_addr >> 1) & 0xFF)));
-
-	// FIFO_AFH  1/4 of fifo
-	fs3001_i2c_write_bits_1(
-		fs3001, FS3001_RTPFIFOAF_H,
-		(unsigned char)(((fs3001->ram.base_addr -
-				  (fs3001->ram.base_addr >> 2)) >>
-				 8) &
-				0x0F),
-		3, 0);
-	// FIFO_AFL
-	fs3001_i2c_write(fs3001, FS3001_RTPFIFOAF_L,
-			 (unsigned char)(((fs3001->ram.base_addr -
-					   (fs3001->ram.base_addr >> 2)) &
-					  0xFF)));
-
-	fs3001_i2c_read(fs3001, FS3001_RTPFIFOAE_L, &reg_val);
-	temp = fs3001_i2c_read_bits(fs3001, FS3001_RTPFIFOAE_H, 3, 0);
-	temp = (temp << 8) | reg_val;
-	pr_info("almost_empty_threshold = %d\n", temp);
-
-	fs3001_i2c_read(fs3001, FS3001_RTPFIFOAF_L, &reg_val);
-	temp = fs3001_i2c_read_bits(fs3001, FS3001_RTPFIFOAF_H, 3, 0);
-	temp = (temp << 8) | reg_val;
-	pr_info("almost_full_threshold = %d\n", temp);
-
-	//ram
-	shift = fs3001->ram.baseaddr_shift;
-
-	//RAMADDR_H
-	fs3001_i2c_write_bits_1(fs3001, FS3001_RAMADDR_H,
-				fs3001_cont->data[0 + shift], 3, 0);
-	//RAMADDR_L
-	fs3001_i2c_write(fs3001, FS3001_RAMADDR_L,
-			 fs3001_cont->data[1 + shift]);
-
-	shift = fs3001->ram.ram_shift;
-	pr_info("ram_len = %d\n", fs3001_cont->len - shift);
-
-	fs3001->ram_update_flag = fs3001_i2c_writes(fs3001, FS3001_RAMWDATA,
-						    &fs3001_cont->data[shift],
-						    fs3001_cont->len - shift);
-	//for (i = shift; i < fs3001_cont->len; i++)
-	//{
-	//	fs3001->ram_update_flag = fs3001_i2c_write(fs3001,FS3001_RAMWDATA,fs3001_cont->data[i]);
-	//}
-#ifdef FS_CHECK_RAM_DATA
-	shift = fs3001->ram.baseaddr_shift;
-	//RAMADDR_H
-	fs3001_i2c_write_bits_1(fs3001, FS3001_RAMADDR_H,
-				fs3001_cont->data[0 + shift], 3, 0);
-	//RAMADDR_H
-	fs3001_i2c_write(fs3001, FS3001_RAMADDR_L,
-			 fs3001_cont->data[1 + shift]);
-
-	shift = fs3001->ram.ram_shift;
-	for (i = shift; i < fs3001_cont->len; i++) {
-		fs3001_i2c_read(fs3001, FS3001_RAMRDATA, &reg_val);
-		//for debug
-		//pr_info("fs3001_cont->data=0x%02X, ramdata=0x%02X\n",fs3001_cont->data[i],reg_val);
-
-		if (reg_val != fs3001_cont->data[i]) {
-			pr_err("%s:ram check error addr=0x%04x, file_data=0x%02X, ram_data=0x%02X\n",
-			       FSERROR, i, fs3001_cont->data[i], reg_val);
-			ret = -1;
-			break;
-		}
-		check_sum += reg_val;
+	if (fs3001->stopping) {
+		mutex_unlock(&fs3001->lock);
+		return -ENODEV;
 	}
+	if (!READ_ONCE(fs3001->hapstream_stop_flag)) {
+		mutex_unlock(&fs3001->lock);
+		return -EBUSY;
+	}
+	fs3001->ram_init = 0;
+	fs3001->ram.len = 0;
+	ret = fs3001_haptic_stop(fs3001);
+	if (ret)
+		goto out;
+	ret = fs3001_haptic_raminit(fs3001, true);
+	if (ret)
+		goto disable;
+
+#define RAM_STEP(operation) do { ret = (operation); if (ret < 0) goto disable; } while (0)
+	RAM_STEP(fs3001_i2c_write_bits_1(fs3001, FS3001_WFSBASE_H, image.base >> 8, 3, 0));
+	RAM_STEP(fs3001_i2c_write(fs3001, FS3001_WFSBASE_L, image.base & 0xff));
+	RAM_STEP(fs3001_i2c_write_bits_1(fs3001, FS3001_RTPFIFOAE_H, ae >> 8, 3, 0));
+	RAM_STEP(fs3001_i2c_write(fs3001, FS3001_RTPFIFOAE_L, ae & 0xff));
+	RAM_STEP(fs3001_i2c_write_bits_1(fs3001, FS3001_RTPFIFOAF_H, af >> 8, 3, 0));
+	RAM_STEP(fs3001_i2c_write(fs3001, FS3001_RTPFIFOAF_L, af & 0xff));
+	RAM_STEP(fs3001_i2c_write_bits_1(fs3001, FS3001_RAMADDR_H, image.base >> 8, 3, 0));
+	RAM_STEP(fs3001_i2c_write(fs3001, FS3001_RAMADDR_L, image.base & 0xff));
+	for (offset = 0; offset < image.payload; offset += count) {
+		count = min_t(size_t, limit, image.payload - offset);
+		RAM_STEP(fs3001_i2c_writes(fs3001, FS3001_RAMWDATA,
+					 fs3001_cont->data + FS3001_RAM_HEADER + offset, count));
+	}
+	/* Verify every byte through the real read path before advertising success. */
+	RAM_STEP(fs3001_i2c_write_bits_1(fs3001, FS3001_RAMADDR_H, image.base >> 8, 3, 0));
+	RAM_STEP(fs3001_i2c_write(fs3001, FS3001_RAMADDR_L, image.base & 0xff));
+	for (offset = 0; offset < image.payload; offset++) {
+		u8 value;
+
+		RAM_STEP(fs3001_i2c_read(fs3001, FS3001_RAMRDATA, &value));
+		if (value != fs3001_cont->data[FS3001_RAM_HEADER + offset]) {
+			ret = -EIO;
+			goto disable;
+		}
+	}
+#undef RAM_STEP
+	ret = 0;
+disable:
+	cleanup = fs3001_haptic_raminit(fs3001, false);
+	if (!ret && cleanup)
+		ret = cleanup;
 	if (!ret) {
-		fs3001_i2c_read(fs3001, FS3001_WFSBASE_L, &reg_val);
-		check_sum += reg_val;
-		fs3001_i2c_read(fs3001, FS3001_WFSBASE_H, &reg_val);
-		check_sum += reg_val & 0x0f;
-
-		if (check_sum != fs3001->ram.check_sum) {
-			pr_err("%s:ram data check sum error, check_sum=0x%04x\n",
-			       FSERROR, check_sum);
-			ret = -1;
-		} else {
-			pr_info("ram data check sum pass, check_sum=0x%04x\n",
-				check_sum);
-		}
+		fs3001->ram.baseaddr_shift = 2;
+		fs3001->ram.ram_shift = FS3001_RAM_HEADER;
+		fs3001->ram.base_addr = image.base;
+		fs3001->ram.check_sum = image.checksum;
+		fs3001->ram.len = fs3001_cont->len;
+		fs3001->ram_init = 1;
 	}
-
-#endif
-	//RAMINIT Disable
-	fs3001_haptic_raminit(fs3001, false);
+out:
+	fs3001->ram_update_flag = ret;
 	mutex_unlock(&fs3001->lock);
-	pr_info("exit\n");
 	return ret;
 }
 
@@ -2190,26 +1643,11 @@ static void fs3001_ram_loaded(const struct firmware *cont, void *context)
 {
 	struct fs3001 *fs3001 = context;
 	struct fs3001_container *fs3001_fw;
-	unsigned short check_sum = 0;
-	int i = 0;
+	struct fs3001_fw_layout image;
 	int ret = 0;
-#ifdef FS_READ_BIN_FLEXBALLY
-	static unsigned char load_cont;
-	int ram_timer_val = 1000;
-
-	load_cont++;
-#endif
 	pr_info("enter\n");
 	if (!cont) {
 		pr_err("%s:failed to read %s\n", FSERROR, fs3001_ram_name);
-		release_firmware(cont);
-#ifdef FS_READ_BIN_FLEXBALLY
-		if (load_cont <= 20) {
-			schedule_delayed_work(&fs3001->ram_work,
-					      msecs_to_jiffies(ram_timer_val));
-			pr_info("start hrtimer: load_cont=%d\n", load_cont);
-		}
-#endif
 		return;
 	}
 	pr_info("loaded %s - size: %zu bytes\n", fs3001_ram_name,
@@ -2220,23 +1658,15 @@ static void fs3001_ram_loaded(const struct firmware *cont, void *context)
 	//		pr_info("addr: 0x%04x, data: 0x%02X\n",i, *(cont->data+i));
 	//	}
 
-	// check sum
-	for (i = 2; i < cont->size; i++) {
-		check_sum += cont->data[i];
-	}
-
-	if (check_sum !=
-	    (unsigned short)((cont->data[0] << 8) | (cont->data[1]))) {
-		pr_err("%s:check sum err: check_sum=0x%04x\n", FSERROR,
-		       check_sum);
+	ret = fs3001_validate_firmware(cont->data, cont->size, &image);
+	if (ret) {
+		pr_err("%s:invalid RAM firmware: %d\n", FSERROR, ret);
+		release_firmware(cont);
 		return;
-	} else {
-		pr_info("check sum pass: 0x%04x\n", check_sum);
-		fs3001->ram.check_sum = check_sum;
 	}
 
 	//fs3001 ram update less then 128kB
-	fs3001_fw = kzalloc(cont->size + sizeof(int), GFP_KERNEL);
+	fs3001_fw = kzalloc(struct_size(fs3001_fw, data, cont->size), GFP_KERNEL);
 	if (!fs3001_fw) {
 		release_firmware(cont);
 		pr_err("%s:error allocating memory\n", FSERROR);
@@ -2248,11 +1678,8 @@ static void fs3001_ram_loaded(const struct firmware *cont, void *context)
 	ret = fs3001_container_update(fs3001, fs3001_fw);
 	if (ret) {
 		kfree(fs3001_fw);
-		fs3001->ram.len = 0;
 		pr_err("%s:ram firmware update failed!\n", FSERROR);
 	} else {
-		fs3001->ram_init = 1;
-		fs3001->ram.len = fs3001_fw->len;
 		kfree(fs3001_fw);
 		pr_info("ram firmware update complete!\n");
 	}
@@ -2260,66 +1687,84 @@ static void fs3001_ram_loaded(const struct firmware *cont, void *context)
 
 static int fs3001_ram_update(struct fs3001 *fs3001)
 {
+	const struct firmware *firmware;
+	int ret;
+
 	pr_info("enter\n");
+	if (!READ_ONCE(fs3001->ram_work_ready))
+		return -EAGAIN;
+	mutex_lock(&fs3001->lock);
+	if (fs3001->stopping) {
+		mutex_unlock(&fs3001->lock);
+		return -ENODEV;
+	}
+	if (!fs3001->hardware_ready) {
+		mutex_unlock(&fs3001->lock);
+		return -EAGAIN;
+	}
 	fs3001->ram_init = 0;
 	fs3001->rtp_init = 0;
+	fs3001->ram.len = 0;
+	mutex_unlock(&fs3001->lock);
 
-	/* Linux 6.12 takes the uevent boolean directly. */
-	return request_firmware_nowait(THIS_MODULE, true,
-				       fs3001_ram_name, fs3001->dev, GFP_KERNEL,
-				       fs3001, fs3001_ram_loaded);
+	/* Work/sysfs already run in sleepable context. A synchronous request lets
+	 * cancel_delayed_work_sync drain firmware processing, not just its launch.
+	 */
+	ret = request_firmware(&firmware, fs3001_ram_name, fs3001->dev);
+	if (ret) {
+#ifdef FS_READ_BIN_FLEXBALLY
+		mutex_lock(&fs3001->lock);
+		if (!fs3001->stopping && fs3001->ram_load_attempts < 20) {
+			fs3001->ram_load_attempts++;
+			schedule_delayed_work(&fs3001->ram_work, msecs_to_jiffies(1000));
+		}
+		mutex_unlock(&fs3001->lock);
+#endif
+		return ret;
+	}
+	fs3001_ram_loaded(firmware, fs3001);
+	ret = READ_ONCE(fs3001->ram_update_flag);
+	return fs3001->ram_init ? 0 : ret < 0 ? ret : -EIO;
 }
 
 //compare fs3001->microsecond and theory_time, get fs3001->osc_cali_data and set this value to osc
 static int fs3001_rtp_trim_lra_calibration(struct fs3001 *fs3001)
 {
-	unsigned char fre_val = 0;
-	unsigned int theory_time = 0;
-	unsigned int lra_trim_code = 0;
-	pr_info("enter\n");
+	u8 control;
+	u64 theory;
+	unsigned int code, rate;
+	int result = fs3001_i2c_read(fs3001, FS3001_SYSCTRL, &control);
 
-	fre_val = fs3001_i2c_read_bits(fs3001, FS3001_SYSCTRL, 5, 4);
-
-	if (fre_val == 2 || fre_val == 3)
-		theory_time = (fs3001->rtp_len / 48000) * 1000000; //48K
-	if (fre_val == 0)
-		theory_time = (fs3001->rtp_len / 12000) * 1000000; //12K
-	if (fre_val == 1)
-		theory_time = (fs3001->rtp_len / 24000) * 1000000; //24K
-
-	pr_info("microsecond:%ld  theory_time = %d\n", fs3001->microsecond,
-		theory_time);
-
-	lra_trim_code =
-		fs3001_osc_trim_calculation(theory_time, fs3001->microsecond);
-	if (lra_trim_code >= 0) {
-		fs3001->osc_cali_data = lra_trim_code;
-		fs3001_haptic_upload_lra(fs3001, FS3001_OSC_CALI);
-	}
-	return 0;
+	if (result < 0)
+		return result;
+	rate = (control >> 4) & 3;
+	rate = rate == 0 ? 12000 : rate == 1 ? 24000 : 48000;
+	result = fs3001_rtp_theory_us(fs3001->rtp_len, rate, &theory);
+	if (!result)
+		result = fs3001_osc_trim_code(theory, fs3001->microsecond, &code);
+	if (!result)
+		result = fs3001_i2c_write(fs3001, FS3001_FTUNECFG, code);
+	if (!result)
+		fs3001->osc_cali_data = code;
+	return result;
 }
 
 static enum hrtimer_restart fs3001_vibrator_timer_func(struct hrtimer *timer)
 {
 	struct fs3001 *fs3001 = container_of(timer, struct fs3001, timer);
+	unsigned long flags;
 
-	pr_info("enter\n");
-	fs3001->state = 0;
-	schedule_work(&fs3001->long_vibrate_work);
+	spin_lock_irqsave(&fs3001->producer_lock, flags);
+	if (!READ_ONCE(fs3001->stopping) && READ_ONCE(fs3001->hapstream_stop_flag) &&
+	    fs3001->timer_generation == fs3001->playback_generation) {
+		fs3001->state = 0;
+		fs3001->ff_active_id = -1;
+		queue_work(fs3001->work_queue, &fs3001->long_vibrate_work);
+	}
+	spin_unlock_irqrestore(&fs3001->producer_lock, flags);
+	wake_up_all(&fs3001->stop_wait_q);
 
 	return HRTIMER_NORESTART;
-}
-
-static int fs3001_haptic_play_repeat_seq(struct fs3001 *fs3001,
-					 unsigned char flag)
-{
-	pr_info("enter\n");
-
-	if (flag) {
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_LOOP_MODE);
-		fs3001_haptic_play_go(fs3001);
-	}
-	return 0;
 }
 
 static int fs3001_haptic_trig_config(struct fs3001 *fs3001)
@@ -2342,104 +1787,77 @@ static int fs3001_haptic_swicth_motor_protect_config(struct fs3001 *fs3001,
 	return 0;
 }
 
-static void fs3001_haptic_set_f0_ref(struct fs3001 *fs3001)
+static int fs3001_haptic_set_f0_ref(struct fs3001 *fs3001)
 {
-	unsigned int i_temp =
-		FS3001_BASE_FRE * 10 / fs3001->dts_info.fs3001_f0_ref;
-	pr_info("enter\n");
-	fs3001_i2c_write(fs3001, FS3001_F0SET_L, i_temp & 0xFF);
-	fs3001_i2c_write(fs3001, FS3001_F0SET_H, (i_temp >> 8) & 0xFF);
-}
+	unsigned int reference = fs3001->dts_info.fs3001_f0_ref, period;
+	int result;
 
-static unsigned int fs3001_haptic_cal_0x7B_value(long long ll_f0,
-						 long long ll_f0_ref)
-{
-	unsigned int ui_0x7B = 0x90;
-	long long ll_osc_deviation = 0;
-
-	pr_info("enter: f0=%lld,f0_ref=%lld\n", ll_f0, ll_f0_ref);
-
-	ll_f0 = ll_f0 * 1000000000;
-
-	ll_osc_deviation = (ll_f0 / ll_f0_ref) - 1000000000;
-	ui_0x7B = (unsigned int)((ll_osc_deviation + 257064068) / 1776596);
-
-	if (ui_0x7B < 0 || ui_0x7B > 255) {
-		pr_err("%s:f0_ref setting is over current haptic range\n",
-		       FSERROR);
-		return 0x90;
-	}
-	pr_info("need to set 0x7B=0x%02X\n", ui_0x7B);
-	return ui_0x7B;
+	if (!reference)
+		return -EINVAL;
+	period = FS3001_BASE_FRE * 10 / reference;
+	if (!period || period > U16_MAX)
+		return -ERANGE;
+	result = fs3001_i2c_write(fs3001, FS3001_F0SET_L, period & 255);
+	return result ? result : fs3001_i2c_write(fs3001, FS3001_F0SET_H, period >> 8);
 }
 
 static int fs3001_haptic_f0_calibration(struct fs3001 *fs3001)
 {
-	int ret = 0;
-	unsigned char reg_val = 0;
-	unsigned int ui_0x7B = 0x90;
+	u8 saved, value = 0;
+	unsigned int code, mode = fs3001->dts_info.fs3001_f0_cali_mode;
+	int result, cleanup;
 
-	pr_info("enter\n");
-
-	//set f0 ref
-	fs3001_haptic_set_f0_ref(fs3001);
-	fs3001_i2c_write(fs3001, FS3001_FTUNECFG,
-			 0x90); //cali will fail if  FTUNECFG == 0 or 0xff
-
-	fs3001_haptic_upload_lra(fs3001, FS3001_WRITE_ZERO);
-	if (fs3001->dts_info.fs3001_f0_cali_mode == FS3001_F0_CALI_MODE_AUTO) {
-		// f0 calibrate work mode
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_F0_CALI_MODE);
-		fs3001_haptic_cont_get_f0(fs3001);
-
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_STANDBY_MODE);
-
-		//save f0_cali_data
-		fs3001_i2c_read(fs3001, FS3001_FTUNEDS, &reg_val);
-		fs3001->f0_cali_data = reg_val;
-
-		fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
-		pr_info("f0_cali_data=0x%02X\n", fs3001->f0_cali_data);
-	} else if (fs3001->dts_info.fs3001_f0_cali_mode ==
-		   FS3001_F0_CALI_MODE_FORMULA) {
-		// enter DETECT_MODE
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_F0_DETECT_MODE);
-
-		fs3001_haptic_cont_get_f0(fs3001); //get f0
-		ui_0x7B = fs3001_haptic_cal_0x7B_value(
-			fs3001->f0, fs3001->dts_info.fs3001_f0_ref);
-		//save f0_cali_data
-		fs3001->f0_cali_data = ui_0x7B;
-		//set new osc
-		fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
-		fs3001_haptic_cont_get_f0(fs3001); //get new f0
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_STANDBY_MODE);
+	if (mode > FS3001_F0_CALI_MODE_FORMULA)
+		return -EINVAL;
+	result = fs3001_i2c_read(fs3001, FS3001_FTUNECFG, &saved);
+	if (result < 0)
+		return result;
+	result = fs3001_haptic_set_f0_ref(fs3001);
+	if (!result)
+		result = fs3001_haptic_upload_lra(fs3001, FS3001_WRITE_ZERO);
+	if (!result)
+		result = fs3001_haptic_play_mode(fs3001, mode == FS3001_F0_CALI_MODE_AUTO ?
+			FS3001_HAPTIC_F0_CALI_MODE : FS3001_HAPTIC_F0_DETECT_MODE);
+	if (!result)
+		result = fs3001_haptic_cont_get_f0(fs3001);
+	if (!result && mode == FS3001_F0_CALI_MODE_AUTO) {
+		result = fs3001_i2c_read(fs3001, FS3001_FTUNEDS, &value);
+		code = value;
+		if (result >= 0)
+			result = 0;
+	} else if (!result) {
+		result = fs3001_f0_trim_code(fs3001->f0, fs3001->dts_info.fs3001_f0_ref, &code);
 	}
-
-	fs3001_haptic_stop(fs3001);
-	return ret;
+	if (!result && (!code || code == U8_MAX))
+		result = -ERANGE;
+	if (!result)
+		result = fs3001_i2c_write(fs3001, FS3001_FTUNECFG, code);
+	cleanup = fs3001_haptic_stop(fs3001);
+	if (!result)
+		result = cleanup;
+	if (result)
+		fs3001_i2c_write(fs3001, FS3001_FTUNECFG, saved);
+	else
+		fs3001->f0_cali_data = code;
+	return result;
 }
 
 //haptic cont
 static int fs3001_haptic_cont_config(struct fs3001 *fs3001)
 {
-	pr_info("enter\n");
+	int result = fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_CONT_MODE);
 
-	//work mode
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_CONT_MODE);
-	//cont play go
-	fs3001_haptic_play_go(fs3001);
-	return 0;
+	return result ? result : fs3001_haptic_play_go(fs3001);
 }
 
 static int fs3001_haptic_play_wav_seq(struct fs3001 *fs3001, unsigned char flag)
 {
-	pr_info("enter\n");
-	if (flag) {
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
-		fs3001_haptic_play_go(fs3001);
-	}
-	return 0;
+	int result;
+
+	if (!flag)
+		return fs3001_haptic_stop(fs3001);
+	result = fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
+	return result ? result : fs3001_haptic_play_go(fs3001);
 }
 
 #ifdef TIMED_OUTPUT
@@ -2477,29 +1895,54 @@ fs3001_haptic_brightness_get(struct led_classdev *cdev)
 	return fs3001->amplitude;
 }
 
-static void fs3001_haptic_brightness_set(struct led_classdev *cdev,
+static int fs3001_haptic_brightness_apply(struct led_classdev *cdev,
 					 enum led_brightness level)
 {
-	struct fs3001 *fs3001 = container_of(cdev, struct fs3001, vib_dev);
+	struct fs3001 *fs = container_of(cdev, struct fs3001, vib_dev);
+	unsigned long flags;
+	int result = 0;
 
-	pr_info("enter\n");
-	if (!fs3001->ram_init) {
-		pr_err("%s:ram init failed, not allow to play!\n", FSERROR);
-		return;
+	/* LED, FF and activation now share one generation-safe hardware worker.
+	 * Keep LED's existing configured RAM sequence, rather than remapping it as
+	 * an FF effect. Accepted commands report asynchronous errors via state.
+	 */
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	if (READ_ONCE(fs->stopping))
+		result = -ENODEV;
+	else if (!READ_ONCE(fs->hapstream_stop_flag) || READ_ONCE(fs->audio_active) ||
+		 READ_ONCE(fs->audio_stopping) || READ_ONCE(fs->osc_cali_run) || fs->control_active)
+		result = -EBUSY;
+	else if (level && (!READ_ONCE(fs->hardware_ready) || !READ_ONCE(fs->ram_init) ||
+		 READ_ONCE(fs->ram_update_flag) < 0))
+		result = READ_ONCE(fs->ram_update_flag) < 0 ? READ_ONCE(fs->ram_update_flag) : -EAGAIN;
+	else {
+		fs->amplitude = level;
+		fs->led_request = true;
+		fs->ff_pending = false;
+		fs->ff_active_id = -1;
+		fs->state = !!level;
+		fs->playback_generation++;
+		fs->rtp_irq_error = 0;
+		atomic_set(&fs->exit_in_rtp_loop, !level);
+		wake_up_all(&fs->wait_q);
+		queue_work(fs->work_queue, &fs->long_vibrate_work);
 	}
-	if (fs3001->ram_update_flag < 0) {
-		return;
-	}
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+	return result;
+}
 
-	fs3001->amplitude = level;
-	mutex_lock(&fs3001->lock);
-	fs3001_haptic_stop(fs3001);
-	if (fs3001->amplitude > 0) {
-		fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
-		fs3001_haptic_ram_vbat_compensate(fs3001, false);
-		fs3001_haptic_play_wav_seq(fs3001, fs3001->amplitude);
-	}
-	mutex_unlock(&fs3001->lock);
+static int fs3001_haptic_brightness_set(struct led_classdev *cdev,
+				       enum led_brightness level)
+{
+	struct fs3001 *fs = container_of(cdev, struct fs3001, vib_dev);
+	int result;
+
+	down_read(&fs->interface_lock);
+	result = READ_ONCE(fs->stopping) ? -ENODEV :
+		 !smp_load_acquire(&fs->hapstream_stop_flag) ? -EBUSY :
+		 fs3001_haptic_brightness_apply(cdev, level);
+	up_read(&fs->interface_lock);
+	return result;
 }
 #endif
 
@@ -2509,13 +1952,19 @@ fs3001_haptic_audio_ctr_list_insert(struct haptic_audio *haptic_audio,
 				    struct device *dev)
 {
 	struct haptic_ctr *p_new = NULL;
+	struct haptic_ctr *entry;
+	unsigned int pending = 0;
 	pr_info("enter\n");
 
-	p_new = (struct haptic_ctr *)kzalloc(sizeof(struct haptic_ctr),
-					     GFP_KERNEL);
+	if (!haptic_ctr)
+		return -EINVAL;
+	list_for_each_entry(entry, &haptic_audio->ctr_list, list)
+		if (++pending >= FS3001_AUDIO_MAX_PENDING)
+			return -ENOSPC;
+	p_new = kzalloc(sizeof(*p_new), GFP_KERNEL);
 	if (p_new == NULL) {
 		pr_err("%s:kzalloc memory fail\n", FSERROR);
-		return -1;
+		return -ENOMEM;
 	}
 	//update new list info
 	p_new->cnt = haptic_ctr->cnt;
@@ -2547,44 +1996,56 @@ static int fs3001_haptic_audio_ctr_list_clear(struct haptic_audio *haptic_audio)
 
 static int fs3001_haptic_audio_off(struct fs3001 *fs3001)
 {
-	pr_info("enter\n");
-	mutex_lock(&fs3001->lock);
-	fs3001_haptic_set_gain(fs3001, 0x80);
-	fs3001_haptic_stop(fs3001);
+	unsigned long flags;
+	int result = fs3001_haptic_set_gain(fs3001, 0x80);
+	int cleanup = fs3001_haptic_stop(fs3001);
+
+	if (cleanup)
+		fs3001->ram_init = 0;
+	if (!result)
+		result = cleanup;
 	fs3001->gun_type = 0xff;
 	fs3001->bullet_nr = 0;
-	fs3001_haptic_audio_ctr_list_clear(&fs3001->haptic_audio);
-	mutex_unlock(&fs3001->lock);
-	return 0;
+	if (fs3001->wk_lock_flag) {
+		pm_relax(fs3001->dev);
+		fs3001->wk_lock_flag = 0;
+	}
+	spin_lock_irqsave(&fs3001->producer_lock, flags);
+	fs3001->audio_active = false;
+	spin_unlock_irqrestore(&fs3001->producer_lock, flags);
+	return result;
 }
 
 static int fs3001_haptic_audio_init(struct fs3001 *fs3001)
 {
 	pr_info("enter\n");
-	fs3001_haptic_set_wav_seq(fs3001, 0x01, 0x00);
-
-	return 0;
+	return fs3001_haptic_set_wav_seq(fs3001, 0x01, 0x00);
 }
 
 static int fs3001_haptic_activate(struct fs3001 *fs3001)
 {
+	char str[300];
 	sprintf(str, "%s, enter\n", __func__);
 	fs3001_debug_message(fs3001, str);
 
-	fs3001_interrupt_clear(fs3001);
-	//xxxx_?? open UV INT
-	fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK1, 0, 6, 6);
-	return 0;
+	{
+		int result = fs3001_interrupt_clear(fs3001);
+
+		return result ? result : fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK1, 0, 6, 6);
+	}
 }
 
 static int fs3001_haptic_start(struct fs3001 *fs3001)
 {
+	char str[300];
 	sprintf(str, "%s, enter\n", __func__);
 	fs3001_debug_message(fs3001, str);
 
-	fs3001_haptic_activate(fs3001);
-	fs3001_haptic_play_go(fs3001);
-	return 0;
+	{
+		int result = fs3001_haptic_activate(fs3001);
+
+		return result ? result : fs3001_haptic_play_go(fs3001);
+	}
 }
 
 static void fs3001_haptic_audio_work_routine(struct work_struct *work)
@@ -2599,11 +2060,16 @@ static void fs3001_haptic_audio_work_routine(struct work_struct *work)
 	unsigned int ctr_list_output_cnt = 0;
 	unsigned int ctr_list_diff_cnt = 0;
 	unsigned int ctr_list_del_cnt = 0;
-	int rtp_is_going_on = 0;
+	struct haptic_ctr command;
+	int result = 0;
 
 	pr_info("enter\n");
 
 	haptic_audio = &(fs3001->haptic_audio);
+	mutex_lock(&fs3001->audio_control);
+	if (READ_ONCE(fs3001->stopping) || !READ_ONCE(fs3001->hapstream_stop_flag) ||
+	    !READ_ONCE(fs3001->audio_active) || READ_ONCE(fs3001->audio_stopping))
+		goto unlock_control;
 	mutex_lock(&fs3001->haptic_audio.lock);
 	memset(&fs3001->haptic_audio.ctr, 0, sizeof(struct haptic_ctr));
 	ctr_list_flag = 0;
@@ -2677,46 +2143,180 @@ static void fs3001_haptic_audio_work_routine(struct work_struct *work)
 			fs3001->haptic_audio.ctr.gain);
 	}
 
-	//rtp mode jump
-	rtp_is_going_on = fs3001_haptic_juge_RTP_is_going_on(fs3001);
-	if (rtp_is_going_on) {
-		mutex_unlock(&fs3001->haptic_audio.lock);
-		return;
-	}
+	command = fs3001->haptic_audio.ctr;
 	mutex_unlock(&fs3001->haptic_audio.lock);
 
-	//haptic play control
+	mutex_lock(&fs3001->lock);
+	if (READ_ONCE(fs3001->stopping) || !READ_ONCE(fs3001->hapstream_stop_flag)) {
+		mutex_unlock(&fs3001->lock);
+		goto unlock_control;
+	}
+#define AUDIO_STEP(operation) do { result = (operation); if (result) goto fail; } while (0)
+	AUDIO_STEP(READ_ONCE(fs3001->rtp_irq_error));
 	if (FS3001_HAPTIC_CMD_ENABLE ==
-	    (FS3001_HAPTIC_CMD_HAPTIC & fs3001->haptic_audio.ctr.cmd)) {
-		if (FS3001_HAPTIC_PLAY_ENABLE ==
-		    fs3001->haptic_audio.ctr.play) {
-			pr_info("haptic_audio_play_start\n");
-			pr_info("normal haptic start\n");
-			mutex_lock(&fs3001->lock);
-			fs3001_haptic_stop(fs3001);
-			fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
-			fs3001_haptic_set_wav_seq(
-				fs3001, 0x00, fs3001->haptic_audio.ctr.wavseq);
-			fs3001_haptic_set_wav_loop(
-				fs3001, 0x00, fs3001->haptic_audio.ctr.loop);
-			fs3001_haptic_set_gain(fs3001,
-					       fs3001->haptic_audio.ctr.gain);
-			fs3001_haptic_start(fs3001);
-			mutex_unlock(&fs3001->lock);
-		} else if (FS3001_HAPTIC_PLAY_STOP ==
-			   fs3001->haptic_audio.ctr.play) {
-			mutex_lock(&fs3001->lock);
-			fs3001_haptic_stop(fs3001);
-			mutex_unlock(&fs3001->lock);
-		} else if (FS3001_HAPTIC_PLAY_GAIN ==
-			   fs3001->haptic_audio.ctr.play) {
-			mutex_lock(&fs3001->lock);
-			fs3001_haptic_set_gain(fs3001,
-					       fs3001->haptic_audio.ctr.gain);
-			mutex_unlock(&fs3001->lock);
+	    (FS3001_HAPTIC_CMD_HAPTIC & command.cmd)) {
+		if (command.play == FS3001_HAPTIC_PLAY_ENABLE) {
+			AUDIO_STEP(fs3001_haptic_stop(fs3001));
+			AUDIO_STEP(fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE));
+			AUDIO_STEP(fs3001_haptic_set_wav_seq(fs3001, 0, command.wavseq));
+			AUDIO_STEP(fs3001_haptic_set_wav_loop(fs3001, 0, command.loop));
+			AUDIO_STEP(fs3001_haptic_set_gain(fs3001, command.gain));
+			AUDIO_STEP(fs3001_haptic_start(fs3001));
+		} else if (command.play == FS3001_HAPTIC_PLAY_STOP) {
+			AUDIO_STEP(fs3001_haptic_stop(fs3001));
+		} else if (command.play == FS3001_HAPTIC_PLAY_GAIN) {
+			AUDIO_STEP(fs3001_haptic_set_gain(fs3001, command.gain));
 		}
 	}
+#undef AUDIO_STEP
+	WRITE_ONCE(fs3001->playback_error, 0);
+	mutex_unlock(&fs3001->lock);
+	goto unlock_control;
+fail:
+	fs3001_haptic_audio_off(fs3001);
+	WRITE_ONCE(fs3001->playback_error, result);
+	mutex_unlock(&fs3001->lock);
+	hrtimer_cancel(&fs3001->haptic_audio.timer);
+	mutex_lock(&fs3001->haptic_audio.lock);
+	fs3001_haptic_audio_ctr_list_clear(&fs3001->haptic_audio);
+	mutex_unlock(&fs3001->haptic_audio.lock);
+unlock_control:
+	mutex_unlock(&fs3001->audio_control);
 }
+
+/* The I2C sysfs group is published last and drained before clientdata is cleared. */
+static struct fs3001 *fs3001_from_dev(struct device *dev)
+{
+	struct foursemi *foursemi = dev_get_drvdata(dev);
+
+	return foursemi ? foursemi->fs3001 : NULL;
+}
+
+static void fs3001_queue_sysfs(struct fs3001 *fs, bool enabled)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	fs->led_request = false;
+	fs->ff_pending = false;
+	fs->ff_active_id = -1;
+	fs->playback_generation++;
+	fs->state = enabled;
+	if (enabled)
+		WRITE_ONCE(fs->rtp_irq_error, 0);
+	atomic_set(&fs->exit_in_rtp_loop, !enabled);
+	wake_up_all(&fs->wait_q);
+	queue_work(fs->work_queue, &fs->long_vibrate_work);
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+}
+
+struct fs3001_device_attribute {
+	struct device_attribute attribute;
+	ssize_t (*show)(struct device *, struct device_attribute *, char *);
+	ssize_t (*store)(struct device *, struct device_attribute *, const char *, size_t);
+	bool control;
+	bool idle;
+};
+
+/* interface_lock owns sleepable callbacks; this flag closes the separate atomic
+ * input publication path. Destructive diagnostics cannot invalidate an active
+ * FF/sysfs request, and no new FF request can race a successful idle check.
+ */
+static int fs3001_control_claim(struct fs3001 *fs,
+				 struct fs3001_device_attribute *entry)
+{
+	unsigned long flags;
+	int result = 0;
+
+	if (!entry->control)
+		return 0;
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	if (READ_ONCE(fs->stopping))
+		result = -ENODEV;
+	else if (entry->idle && (fs->state || fs->ff_pending || fs->ff_active_id >= 0 ||
+		 READ_ONCE(fs->rtp_routine_on)))
+		result = -EBUSY;
+	else if (!READ_ONCE(fs->hardware_ready) && strcmp(entry->attribute.attr.name, "reset"))
+		result = -EAGAIN;
+	else
+		fs->control_active = true;
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+	if (!result)
+		cancel_work_sync(&fs->set_gain_work);
+	return result;
+}
+
+static void fs3001_control_release(struct fs3001 *fs,
+				   struct fs3001_device_attribute *entry)
+{
+	unsigned long flags;
+
+	if (!entry->control)
+		return;
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	fs->control_active = false;
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+}
+
+static ssize_t fs3001_sysfs_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct fs3001_device_attribute *entry =
+		container_of(attr, struct fs3001_device_attribute, attribute);
+	struct fs3001 *fs = fs3001_from_dev(dev);
+	ssize_t result;
+
+	if (!fs)
+		return -ENODEV;
+	down_write(&fs->interface_lock);
+	result = READ_ONCE(fs->stopping) ? -ENODEV :
+		 !smp_load_acquire(&fs->hapstream_stop_flag) ? -EBUSY :
+		 ((READ_ONCE(fs->audio_active) || READ_ONCE(fs->audio_stopping)) &&
+		  strcmp(attr->attr.name, "haptic_audio")) ? -EBUSY :
+		 fs3001_control_claim(fs, entry);
+	if (!result) {
+		result = entry->show ? entry->show(dev, attr, buf) : -EIO;
+		fs3001_control_release(fs, entry);
+	}
+	up_write(&fs->interface_lock);
+	return result;
+}
+
+static ssize_t fs3001_sysfs_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct fs3001_device_attribute *entry =
+		container_of(attr, struct fs3001_device_attribute, attribute);
+	struct fs3001 *fs = fs3001_from_dev(dev);
+	ssize_t result;
+
+	if (!fs)
+		return -ENODEV;
+	down_write(&fs->interface_lock);
+	result = READ_ONCE(fs->stopping) ? -ENODEV :
+		 !smp_load_acquire(&fs->hapstream_stop_flag) ? -EBUSY :
+		 ((READ_ONCE(fs->audio_active) || READ_ONCE(fs->audio_stopping)) &&
+		  strcmp(attr->attr.name, "haptic_audio")) ? -EBUSY :
+		 fs3001_control_claim(fs, entry);
+	if (!result) {
+		result = entry->store ? entry->store(dev, attr, buf, count) : -EIO;
+		fs3001_control_release(fs, entry);
+	}
+	up_write(&fs->interface_lock);
+	return result;
+}
+
+/* One gate covers every published attribute, including hardware-reading shows. */
+#define FS3001_DEVICE_ATTR(name, mode, read_fn, write_fn) \
+	struct fs3001_device_attribute fs_attr_##name = { \
+		.attribute = __ATTR(name, mode, fs3001_sysfs_show, fs3001_sysfs_store), \
+		.show = read_fn, .store = write_fn, \
+	}
+#define FS3001_CONTROL_ATTR(name, mode, read_fn, write_fn, need_idle) \
+	struct fs3001_device_attribute fs_attr_##name = { \
+		.attribute = __ATTR(name, mode, fs3001_sysfs_show, fs3001_sysfs_store), \
+		.show = read_fn, .store = write_fn, .control = true, .idle = need_idle, \
+	}
 
 // show lra f0, make a cont go to get f0 and cont f0, but only return f0(cont f0 not returned)
 // Why set FTUNECFG (7Bh) to 0x90? Because the OSC corresponding to 0x90 is trimmed and accurate
@@ -2726,22 +2326,21 @@ static void fs3001_haptic_audio_work_routine(struct work_struct *work)
 static ssize_t fs3001_f0_show(struct device *dev, struct device_attribute *attr,
 			      char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	ssize_t len = 0;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	int result;
 
 	pr_info("enter");
 
 	mutex_lock(&fs3001->lock);
 
-	fs3001_haptic_upload_lra(fs3001, FS3001_WRITE_ZERO);
-	// f0 detect mode
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_F0_DETECT_MODE);
-	fs3001_haptic_cont_get_f0(fs3001);
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_STANDBY_MODE);
+	result = fs3001_haptic_upload_lra(fs3001, FS3001_WRITE_ZERO);
+	if (!result)
+		result = fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_F0_DETECT_MODE);
+	if (!result)
+		result = fs3001_haptic_cont_get_f0(fs3001);
 
 	mutex_unlock(&fs3001->lock);
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n", fs3001->f0);
-	return len;
+	return result ? result : sysfs_emit(buf, "%d\n", fs3001->f0);
 }
 
 //show fs3001->f0 with f0_cali_data osc
@@ -2751,20 +2350,19 @@ static ssize_t fs3001_f0_show(struct device *dev, struct device_attribute *attr,
 static ssize_t fs3001_cali_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	ssize_t len = 0;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	int result;
 	pr_info("enter\n");
 
 	mutex_lock(&fs3001->lock);
 
-	fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
-	// f0 detect mode
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_F0_DETECT_MODE);
-	fs3001_haptic_cont_get_f0(fs3001);
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_STANDBY_MODE);
+	result = fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
+	if (!result)
+		result = fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_F0_DETECT_MODE);
+	if (!result)
+		result = fs3001_haptic_cont_get_f0(fs3001);
 	mutex_unlock(&fs3001->lock);
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n", fs3001->f0);
-	return len;
+	return result ? result : sysfs_emit(buf, "%d\n", fs3001->f0);
 }
 
 //Perform an F0 calibration
@@ -2773,7 +2371,7 @@ static ssize_t fs3001_cali_store(struct device *dev,
 				 struct device_attribute *attr, const char *buf,
 				 size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -2783,8 +2381,10 @@ static ssize_t fs3001_cali_store(struct device *dev,
 		return rc;
 	if (val) {
 		mutex_lock(&fs3001->lock);
-		fs3001_haptic_f0_calibration(fs3001);
+		rc = fs3001_haptic_f0_calibration(fs3001);
 		mutex_unlock(&fs3001->lock);
+		if (rc)
+			return rc;
 	}
 	return count;
 }
@@ -2795,7 +2395,7 @@ static ssize_t fs3001_cali_store(struct device *dev,
 static ssize_t fs3001_f0_save_show(struct device *dev,
 				   struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -2811,7 +2411,7 @@ static ssize_t fs3001_f0_save_show(struct device *dev,
 static ssize_t fs3001_cali_mode_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -2829,7 +2429,7 @@ static ssize_t fs3001_cali_mode_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -2837,6 +2437,8 @@ static ssize_t fs3001_cali_mode_store(struct device *dev,
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (val > FS3001_F0_CALI_MODE_FORMULA)
+		return -EINVAL;
 
 	mutex_lock(&fs3001->lock);
 	if (val == 0 || val == 1) {
@@ -2861,7 +2463,7 @@ static ssize_t fs3001_f0_save_store(struct device *dev,
 				    struct device_attribute *attr,
 				    const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -2869,7 +2471,11 @@ static ssize_t fs3001_f0_save_store(struct device *dev,
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (!val || val >= U8_MAX)
+		return -ERANGE;
+	mutex_lock(&fs3001->lock);
 	fs3001->f0_cali_data = val;
+	mutex_unlock(&fs3001->lock);
 	return count;
 }
 
@@ -2879,7 +2485,7 @@ static ssize_t fs3001_f0_save_store(struct device *dev,
 static ssize_t fs3001_osc_save_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -2899,7 +2505,7 @@ static ssize_t fs3001_osc_save_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -2907,7 +2513,11 @@ static ssize_t fs3001_osc_save_store(struct device *dev,
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (!val || val >= U8_MAX)
+		return -ERANGE;
+	mutex_lock(&fs3001->lock);
 	fs3001->osc_cali_data = val;
+	mutex_unlock(&fs3001->lock);
 	return count;
 }
 
@@ -2917,7 +2527,7 @@ static ssize_t fs3001_osc_save_store(struct device *dev,
 static ssize_t fs3001_f0_ref_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -2935,7 +2545,7 @@ static ssize_t fs3001_f0_ref_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -2943,6 +2553,9 @@ static ssize_t fs3001_f0_ref_store(struct device *dev,
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (!val || val > FS3001_BASE_FRE * 10 ||
+	    FS3001_BASE_FRE * 10 / val > U16_MAX)
+		return -ERANGE;
 
 	mutex_lock(&fs3001->lock);
 	fs3001->dts_info.fs3001_f0_ref = val;
@@ -2962,52 +2575,51 @@ static ssize_t fs3001_osc_cali_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
+	u8 saved;
 	int rc = 0;
 	pr_info("enter\n");
 
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (val != 1 && val != 2)
+		return -EINVAL;
 	mutex_lock(&fs3001->lock);
-	fs3001->osc_cali_run = 1;
-	if (val == 1) {
-		//set osc to default value(FS3001_FTUNECFG=0x90,osc to 384000)
-		fs3001_haptic_upload_lra(fs3001, FS3001_WRITE_ZERO);
-		//play a 10s rtp file, then get fs3001->microsecond
-		fs3001_rtp_osc_calibration(fs3001);
-		//compare fs3001->microsecond and theory_time, get fs3001->osc_cali_data and set this value to osc
-		fs3001_rtp_trim_lra_calibration(fs3001);
+	WRITE_ONCE(fs3001->osc_cali_run, 1);
+	rc = fs3001_i2c_read(fs3001, FS3001_FTUNECFG, &saved);
+	if (rc >= 0) {
+		rc = fs3001_haptic_upload_lra(fs3001,
+			val == 1 ? FS3001_WRITE_ZERO : FS3001_OSC_CALI);
+		if (!rc)
+			rc = fs3001_rtp_osc_calibration(fs3001);
+		if (!rc && val == 1)
+			rc = fs3001_rtp_trim_lra_calibration(fs3001);
+		if (rc)
+			fs3001_i2c_write(fs3001, FS3001_FTUNECFG, saved);
 	}
-	//set osc to osc_cali_data, then play a 10s rtp file, get fs3001->microsecond
-	//just for observing the debug message
-	else if (val == 2) {
-		fs3001_haptic_upload_lra(fs3001, FS3001_OSC_CALI);
-		fs3001_rtp_osc_calibration(fs3001);
-	} else {
-		pr_err("%s:input value out of range\n", FSERROR);
-	}
-	fs3001->osc_cali_run = 0;
+	WRITE_ONCE(fs3001->osc_cali_run, 0);
 	//osc calibration flag end, other behaviors are permitted
 	mutex_unlock(&fs3001->lock);
 
-	return count;
+	return rc ? rc : count;
 }
 
 static ssize_t fs3001_state_show(struct device *dev,
 				 struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 
 	return snprintf(buf, PAGE_SIZE, "%d\n", fs3001->state);
 }
 
 static ssize_t fs3001_state_store(struct device *dev,
-				  struct device_attribute *attr,
-				  const char *buf, size_t count)
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
 {
-	return count;
+	/* Stock exposes a read-only state with a reserved, inert store callback. */
+	return -EOPNOTSUPP;
 }
 
 //show fs3001->activate_mode and fs3001->state
@@ -3016,7 +2628,7 @@ static ssize_t fs3001_state_store(struct device *dev,
 static ssize_t fs3001_activate_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 
 	pr_info("enter");
 
@@ -3043,16 +2655,12 @@ static ssize_t fs3001_activate_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 
 	pr_info("enter");
 
-	if (!fs3001->ram_init) {
-		pr_err("%s:ram init failed, not allow to play!\n", FSERROR);
-		return count;
-	}
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0) {
 		pr_err("%s:kstrtouint fail\n", FSERROR);
@@ -3063,14 +2671,19 @@ static ssize_t fs3001_activate_store(struct device *dev,
 	if (val != 0 && val != 1) {
 		pr_err("%s:fs3001_activate_store value must be 0 or 1\n",
 		       FSERROR);
+		return -EINVAL;
+	}
+	if (!val) {
+		fs3001_queue_sysfs(fs3001, false);
 		return count;
 	}
+	if (!READ_ONCE(fs3001->hardware_ready) || !READ_ONCE(fs3001->ram_init))
+		return -EAGAIN;
 
 	mutex_lock(&fs3001->lock);
 	hrtimer_cancel(&fs3001->timer);
-	fs3001->state = val;
+	fs3001_queue_sysfs(fs3001, true);
 	mutex_unlock(&fs3001->lock);
-	schedule_work(&fs3001->long_vibrate_work);
 	return count;
 }
 
@@ -3081,7 +2694,7 @@ static ssize_t fs3001_activate_mode_show(struct device *dev,
 					 struct device_attribute *attr,
 					 char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	pr_info("enter\n");
 
 	return snprintf(buf, PAGE_SIZE, "fs3001->activate_mode = %d\n",
@@ -3103,7 +2716,7 @@ static ssize_t fs3001_activate_mode_store(struct device *dev,
 					  struct device_attribute *attr,
 					  const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3113,6 +2726,8 @@ static ssize_t fs3001_activate_mode_store(struct device *dev,
 		pr_err("%s:input value out of range\n", FSERROR);
 		return rc;
 	}
+	if (val > FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE)
+		return -EINVAL;
 
 	mutex_lock(&fs3001->lock);
 	fs3001->activate_mode = val;
@@ -3127,14 +2742,15 @@ static ssize_t fs3001_activate_mode_store(struct device *dev,
 static ssize_t fs3001_cont_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	ssize_t len = 0;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	int result;
 
-	pr_info("enter");
-
-	fs3001_haptic_read_cont_f0(fs3001);
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n", fs3001->cont_f0);
-	return len;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_haptic_read_cont_f0(fs3001);
+	if (!result)
+		result = sysfs_emit(buf, "%d\n", fs3001->cont_f0);
+	mutex_unlock(&fs3001->lock);
+	return result;
 }
 
 // Make a cont go
@@ -3143,7 +2759,7 @@ static ssize_t fs3001_cont_store(struct device *dev,
 				 struct device_attribute *attr, const char *buf,
 				 size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 
@@ -3153,9 +2769,15 @@ static ssize_t fs3001_cont_store(struct device *dev,
 	if (rc < 0)
 		return rc;
 
-	fs3001_haptic_stop(fs3001);
+	if (val > 1)
+		return -EINVAL;
+	if (val && (!READ_ONCE(fs3001->hardware_ready) || !READ_ONCE(fs3001->ram_init)))
+		return -EAGAIN;
+	mutex_lock(&fs3001->lock);
 	if (val)
-		fs3001_haptic_cont_config(fs3001);
+		fs3001->activate_mode = FS3001_HAPTIC_ACTIVATE_CONT_MODE;
+	fs3001_queue_sysfs(fs3001, val);
+	mutex_unlock(&fs3001->lock);
 	return count;
 }
 
@@ -3170,7 +2792,7 @@ static ssize_t fs3001_cont_store(struct device *dev,
 static ssize_t fs3001_rtp_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -3186,7 +2808,7 @@ static ssize_t fs3001_rtp_store(struct device *dev,
 				struct device_attribute *attr, const char *buf,
 				size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3196,21 +2818,16 @@ static ssize_t fs3001_rtp_store(struct device *dev,
 		pr_err("%s:kstrtouint fail\n", FSERROR);
 		return rc;
 	}
+	if (val >= ARRAY_SIZE(fs3001_rtp_name))
+		return -EINVAL;
 	mutex_lock(&fs3001->lock);
-	fs3001_haptic_stop(fs3001);
-	// Set the INT of almost emtpy. This is set in the fs3001_rtp_work_routine function, so it is not needed here
-	//fs3001_haptic_set_rtp_aei(fs3001, false);
-	//fs3001_interrupt_clear(fs3001);
-	if (val < (sizeof(fs3001_rtp_name) /
-		   FS3001_RTP_NAME_MAX)) //xxxx_please refer to basic-51
-	{
-		fs3001->effect_id = val;
-		pr_info("fs3001_rtp_name[%d]: %s\n", (val - 20),
-			fs3001_rtp_name[val - 20]);
-		schedule_work(&fs3001->rtp_work);
-	} else {
-		pr_err("%s:rtp_file_num 0x%02X over max value\n", FSERROR, val);
+	if (READ_ONCE(fs3001->stopping)) {
+		mutex_unlock(&fs3001->lock);
+		return -ENODEV;
 	}
+	fs3001->rtp_file_num = val;
+	fs3001->activate_mode = FS3001_HAPTIC_ACTIVATE_RTP_MODE;
+	fs3001_queue_sysfs(fs3001, true);
 	mutex_unlock(&fs3001->lock);
 	return count;
 }
@@ -3220,26 +2837,66 @@ static ssize_t fs3001_rtp_store(struct device *dev,
 static ssize_t fs3001_reg_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	unsigned char i = 0;
 	unsigned char reg_val = 0;
+	int result, cleanup;
 
 	pr_info("enter");
-	fs3001_haptic_enable_key(fs3001, true);
-	for (i = 0; i <= FS3001_REG_MAX; i++) {
-		fs3001_i2c_read(fs3001, i, &reg_val);
+	mutex_lock(&fs3001->lock);
+	result = fs3001_haptic_enable_key(fs3001, true);
+	for (i = 0; !result && i <= FS3001_REG_MAX; i++) {
+		result = fs3001_i2c_read(fs3001, i, &reg_val);
+		if (result)
+			break;
 		if ((i + 1) % 8 == 0) {
-			len += snprintf(buf + len, PAGE_SIZE - len,
+			len += sysfs_emit_at(buf, len,
 					"0x%02X=0x%02X\n", i, reg_val);
 		} else {
-			len += snprintf(buf + len, PAGE_SIZE - len,
+			len += sysfs_emit_at(buf, len,
 					"0x%02X=0x%02X ", i, reg_val);
 		}
 	}
-	fs3001_haptic_enable_key(fs3001, false);
-	pr_info("PAGE_SIZE=%d len=%d\n", (int)PAGE_SIZE, (int)len);
-	return len;
+	cleanup = fs3001_haptic_enable_key(fs3001, false);
+	if (!result)
+		result = cleanup;
+	if (cleanup)
+		fs3001->ram_init = 0;
+	mutex_unlock(&fs3001->lock);
+	return result ? result : len;
+}
+
+static int fs3001_raw_register_allowed(unsigned int address)
+{
+	if (address > FS3001_REG_MAX)
+		return -ERANGE;
+	/* These operations belong to reset, verified RAM, streaming or the owned
+	 * playback worker, not an untracked debug transaction. OTP is never a
+	 * runtime sysfs programming interface.
+	 */
+	if (address == FS3001_PWRCTRL || address == FS3001_OPCTRL ||
+	    address == FS3001_ACCKEY || address == FS3001_RAMACC ||
+	    (address >= FS3001_RTPWDATA && address <= FS3001_WFSBASE_H) ||
+	    address >= FS3001_OTPPG0W0B0)
+		return -EOPNOTSUPP;
+	return 0;
+}
+
+/* Caller owns lock; the complete batch has already been validated. */
+static int fs3001_raw_register_write(struct fs3001 *fs, u8 address, u8 value)
+{
+	int result = fs3001_haptic_enable_key(fs, true);
+	int cleanup;
+
+	if (!result)
+		result = fs3001_i2c_write(fs, address, value);
+	cleanup = fs3001_haptic_enable_key(fs, false);
+	if (!result)
+		result = cleanup;
+	if (result)
+		fs->ram_init = 0;
+	return result;
 }
 
 //set a register  [only hex]
@@ -3248,19 +2905,20 @@ static ssize_t fs3001_reg_store(struct device *dev,
 				struct device_attribute *attr, const char *buf,
 				size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[2] = { 0, 0 };
+	int result;
 
-	pr_info("enter");
-	fs3001_haptic_enable_key(fs3001, true);
-
-	if (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {
-		fs3001_i2c_write(fs3001, (unsigned char)databuf[0],
-				 (unsigned char)databuf[1]);
-	}
-	fs3001_haptic_enable_key(fs3001, false);
-
-	return count;
+	result = fs3001_parse_hex_fields(buf, count, databuf, 2, U8_MAX);
+	if (result)
+		return result;
+	result = fs3001_raw_register_allowed(databuf[0]);
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_raw_register_write(fs3001, databuf[0], databuf[1]);
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //set multi registers  [only hex]
@@ -3270,28 +2928,32 @@ static ssize_t fs3001_regs_store(struct device *dev,
 				 struct device_attribute *attr, const char *buf,
 				 size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-	int i = 0;
-	pr_info("enter");
+	unsigned int i;
+	int result;
 
-	if (sscanf(buf, "%x %x %x %x %x %x %x %x %x %x", &databuf[0],
-		   &databuf[1], &databuf[2], &databuf[3], &databuf[4],
-		   &databuf[5], &databuf[6], &databuf[7], &databuf[8],
-		   &databuf[9]) == 10) {
-		for (i = 0; i < ARRAY_SIZE(databuf); i++) {
-			if (databuf[i] != 0xffff) {
-				fs3001_i2c_write(
-					fs3001,
-					(unsigned char)((databuf[i] >> 8) &
-							0xff),
-					(unsigned char)(databuf[i] & 0xff));
-			}
-		}
-	} else
-		pr_info("cmd count must be 10");
-
-	return count;
+	result = fs3001_parse_hex_fields(buf, count, databuf, ARRAY_SIZE(databuf), U16_MAX);
+	if (result)
+		return result;
+	/* Validate the entire batch before even the first I2C transaction. */
+	for (i = 0; i < ARRAY_SIZE(databuf); i++) {
+		if (databuf[i] == U16_MAX)
+			continue;
+		result = fs3001_raw_register_allowed(databuf[i] >> 8);
+		if (result)
+			return result;
+	}
+	mutex_lock(&fs3001->lock);
+	for (i = 0; i < ARRAY_SIZE(databuf); i++) {
+		if (databuf[i] == U16_MAX)
+			continue;
+		result = fs3001_raw_register_write(fs3001, databuf[i] >> 8, databuf[i] & 255);
+		if (result)
+			break;
+	}
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //show fs3001->dts_info.fs3001_reg_inits contents
@@ -3314,7 +2976,7 @@ static ssize_t fs3001_regs_store(struct device *dev,
 static ssize_t fs3001_reg_inits_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	int i = 0;
 	pr_info("enter\n");
@@ -3332,7 +2994,7 @@ static ssize_t fs3001_reg_inits_show(struct device *dev,
 static ssize_t fs3001_duration_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ktime_t time_rem;
 	s64 time_ms = 0;
 
@@ -3363,7 +3025,7 @@ static ssize_t fs3001_duration_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 
@@ -3372,13 +3034,17 @@ static ssize_t fs3001_duration_store(struct device *dev,
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (val > INT_MAX)
+		return -ERANGE;
 	//setting 0 on duration is NOP for now
 	if (val <= 0)
 		return count;
 
 	//zzzz need to add this function in some platforms[fs3001_haptic_play_effect_seq-->fs3001_haptic_set_repeat_wav_seq]
 	//fs3001_haptic_duration_ram_play_config(fs3001,val);
+	mutex_lock(&fs3001->lock);
 	fs3001->duration = val;
+	mutex_unlock(&fs3001->lock);
 	return count;
 }
 
@@ -3395,19 +3061,24 @@ static ssize_t fs3001_duration_store(struct device *dev,
 static ssize_t fs3001_seq_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	size_t count = 0;
-	unsigned char i = 0;
-	unsigned char reg_val = 0;
-	pr_info("enter\n");
+	u8 sequence[FS3001_SEQUENCER_SIZE];
+	unsigned int i;
+	int result = 0;
 
+	mutex_lock(&fs3001->lock);
 	for (i = 0; i < FS3001_SEQUENCER_SIZE; i++) {
-		fs3001_i2c_read(fs3001, FS3001_WFSCFG1 + i, &reg_val);
-		count += snprintf(buf + count, PAGE_SIZE - count,
-				  "seq%d: 0x%02x\n", i + 1, reg_val & 0x7f);
-		fs3001->seq[i] |= reg_val;
+		result = fs3001_i2c_read(fs3001, FS3001_WFSCFG1 + i, &sequence[i]);
+		if (result)
+			break;
+		sequence[i] &= 0x7f;
+		count += sysfs_emit_at(buf, count, "seq%d: 0x%02x\n", i + 1, sequence[i]);
 	}
-	return count;
+	if (!result)
+		memcpy(fs3001->seq, sequence, sizeof(sequence));
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //[only hex]
@@ -3436,23 +3107,22 @@ static ssize_t fs3001_seq_store(struct device *dev,
 				struct device_attribute *attr, const char *buf,
 				size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[2] = { 0, 0 };
-	pr_info("enter\n");
+	int result = fs3001_parse_hex_fields(buf, count, databuf, 2, 127);
 
-	if (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {
-		if (databuf[0] >= FS3001_SEQUENCER_SIZE) {
-			pr_err("%s:input value out of range\n", FSERROR);
-			return count;
-		}
-		pr_info("seq%d=0x%02X\n", databuf[0], databuf[1]);
-		mutex_lock(&fs3001->lock);
-		fs3001->seq[databuf[0]] = (unsigned char)databuf[1];
-		fs3001_haptic_set_wav_seq(fs3001, (unsigned char)databuf[0],
-					  fs3001->seq[databuf[0]]);
-		mutex_unlock(&fs3001->lock);
-	}
-	return count;
+	if (result)
+		return result;
+	if (databuf[0] >= FS3001_SEQUENCER_SIZE)
+		return -EINVAL;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_haptic_set_wav_seq(fs3001, databuf[0], databuf[1]);
+	if (!result)
+		fs3001->seq[databuf[0]] = databuf[1];
+	else
+		fs3001->ram_init = 0;
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //[only hex]
@@ -3468,25 +3138,31 @@ static ssize_t fs3001_seq_store(struct device *dev,
 static ssize_t fs3001_loop_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	size_t count = 0;
-	unsigned char i = 0;
-	unsigned char reg_val = 0;
-	pr_info("enter\n");
+	u8 loops[FS3001_SEQUENCER_SIZE], reg_val;
+	unsigned int i;
+	int result = 0;
 
+	mutex_lock(&fs3001->lock);
 	for (i = 0; i < FS3001_SEQUENCER_LOOP_SIZE; i++) {
-		fs3001_i2c_read(fs3001, FS3001_WFSLOOP1 + i, &reg_val);
-		fs3001->loop[i * 2 + 0] = (reg_val >> 0) & 0x0F;
-		fs3001->loop[i * 2 + 1] = (reg_val >> 4) & 0x0F;
+		result = fs3001_i2c_read(fs3001, FS3001_WFSLOOP1 + i, &reg_val);
+		if (result)
+			break;
+		loops[i * 2] = reg_val & 15;
+		loops[i * 2 + 1] = reg_val >> 4;
 
-		count += snprintf(buf + count, PAGE_SIZE - count,
+		count += sysfs_emit_at(buf, count,
 				  "seq%d_loop = 0x%02x\n", i * 2 + 1,
-				  fs3001->loop[i * 2 + 0]);
-		count += snprintf(buf + count, PAGE_SIZE - count,
+				  loops[i * 2]);
+		count += sysfs_emit_at(buf, count,
 				  "seq%d_loop = 0x%02x\n", i * 2 + 2,
-				  fs3001->loop[i * 2 + 1]);
+				  loops[i * 2 + 1]);
 	}
-	return count;
+	if (!result)
+		memcpy(fs3001->loop, loops, sizeof(loops));
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 // Set loop. Note that the first parameter ranges from 0 to 7
@@ -3513,23 +3189,22 @@ static ssize_t fs3001_loop_store(struct device *dev,
 				 struct device_attribute *attr, const char *buf,
 				 size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[2] = { 0, 0 };
-	pr_info("enter\n");
+	int result = fs3001_parse_hex_fields(buf, count, databuf, 2, 15);
 
-	if (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {
-		if (databuf[0] >= FS3001_SEQUENCER_SIZE) {
-			pr_err("%s:input value out of range\n", FSERROR);
-			return count;
-		}
-		pr_info("seq%d loop=0x%02X\n", databuf[0], databuf[1]);
-		mutex_lock(&fs3001->lock);
-		fs3001->loop[databuf[0]] = (unsigned char)databuf[1];
-		fs3001_haptic_set_wav_loop(fs3001, (unsigned char)databuf[0],
-					   fs3001->loop[databuf[0]]);
-		mutex_unlock(&fs3001->lock);
-	}
-	return count;
+	if (result)
+		return result;
+	if (databuf[0] >= FS3001_SEQUENCER_SIZE)
+		return -EINVAL;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_haptic_set_wav_loop(fs3001, databuf[0], databuf[1]);
+	if (!result)
+		fs3001->loop[databuf[0]] = databuf[1];
+	else
+		fs3001->ram_init = 0;
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //show seq1
@@ -3539,12 +3214,16 @@ static ssize_t fs3001_loop_store(struct device *dev,
 static ssize_t fs3001_index_show(struct device *dev,
 				 struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned char reg_val = 0;
-	pr_info("enter\n");
+	int result;
 
-	reg_val = fs3001_i2c_read_bits(fs3001, FS3001_WFSCFG1, 6, 0);
-	return snprintf(buf, PAGE_SIZE, "index = %d\n", reg_val);
+	mutex_lock(&fs3001->lock);
+	result = fs3001_i2c_read(fs3001, FS3001_WFSCFG1, &reg_val);
+	if (!result)
+		result = sysfs_emit(buf, "index = %d\n", reg_val & 127);
+	mutex_unlock(&fs3001->lock);
+	return result;
 }
 
 // Set seq1 and set loop1 to 0xf
@@ -3566,7 +3245,7 @@ static ssize_t fs3001_index_store(struct device *dev,
 				  struct device_attribute *attr,
 				  const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3577,11 +3256,12 @@ static ssize_t fs3001_index_store(struct device *dev,
 		return rc;
 	}
 
-	pr_info("value=%d\n", val);
+	if (val > 127)
+		return -ERANGE;
 	mutex_lock(&fs3001->lock);
-	fs3001_haptic_set_repeat_wav_seq(fs3001, val);
+	rc = fs3001_haptic_set_repeat_wav_seq(fs3001, val);
 	mutex_unlock(&fs3001->lock);
-	return count;
+	return rc ? rc : count;
 }
 
 // Display the SRAM size
@@ -3601,12 +3281,15 @@ static ssize_t fs3001_gain_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
 	unsigned char reg = 0;
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	pr_info("enter\n");
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	int result;
 
-	fs3001_i2c_read(fs3001, FS3001_GAINCFG, &reg);
-
-	return snprintf(buf, PAGE_SIZE, "0x%02X\n", reg);
+	mutex_lock(&fs3001->lock);
+	result = fs3001_i2c_read(fs3001, FS3001_GAINCFG, &reg);
+	if (!result)
+		result = sysfs_emit(buf, "0x%02X\n", reg);
+	mutex_unlock(&fs3001->lock);
+	return result;
 }
 
 // set GAIN to FS3001 -> GAIN, but there is a conversion process (voltage compensation factor)
@@ -3619,7 +3302,7 @@ static ssize_t fs3001_gain_store(struct device *dev,
 				 struct device_attribute *attr, const char *buf,
 				 size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3633,10 +3316,13 @@ static ssize_t fs3001_gain_store(struct device *dev,
 	if (val >= 0x80)
 		val = 0x80;
 	mutex_lock(&fs3001->lock);
-	fs3001->gain = val;
-	fs3001_haptic_set_gain(fs3001, fs3001->gain);
+	rc = fs3001_haptic_set_gain(fs3001, val);
+	if (!rc)
+		fs3001->gain = val;
+	else
+		fs3001->ram_init = 0;
 	mutex_unlock(&fs3001->lock);
-	return count;
+	return rc ? rc : count;
 }
 
 // Display the contents of the RAM bin (read from RAM, not directly read from the bin file)
@@ -3647,41 +3333,51 @@ static ssize_t fs3001_gain_store(struct device *dev,
 static ssize_t fs3001_ram_update_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	ssize_t len = 0;
-	unsigned int i = 0;
-	unsigned char reg_val = 0;
-	unsigned int ram_shift = 4;
-	pr_info("enter\n");
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	unsigned int i, payload, shown;
+	ssize_t length = 0;
+	u8 value;
+	int result, cleanup;
 
-	//set to ram mode
-	fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
-
-	//RAMINIT Enable
-	fs3001_haptic_raminit(fs3001, true);
-	fs3001_haptic_stop(fs3001);
-
-	fs3001_i2c_write_bits_1(fs3001, FS3001_RAMADDR_H,
-				(unsigned char)(fs3001->ram.base_addr >> 8), 3,
-				0);
-	fs3001_i2c_write(fs3001, FS3001_RAMADDR_L,
-			 (unsigned char)(fs3001->ram.base_addr & 0x00ff));
-
-	len += snprintf(buf + len, PAGE_SIZE - len, "haptic_ram len = %d\n",
-			fs3001->ram.len);
-	for (i = 0; i < fs3001->ram.len - ram_shift; i++) {
-		fs3001_i2c_read(fs3001, FS3001_RAMRDATA, &reg_val);
-		if ((i + 1) % 16 == 0)
-			len += snprintf(buf + len, PAGE_SIZE - len, "%02X\n",
-					reg_val);
-		else
-			len += snprintf(buf + len, PAGE_SIZE - len, "%02X,",
-					reg_val);
+	mutex_lock(&fs3001->lock);
+	if (!fs3001->ram_init || fs3001->ram.len <= FS3001_RAM_HEADER ||
+	    fs3001->ram.base_addr >= FS3001_RAM_LIMIT ||
+	    fs3001->ram.len - FS3001_RAM_HEADER > FS3001_RAM_LIMIT - fs3001->ram.base_addr) {
+		result = -EAGAIN;
+		goto out;
 	}
-	len += snprintf(buf + len, PAGE_SIZE - len, "\n");
-	// RAMINIT Disable
-	fs3001_haptic_raminit(fs3001, false);
-	return len;
+	payload = fs3001->ram.len - FS3001_RAM_HEADER;
+	result = fs3001_haptic_stop(fs3001);
+	if (!result)
+		result = fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
+	if (!result)
+		result = fs3001_haptic_raminit(fs3001, true);
+	if (!result)
+		result = fs3001_i2c_write_bits_1(fs3001, FS3001_RAMADDR_H,
+					 fs3001->ram.base_addr >> 8, 3, 0);
+	if (!result)
+		result = fs3001_i2c_write(fs3001, FS3001_RAMADDR_L, fs3001->ram.base_addr & 255);
+	length = sysfs_emit(buf, "haptic_ram len = %d\n", fs3001->ram.len);
+	/* sysfs supplies one page, not an unbounded firmware-size output buffer. */
+	shown = min_t(unsigned int, payload, (PAGE_SIZE - length - 32) / 3);
+	for (i = 0; !result && i < shown; i++) {
+		result = fs3001_i2c_read(fs3001, FS3001_RAMRDATA, &value);
+		if (result >= 0) {
+			length += sysfs_emit_at(buf, length, "%02X%c", value,
+					       (i + 1) % 16 ? ',' : '\n');
+			result = 0;
+		}
+	}
+	if (shown < payload)
+		length += sysfs_emit_at(buf, length, "\n[truncated]\n");
+	else
+		length += sysfs_emit_at(buf, length, "\n");
+	cleanup = fs3001_haptic_raminit(fs3001, false);
+	if (!result)
+		result = cleanup;
+out:
+	mutex_unlock(&fs3001->lock);
+	return result ? result : length;
 }
 
 // Reload the RAM bin file
@@ -3690,7 +3386,7 @@ static ssize_t fs3001_ram_update_store(struct device *dev,
 				       struct device_attribute *attr,
 				       const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3699,8 +3395,9 @@ static ssize_t fs3001_ram_update_store(struct device *dev,
 	if (rc < 0)
 		return rc;
 	if (val) {
-		fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
-		fs3001_ram_update(fs3001);
+		rc = fs3001_ram_update(fs3001);
+		if (rc)
+			return rc;
 	}
 	return count;
 }
@@ -3711,7 +3408,7 @@ static ssize_t fs3001_ram_update_store(struct device *dev,
 static ssize_t fs3001_vbat_mode_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -3738,7 +3435,7 @@ static ssize_t fs3001_vbat_mode_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3746,6 +3443,8 @@ static ssize_t fs3001_vbat_mode_store(struct device *dev,
 	rc = kstrtouint(buf, 0, &val);
 	if (rc < 0)
 		return rc;
+	if (val > FS3001_HAPTIC_VBAT_COMP_PLAY_AUTO_BRK_ENABLE)
+		return -EINVAL;
 
 	mutex_lock(&fs3001->lock);
 	fs3001->dts_info.fs3001_vbat_mode = val;
@@ -3762,7 +3461,7 @@ static ssize_t fs3001_cont_drv_lvl_show(struct device *dev,
 					struct device_attribute *attr,
 					char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -3786,19 +3485,20 @@ static ssize_t fs3001_cont_drv_lvl_store(struct device *dev,
 					 struct device_attribute *attr,
 					 const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[2] = { 0, 0 };
-	pr_info("enter\n");
+	int result = fs3001_parse_hex_fields(buf, count, databuf, 2, U8_MAX);
 
-	if (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_write_pair(fs3001, FS3001_DRVCFG1, databuf[0], FS3001_DRVCFG2, databuf[1]);
+	if (!result) {
 		fs3001->dts_info.fs3001_cont_drv1_lvl = databuf[0];
 		fs3001->dts_info.fs3001_cont_drv2_lvl = databuf[1];
-		fs3001_i2c_write(fs3001, FS3001_DRVCFG1,
-				 fs3001->dts_info.fs3001_cont_drv1_lvl);
-		fs3001_i2c_write(fs3001, FS3001_DRVCFG2,
-				 fs3001->dts_info.fs3001_cont_drv2_lvl);
 	}
-	return count;
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //show cont_drv1_time£¬cont_drv2_time
@@ -3809,7 +3509,7 @@ static ssize_t fs3001_cont_drv_time_show(struct device *dev,
 					 struct device_attribute *attr,
 					 char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -3832,19 +3532,20 @@ static ssize_t fs3001_cont_drv_time_store(struct device *dev,
 					  struct device_attribute *attr,
 					  const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[2] = { 0, 0 };
-	pr_info("enter\n");
+	int result = fs3001_parse_hex_fields(buf, count, databuf, 2, U8_MAX);
 
-	if (sscanf(buf, "%x %x", &databuf[0], &databuf[1]) == 2) {
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_write_pair(fs3001, FS3001_DRVCFG3, databuf[0], FS3001_DRVCFG4, databuf[1]);
+	if (!result) {
 		fs3001->dts_info.fs3001_cont_drv1_time = databuf[0];
 		fs3001->dts_info.fs3001_cont_drv2_time = databuf[1];
-		fs3001_i2c_write(fs3001, FS3001_DRVCFG3,
-				 fs3001->dts_info.fs3001_cont_drv1_time);
-		fs3001_i2c_write(fs3001, FS3001_DRVCFG4,
-				 fs3001->dts_info.fs3001_cont_drv2_time);
 	}
-	return count;
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //show fs3001->dts_info.fs3001_brk_times
@@ -3853,7 +3554,7 @@ static ssize_t fs3001_cont_drv_time_store(struct device *dev,
 static ssize_t fs3001_brk_times_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -3872,16 +3573,20 @@ static ssize_t fs3001_brk_times_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int databuf[1] = { 0 };
-	pr_info("enter\n");
+	int result = fs3001_parse_hex_fields(buf, count, databuf, 1, U8_MAX);
 
-	if (sscanf(buf, "%x", &databuf[0]) == 1) {
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	result = fs3001_i2c_write(fs3001, FS3001_BRKCFG5, databuf[0]);
+	if (!result)
 		fs3001->dts_info.fs3001_brk_times = databuf[0];
-		fs3001_i2c_write(fs3001, FS3001_BRKCFG5,
-				 fs3001->dts_info.fs3001_brk_times);
-	}
-	return count;
+	else
+		fs3001->ram_init = 0;
+	mutex_unlock(&fs3001->lock);
+	return result ? result : count;
 }
 
 //show  the current battery voltage
@@ -3891,17 +3596,17 @@ static ssize_t fs3001_vbat_monitor_show(struct device *dev,
 					struct device_attribute *attr,
 					char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	ssize_t len = 0;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	int result;
 	pr_info("enter\n");
 
 	mutex_lock(&fs3001->lock);
-	fs3001_haptic_get_vbat(fs3001);
-	len += snprintf(buf + len, PAGE_SIZE - len, "vbat_monitor = %d\n",
-			fs3001->vbat);
+	result = fs3001_haptic_get_vbat(fs3001);
+	if (!result)
+		result = sysfs_emit(buf, "vbat_monitor = %d\n", fs3001->vbat);
 	mutex_unlock(&fs3001->lock);
 
-	return len;
+	return result;
 }
 
 //show lra_resistance
@@ -3911,27 +3616,41 @@ static ssize_t fs3001_lra_resistance_show(struct device *dev,
 					  struct device_attribute *attr,
 					  char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	ssize_t len = 0;
-	pr_info("enter\n");
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	bool switch_gain;
+	u8 gain;
+	unsigned int offset;
+	int result, cleanup;
 
-	if (fs3001->dts_info.fs3001_lr_pgagain !=
-	    fs3001->dts_info.fs3001_brk_pgagain) {
-		fs3001_haptic_set_pgagain(fs3001,
-					  fs3001->dts_info.fs3001_lr_pgagain);
-		fs3001_haptic_offset_calibration(fs3001);
+	mutex_lock(&fs3001->lock);
+	offset = fs3001->offset;
+	switch_gain = fs3001->dts_info.fs3001_lr_pgagain != fs3001->dts_info.fs3001_brk_pgagain;
+	result = fs3001_i2c_read(fs3001, FS3001_PGACTRL, &gain);
+	if (result)
+		goto out;
+	if (switch_gain) {
+		result = fs3001_haptic_set_pgagain(fs3001, fs3001->dts_info.fs3001_lr_pgagain);
+		if (!result)
+			result = fs3001_haptic_offset_calibration(fs3001);
 	}
-
-	fs3001_haptic_get_lra_resistance(fs3001);
-	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n", fs3001->lra);
-
-	if (fs3001->dts_info.fs3001_lr_pgagain !=
-	    fs3001->dts_info.fs3001_brk_pgagain) {
-		fs3001_haptic_set_pgagain(fs3001,
-					  fs3001->dts_info.fs3001_brk_pgagain);
-		fs3001_haptic_offset_calibration(fs3001);
+	if (!result)
+		result = fs3001_haptic_get_lra_resistance(fs3001);
+	if (switch_gain) {
+		cleanup = fs3001_i2c_write(fs3001, FS3001_PGACTRL, gain);
+		if (!cleanup)
+			cleanup = fs3001_haptic_offset_calibration(fs3001);
+		if (cleanup) {
+			fs3001->offset = offset;
+			fs3001->ram_init = 0;
+		}
+		if (!result)
+			result = cleanup;
 	}
-	return len;
+	if (!result)
+		result = sysfs_emit(buf, "%d\n", fs3001->lra);
+out:
+	mutex_unlock(&fs3001->lock);
+	return result;
 }
 
 //show fs3001->gun_type(This parameter is not used at all in driver)
@@ -3940,7 +3659,7 @@ static ssize_t fs3001_lra_resistance_show(struct device *dev,
 static ssize_t fs3001_gun_type_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	pr_info("enter\n");
 
 	return snprintf(buf, PAGE_SIZE, "0x%02x\n", fs3001->gun_type);
@@ -3956,7 +3675,7 @@ static ssize_t fs3001_gun_type_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -3987,7 +3706,7 @@ static ssize_t fs3001_version_show(struct device *dev,
 static ssize_t fs3001_bullet_nr_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	pr_info("enter\n");
 
 	return snprintf(buf, PAGE_SIZE, "0x%02x\n", fs3001->bullet_nr);
@@ -4003,7 +3722,7 @@ static ssize_t fs3001_bullet_nr_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 	pr_info("enter\n");
@@ -4025,12 +3744,14 @@ static ssize_t fs3001_haptic_audio_show(struct device *dev,
 					struct device_attribute *attr,
 					char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
+	if (READ_ONCE(fs3001->playback_error) < 0)
+		return READ_ONCE(fs3001->playback_error);
 	len += snprintf(buf + len, PAGE_SIZE - len, "%d\n",
-			fs3001->haptic_audio.ctr.cnt);
+			READ_ONCE(fs3001->haptic_audio.ctr.cnt));
 	return len;
 }
 
@@ -4044,76 +3765,104 @@ static ssize_t fs3001_haptic_audio_store(struct device *dev,
 					 struct device_attribute *attr,
 					 const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	unsigned int databuf[6] = { 0 };
-	int rtp_is_going_on = 0;
-	struct haptic_ctr *hap_ctr = NULL;
+	struct fs3001 *fs = fs3001_from_dev(dev);
+	unsigned int values[6];
+	struct haptic_ctr command = { 0 };
+	unsigned long flags;
+	bool first = false;
+	int result = 0;
 
-	pr_info("enter\n");
-
-	rtp_is_going_on = fs3001_haptic_juge_RTP_is_going_on(fs3001);
-	if (rtp_is_going_on) {
-		pr_info("RTP is runing, stop audio haptic\n");
-		return count;
+	result = fs3001_parse_audio_command(buf, count, values);
+	if (result)
+		return result;
+	mutex_lock(&fs->audio_control);
+	if (fs->audio_stopping) {
+		result = -EBUSY;
+		goto out;
 	}
-	if (!fs3001->ram_init)
-		return count;
-
-	if (sscanf(buf, "%d %d %d %d %d %d", &databuf[0], &databuf[1],
-		   &databuf[2], &databuf[3], &databuf[4], &databuf[5]) == 6) {
-		if (databuf[2] != FS3001_HAPTIC_CMD_NULL) {
-			pr_info("cnt=%d, cmd=%d, play=%d, wavseq=%d, loop=%d, gain=%d\n",
-				databuf[0], databuf[1], databuf[2], databuf[3],
-				databuf[4], databuf[5]);
-			hap_ctr = (struct haptic_ctr *)kzalloc(
-				sizeof(struct haptic_ctr), GFP_KERNEL);
-			if (hap_ctr == NULL) {
-				pr_err("%s:kzalloc memory fail\n", FSERROR);
-				return count;
-			}
-			mutex_lock(&fs3001->haptic_audio.lock);
-			hap_ctr->cnt = (unsigned char)databuf[0];
-			hap_ctr->cmd = (unsigned char)databuf[1];
-			hap_ctr->play = (unsigned char)databuf[2];
-			hap_ctr->wavseq = (unsigned char)databuf[3];
-			hap_ctr->loop = (unsigned char)databuf[4];
-			hap_ctr->gain = (unsigned char)databuf[5];
-			fs3001_haptic_audio_ctr_list_insert(
-				&fs3001->haptic_audio, hap_ctr, fs3001->dev);
-			if (hap_ctr->cmd == 0xff) {
-				pr_info("haptic_audio stop\n");
-				if (hrtimer_active(
-					    &fs3001->haptic_audio.timer)) {
-					pr_info("cancel haptic_audio_timer\n");
-					hrtimer_cancel(
-						&fs3001->haptic_audio.timer);
-					fs3001->haptic_audio.ctr.cnt = 0;
-					fs3001_haptic_audio_off(fs3001);
-				}
-			} else {
-				if (hrtimer_active(
-					    &fs3001->haptic_audio.timer)) {
-				} else {
-					pr_info("start haptic_audio_timer\n");
-					fs3001_haptic_audio_init(fs3001);
-					hrtimer_start(
-						&fs3001->haptic_audio.timer,
-						ktime_set(
-							fs3001->haptic_audio
-									.delay_val /
-								1000000,
-							(fs3001->haptic_audio
-								 .delay_val %
-							 1000000) *
-								1000),
-						HRTIMER_MODE_REL);
-				}
-			}
-		}
-		mutex_unlock(&fs3001->haptic_audio.lock);
-		kfree(hap_ctr);
+	if (values[1] == FS3001_HAPTIC_CMD_STOP) {
+		/* An audio stop cannot stop/relax another producer's active effect. */
+		if (!READ_ONCE(fs->audio_active))
+			goto out;
+		/* Drop control while draining a worker that may be waiting for it;
+		 * audio_stopping excludes every new command during that interval.
+		 */
+		spin_lock_irqsave(&fs->producer_lock, flags);
+		fs->audio_stopping = true;
+		fs->audio_active = false;
+		spin_unlock_irqrestore(&fs->producer_lock, flags);
+		mutex_unlock(&fs->audio_control);
+		hrtimer_cancel(&fs->haptic_audio.timer);
+		cancel_work_sync(&fs->haptic_audio.work);
+		mutex_lock(&fs->audio_control);
+		mutex_lock(&fs->haptic_audio.lock);
+		fs3001_haptic_audio_ctr_list_clear(&fs->haptic_audio);
+		fs->haptic_audio.ctr.cnt = 0;
+		mutex_unlock(&fs->haptic_audio.lock);
+		mutex_lock(&fs->lock);
+		result = fs3001_haptic_audio_off(fs);
+		WRITE_ONCE(fs->playback_error, result);
+		mutex_unlock(&fs->lock);
+		spin_lock_irqsave(&fs->producer_lock, flags);
+		fs->audio_stopping = false;
+		spin_unlock_irqrestore(&fs->producer_lock, flags);
+		goto out;
 	}
-	return count;
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	if (READ_ONCE(fs->stopping))
+		result = -ENODEV;
+	else if (!READ_ONCE(fs->hapstream_stop_flag) || READ_ONCE(fs->osc_cali_run) ||
+		 fs->state || fs->ff_pending || fs->ff_active_id >= 0)
+		result = -EBUSY;
+	else if (!READ_ONCE(fs->hardware_ready) || !READ_ONCE(fs->ram_init))
+		result = -EAGAIN;
+	else if (!fs->audio_active) {
+		fs->audio_active = true;
+		fs->playback_generation++;
+		WRITE_ONCE(fs->rtp_irq_error, 0);
+		first = true;
+	}
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+	if (result)
+		goto out;
+	if (first) {
+		hrtimer_cancel(&fs->timer);
+		mutex_lock(&fs->lock);
+		result = fs3001_haptic_stop(fs);
+		if (!result)
+			result = fs3001_haptic_audio_init(fs);
+		if (!result) {
+			pm_stay_awake(fs->dev);
+			fs->wk_lock_flag = 1;
+		} else
+			fs3001_haptic_audio_off(fs);
+		mutex_unlock(&fs->lock);
+		if (result)
+			goto out;
+	}
+	command.cnt = values[0];
+	command.cmd = values[1];
+	command.play = values[2];
+	command.wavseq = values[3];
+	command.loop = values[4];
+	command.gain = values[5];
+	mutex_lock(&fs->haptic_audio.lock);
+	result = fs3001_haptic_audio_ctr_list_insert(&fs->haptic_audio, &command, fs->dev);
+	mutex_unlock(&fs->haptic_audio.lock);
+	if (result && first) {
+		mutex_lock(&fs->lock);
+		fs3001_haptic_audio_off(fs);
+		mutex_unlock(&fs->lock);
+	}
+	if (!result) {
+		WRITE_ONCE(fs->playback_error, 0);
+		if (!hrtimer_active(&fs->haptic_audio.timer))
+			hrtimer_start(&fs->haptic_audio.timer,
+				ns_to_ktime((u64)fs->haptic_audio.delay_val * NSEC_PER_USEC), HRTIMER_MODE_REL);
+	}
+out:
+	mutex_unlock(&fs->audio_control);
+	return result ? result : count;
 }
 
 //show fs3001->dts_info.fs3001_bypass_system_gain
@@ -4123,7 +3872,7 @@ static ssize_t fs3001_bypass_system_gain_show(struct device *dev,
 					      struct device_attribute *attr,
 					      char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	pr_info("enter\n");
 
 	return snprintf(buf, PAGE_SIZE, "bypass_system_gain = %d\n",
@@ -4140,21 +3889,15 @@ static ssize_t fs3001_bypass_system_gain_store(struct device *dev,
 					       struct device_attribute *attr,
 					       const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	int databuf[1] = { 0 };
-	pr_info("enter\n");
-	if (sscanf(buf, "%x", &databuf[0]) == 1) {
-		pr_info("bypass_system_gain = %d\n", databuf[0]);
-		if (databuf[0] != 0 && databuf[0] != 1) {
-			pr_info("1:input value_0=%d out of range\n",
-				databuf[0]);
-			return count;
-		}
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	unsigned int value;
+	int result = fs3001_parse_hex_fields(buf, count, &value, 1, 1);
 
-		fs3001->dts_info.fs3001_bypass_system_gain = databuf[0];
-		pr_info("2:bypass_system_gain = %d\n",
-			fs3001->dts_info.fs3001_bypass_system_gain);
-	}
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	fs3001->dts_info.fs3001_bypass_system_gain = value;
+	mutex_unlock(&fs3001->lock);
 	return count;
 }
 
@@ -4164,6 +3907,8 @@ static ssize_t fs3001_reset_store(struct device *dev,
 				  struct device_attribute *attr,
 				  const char *buf, size_t count)
 {
+	struct fs3001 *fs = fs3001_from_dev(dev);
+	unsigned long flags;
 	unsigned int val = 0;
 	int rc = 0;
 
@@ -4173,17 +3918,74 @@ static ssize_t fs3001_reset_store(struct device *dev,
 	if (rc < 0)
 		return rc;
 
-	if (val) {
-		foursemi_haptic_softreset(g_foursemi);
+	if (val > 1)
+		return -EINVAL;
+	if (!val)
+		return count;
+	/* The published callback owns interface_lock and an idle atomic-producer
+	 * claim. Do not cancel RAM work synchronously here: it may be waiting for
+	 * this same interface lock. IRQs and already-published stop work are drained.
+	 */
+	if (fs->irq >= 0)
+		disable_irq(fs->irq);
+	hrtimer_cancel(&fs->timer);
+	flush_work(&fs->long_vibrate_work);
+	mutex_lock(&fs->lock);
+	fs->hardware_ready = false;
+	fs->ram_init = 0;
+	fs->rtp_init = 0;
+	fs->ram.len = 0;
+	fs->ram_update_flag = -EAGAIN;
+	fs->vib_stop_flag = false;
+	rc = fs3001_haptic_stop(fs);
+	if (!rc)
+		rc = foursemi_haptic_softreset(dev_get_drvdata(dev));
+	fs->init_error = 0;
+	fs->initializing = true;
+	mutex_unlock(&fs->lock);
+	if (!rc) {
+		fs3001_reg_init(fs);
+		rc = fs->init_error;
 	}
-	return count;
+	if (!rc) {
+		fs3001_f0_cali_setting_init(fs);
+		rc = fs->init_error;
+	}
+	if (!rc)
+		rc = fs3001_haptic_init(fs);
+	if (!rc && fs->irq >= 0)
+		rc = fs3001_interrupt_setup(fs);
+	mutex_lock(&fs->lock);
+	if (fs->init_error)
+		rc = fs->init_error;
+	fs->initializing = false;
+	if (!rc && READ_ONCE(fs->stopping))
+		rc = -ENODEV;
+	if (rc)
+		fs3001_haptic_stop(fs);
+	else {
+		fs->hardware_ready = true;
+		fs->ram_load_attempts = 0;
+	}
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	fs->playback_generation++;
+	fs->state = 0;
+	fs->ff_pending = false;
+	fs->ff_active_id = -1;
+	fs->playback_error = rc;
+	fs->rtp_irq_error = 0;
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+	mutex_unlock(&fs->lock);
+	if (fs->irq >= 0)
+		enable_irq(fs->irq);
+	return rc ? rc : count;
 }
 
 static ssize_t fs3001_debug_enable_show(struct device *dev,
 					struct device_attribute *attr,
 					char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -4196,28 +3998,20 @@ static ssize_t fs3001_debug_enable_store(struct device *dev,
 					 struct device_attribute *attr,
 					 const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	unsigned int databuf[1] = { 0 };
-	pr_info("enter\n");
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	unsigned int value;
+	int result = fs3001_parse_hex_fields(buf, count, &value, 1, 1);
 
-	if (sscanf(buf, "%x", &databuf[0]) == 1) {
-		pr_info("debug_enable = %d\n", databuf[0]);
-		if (databuf[0] != 0 && databuf[0] != 1) {
-			pr_err("1:input value=%d out of range\n", databuf[0]);
-			return count;
-		}
-
-		fs3001->fs3001_debug_enable = databuf[0];
-		pr_info("2:debug_enable = %d\n", fs3001->fs3001_debug_enable);
-	}
-
+	if (result)
+		return result;
+	WRITE_ONCE(fs3001->fs3001_debug_enable, value);
 	return count;
 }
 
 static ssize_t fs3001_effect_id_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -4230,19 +4024,15 @@ static ssize_t fs3001_effect_id_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	unsigned int databuf[1] = { 0 };
-	pr_info("enter\n");
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	unsigned int value;
+	int result = fs3001_parse_hex_fields(buf, count, &value, 1, 127);
 
-	if (sscanf(buf, "%x", &databuf[0]) == 1) {
-		if (databuf[0] < 0) {
-			pr_info("1:input value=%d out of range\n", databuf[0]);
-			return count;
-		}
-
-		fs3001->effect_id = databuf[0];
-		pr_info("2:effect_id = %d\n", fs3001->effect_id);
-	}
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	fs3001->effect_id = value;
+	mutex_unlock(&fs3001->lock);
 
 	return count;
 }
@@ -4250,7 +4040,7 @@ static ssize_t fs3001_effect_id_store(struct device *dev,
 static ssize_t fs3001_buf_size_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -4263,7 +4053,7 @@ static ssize_t fs3001_buf_size_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 
@@ -4275,7 +4065,11 @@ static ssize_t fs3001_buf_size_store(struct device *dev,
 		return rc;
 	}
 
+	if (!val || val > U16_MAX - 1)
+		return -ERANGE;
+	mutex_lock(&fs3001->lock);
 	fs3001->buf_size = val;
+	mutex_unlock(&fs3001->lock);
 	pr_info("buf_size = %d\n", fs3001->buf_size);
 
 	return count;
@@ -4284,7 +4078,7 @@ static ssize_t fs3001_buf_size_store(struct device *dev,
 static ssize_t fs3001_Qos_time_show(struct device *dev,
 				    struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -4297,7 +4091,7 @@ static ssize_t fs3001_Qos_time_store(struct device *dev,
 				     struct device_attribute *attr,
 				     const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	unsigned int val = 0;
 	int rc = 0;
 
@@ -4309,7 +4103,11 @@ static ssize_t fs3001_Qos_time_store(struct device *dev,
 		return rc;
 	}
 
+	if (val > S32_MAX)
+		return -ERANGE;
+	mutex_lock(&fs3001->qos_lock);
 	fs3001->Qos_time = val;
+	mutex_unlock(&fs3001->qos_lock);
 	pr_info("Qos_time = %d\n", fs3001->Qos_time);
 
 	return count;
@@ -4318,7 +4116,7 @@ static ssize_t fs3001_Qos_time_store(struct device *dev,
 static ssize_t fs3001_auto_brake_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
 	ssize_t len = 0;
 	pr_info("enter\n");
 
@@ -4331,118 +4129,112 @@ static ssize_t fs3001_auto_brake_store(struct device *dev,
 				       struct device_attribute *attr,
 				       const char *buf, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	unsigned int databuf[1] = { 0 };
-	pr_info("enter\n");
+	struct fs3001 *fs3001 = fs3001_from_dev(dev);
+	unsigned int value;
+	int result = fs3001_parse_hex_fields(buf, count, &value, 1, 1);
 
-	if (sscanf(buf, "%x", &databuf[0]) == 1) {
-		pr_info("debug_enable = %d\n", databuf[0]);
-		if (databuf[0] != 0 && databuf[0] != 1) {
-			pr_err("1:input value=%d out of range\n", databuf[0]);
-			return count;
-		}
-
-		fs3001->dts_info.fs3001_auto_brake = databuf[0];
-		pr_info("2:fs3001_auto_brake = %d\n",
-			fs3001->dts_info.fs3001_auto_brake);
-	}
+	if (result)
+		return result;
+	mutex_lock(&fs3001->lock);
+	fs3001->dts_info.fs3001_auto_brake = value;
+	mutex_unlock(&fs3001->lock);
 
 	return count;
 }
 
-static DEVICE_ATTR(f0, 0644, fs3001_f0_show, NULL);
-static DEVICE_ATTR(f0_ref, 0644, fs3001_f0_ref_show, fs3001_f0_ref_store);
-static DEVICE_ATTR(cont, 0644, fs3001_cont_show, fs3001_cont_store);
-static DEVICE_ATTR(register, 0644, fs3001_reg_show, fs3001_reg_store);
-static DEVICE_ATTR(registers, 0644, NULL, fs3001_regs_store);
-static DEVICE_ATTR(duration, 0644, fs3001_duration_show, fs3001_duration_store);
-static DEVICE_ATTR(index, 0644, fs3001_index_show, fs3001_index_store);
-static DEVICE_ATTR(activate, 0644, fs3001_activate_show, fs3001_activate_store);
-static DEVICE_ATTR(activate_mode, 0644, fs3001_activate_mode_show,
+static FS3001_CONTROL_ATTR(f0, 0644, fs3001_f0_show, NULL, true);
+static FS3001_CONTROL_ATTR(f0_ref, 0644, fs3001_f0_ref_show, fs3001_f0_ref_store, true);
+static FS3001_DEVICE_ATTR(cont, 0644, fs3001_cont_show, fs3001_cont_store);
+static FS3001_CONTROL_ATTR(register, 0644, fs3001_reg_show, fs3001_reg_store, true);
+static FS3001_CONTROL_ATTR(registers, 0644, NULL, fs3001_regs_store, true);
+static FS3001_DEVICE_ATTR(duration, 0644, fs3001_duration_show, fs3001_duration_store);
+static FS3001_CONTROL_ATTR(index, 0644, fs3001_index_show, fs3001_index_store, true);
+static FS3001_DEVICE_ATTR(activate, 0644, fs3001_activate_show, fs3001_activate_store);
+static FS3001_DEVICE_ATTR(activate_mode, 0644, fs3001_activate_mode_show,
 		   fs3001_activate_mode_store);
-static DEVICE_ATTR(state, 0644, fs3001_state_show, fs3001_state_store);
-static DEVICE_ATTR(seq, 0644, fs3001_seq_show, fs3001_seq_store);
-static DEVICE_ATTR(loop, 0644, fs3001_loop_show, fs3001_loop_store);
-static DEVICE_ATTR(rtp, 0644, fs3001_rtp_show, fs3001_rtp_store);
-static DEVICE_ATTR(sram_size, 0644, fs3001_sram_size_show, NULL);
-static DEVICE_ATTR(osc_cali, 0644, NULL, fs3001_osc_cali_store);
-static DEVICE_ATTR(gain, 0644, fs3001_gain_show, fs3001_gain_store);
-static DEVICE_ATTR(ram_update, 0644, fs3001_ram_update_show,
-		   fs3001_ram_update_store);
-static DEVICE_ATTR(f0_save, 0644, fs3001_f0_save_show, fs3001_f0_save_store);
-static DEVICE_ATTR(osc_save, 0644, fs3001_osc_save_show, fs3001_osc_save_store);
-static DEVICE_ATTR(vbat_mode, 0644, fs3001_vbat_mode_show,
+static FS3001_DEVICE_ATTR(state, 0644, fs3001_state_show, fs3001_state_store);
+static FS3001_CONTROL_ATTR(seq, 0644, fs3001_seq_show, fs3001_seq_store, true);
+static FS3001_CONTROL_ATTR(loop, 0644, fs3001_loop_show, fs3001_loop_store, true);
+static FS3001_DEVICE_ATTR(rtp, 0644, fs3001_rtp_show, fs3001_rtp_store);
+static FS3001_DEVICE_ATTR(sram_size, 0644, fs3001_sram_size_show, NULL);
+static FS3001_CONTROL_ATTR(osc_cali, 0644, NULL, fs3001_osc_cali_store, true);
+static FS3001_CONTROL_ATTR(gain, 0644, fs3001_gain_show, fs3001_gain_store, false);
+static FS3001_CONTROL_ATTR(ram_update, 0644, fs3001_ram_update_show,
+		   fs3001_ram_update_store, true);
+static FS3001_DEVICE_ATTR(f0_save, 0644, fs3001_f0_save_show, fs3001_f0_save_store);
+static FS3001_DEVICE_ATTR(osc_save, 0644, fs3001_osc_save_show, fs3001_osc_save_store);
+static FS3001_DEVICE_ATTR(vbat_mode, 0644, fs3001_vbat_mode_show,
 		   fs3001_vbat_mode_store);
-static DEVICE_ATTR(cali, 0644, fs3001_cali_show, fs3001_cali_store);
-static DEVICE_ATTR(cali_mode, 0644, fs3001_cali_mode_show,
+static FS3001_CONTROL_ATTR(cali, 0644, fs3001_cali_show, fs3001_cali_store, true);
+static FS3001_DEVICE_ATTR(cali_mode, 0644, fs3001_cali_mode_show,
 		   fs3001_cali_mode_store);
-static DEVICE_ATTR(cont_drv_lvl, 0644, fs3001_cont_drv_lvl_show,
-		   fs3001_cont_drv_lvl_store);
-static DEVICE_ATTR(cont_drv_time, 0644, fs3001_cont_drv_time_show,
-		   fs3001_cont_drv_time_store);
-static DEVICE_ATTR(brk_times, 0644, fs3001_brk_times_show,
-		   fs3001_brk_times_store);
-static DEVICE_ATTR(vbat_monitor, 0644, fs3001_vbat_monitor_show, NULL);
-static DEVICE_ATTR(lra_resistance, 0644, fs3001_lra_resistance_show, NULL);
-static DEVICE_ATTR(gun_type, 0644, fs3001_gun_type_show, fs3001_gun_type_store);
-static DEVICE_ATTR(bullet_nr, 0644, fs3001_bullet_nr_show,
+static FS3001_CONTROL_ATTR(cont_drv_lvl, 0644, fs3001_cont_drv_lvl_show,
+		   fs3001_cont_drv_lvl_store, true);
+static FS3001_CONTROL_ATTR(cont_drv_time, 0644, fs3001_cont_drv_time_show,
+		   fs3001_cont_drv_time_store, true);
+static FS3001_CONTROL_ATTR(brk_times, 0644, fs3001_brk_times_show,
+		   fs3001_brk_times_store, true);
+static FS3001_DEVICE_ATTR(vbat_monitor, 0644, fs3001_vbat_monitor_show, NULL);
+static FS3001_CONTROL_ATTR(lra_resistance, 0644, fs3001_lra_resistance_show, NULL, true);
+static FS3001_DEVICE_ATTR(gun_type, 0644, fs3001_gun_type_show, fs3001_gun_type_store);
+static FS3001_DEVICE_ATTR(bullet_nr, 0644, fs3001_bullet_nr_show,
 		   fs3001_bullet_nr_store);
-static DEVICE_ATTR(haptic_audio, 0644, fs3001_haptic_audio_show,
+static FS3001_DEVICE_ATTR(haptic_audio, 0644, fs3001_haptic_audio_show,
 		   fs3001_haptic_audio_store);
-static DEVICE_ATTR(bypass_system_gain, 0644, fs3001_bypass_system_gain_show,
+static FS3001_DEVICE_ATTR(bypass_system_gain, 0644, fs3001_bypass_system_gain_show,
 		   fs3001_bypass_system_gain_store);
-static DEVICE_ATTR(version, 0644, fs3001_version_show, NULL);
-static DEVICE_ATTR(reg_inits, 0644, fs3001_reg_inits_show, NULL);
-static DEVICE_ATTR(reset, 0644, NULL, fs3001_reset_store);
-static DEVICE_ATTR(debug_enable, 0644, fs3001_debug_enable_show,
+static FS3001_DEVICE_ATTR(version, 0644, fs3001_version_show, NULL);
+static FS3001_DEVICE_ATTR(reg_inits, 0644, fs3001_reg_inits_show, NULL);
+static FS3001_CONTROL_ATTR(reset, 0644, NULL, fs3001_reset_store, true);
+static FS3001_DEVICE_ATTR(debug_enable, 0644, fs3001_debug_enable_show,
 		   fs3001_debug_enable_store);
-static DEVICE_ATTR(effect_id, 0644, fs3001_effect_id_show,
-		   fs3001_effect_id_store);
-static DEVICE_ATTR(buf_size, 0644, fs3001_buf_size_show, fs3001_buf_size_store);
-static DEVICE_ATTR(Qos_time, 0644, fs3001_Qos_time_show, fs3001_Qos_time_store);
-static DEVICE_ATTR(auto_brake, 0644, fs3001_auto_brake_show,
+static FS3001_CONTROL_ATTR(effect_id, 0644, fs3001_effect_id_show,
+		   fs3001_effect_id_store, true);
+static FS3001_DEVICE_ATTR(buf_size, 0644, fs3001_buf_size_show, fs3001_buf_size_store);
+static FS3001_DEVICE_ATTR(Qos_time, 0644, fs3001_Qos_time_show, fs3001_Qos_time_store);
+static FS3001_DEVICE_ATTR(auto_brake, 0644, fs3001_auto_brake_show,
 		   fs3001_auto_brake_store);
 
 static struct attribute *fs3001_vibrator_attributes[] = {
-	&dev_attr_state.attr,
-	&dev_attr_duration.attr,
-	&dev_attr_activate.attr,
-	&dev_attr_activate_mode.attr,
-	&dev_attr_index.attr,
-	&dev_attr_gain.attr,
-	&dev_attr_seq.attr,
-	&dev_attr_loop.attr,
-	&dev_attr_register.attr,
-	&dev_attr_registers.attr,
-	&dev_attr_rtp.attr,
-	&dev_attr_ram_update.attr,
-	&dev_attr_f0.attr,
-	&dev_attr_f0_ref.attr,
-	&dev_attr_cali.attr,
-	&dev_attr_cali_mode.attr,
-	&dev_attr_f0_save.attr,
-	&dev_attr_osc_save.attr,
-	&dev_attr_cont.attr,
-	&dev_attr_cont_drv_lvl.attr,
-	&dev_attr_cont_drv_time.attr,
-	&dev_attr_brk_times.attr,
-	&dev_attr_vbat_monitor.attr,
-	&dev_attr_lra_resistance.attr,
-	&dev_attr_sram_size.attr,
-	&dev_attr_vbat_mode.attr,
-	&dev_attr_osc_cali.attr,
-	&dev_attr_gun_type.attr,
-	&dev_attr_bullet_nr.attr,
-	&dev_attr_haptic_audio.attr,
-	&dev_attr_bypass_system_gain.attr,
-	&dev_attr_version.attr,
-	&dev_attr_reg_inits.attr,
-	&dev_attr_reset.attr,
-	&dev_attr_debug_enable.attr,
-	&dev_attr_effect_id.attr,
-	&dev_attr_buf_size.attr,
-	&dev_attr_Qos_time.attr,
-	&dev_attr_auto_brake.attr,
+	&fs_attr_state.attribute.attr,
+	&fs_attr_duration.attribute.attr,
+	&fs_attr_activate.attribute.attr,
+	&fs_attr_activate_mode.attribute.attr,
+	&fs_attr_index.attribute.attr,
+	&fs_attr_gain.attribute.attr,
+	&fs_attr_seq.attribute.attr,
+	&fs_attr_loop.attribute.attr,
+	&fs_attr_register.attribute.attr,
+	&fs_attr_registers.attribute.attr,
+	&fs_attr_rtp.attribute.attr,
+	&fs_attr_ram_update.attribute.attr,
+	&fs_attr_f0.attribute.attr,
+	&fs_attr_f0_ref.attribute.attr,
+	&fs_attr_cali.attribute.attr,
+	&fs_attr_cali_mode.attribute.attr,
+	&fs_attr_f0_save.attribute.attr,
+	&fs_attr_osc_save.attribute.attr,
+	&fs_attr_cont.attribute.attr,
+	&fs_attr_cont_drv_lvl.attribute.attr,
+	&fs_attr_cont_drv_time.attribute.attr,
+	&fs_attr_brk_times.attribute.attr,
+	&fs_attr_vbat_monitor.attribute.attr,
+	&fs_attr_lra_resistance.attribute.attr,
+	&fs_attr_sram_size.attribute.attr,
+	&fs_attr_vbat_mode.attribute.attr,
+	&fs_attr_osc_cali.attribute.attr,
+	&fs_attr_gun_type.attribute.attr,
+	&fs_attr_bullet_nr.attribute.attr,
+	&fs_attr_haptic_audio.attribute.attr,
+	&fs_attr_bypass_system_gain.attribute.attr,
+	&fs_attr_version.attribute.attr,
+	&fs_attr_reg_inits.attribute.attr,
+	&fs_attr_reset.attribute.attr,
+	&fs_attr_debug_enable.attribute.attr,
+	&fs_attr_effect_id.attribute.attr,
+	&fs_attr_buf_size.attribute.attr,
+	&fs_attr_Qos_time.attribute.attr,
+	&fs_attr_auto_brake.attribute.attr,
 	NULL
 };
 
@@ -4453,406 +4245,231 @@ struct attribute_group fs3001_vibrator_attribute_group = {
 static int fs3001_haptic_play_effect_seq(struct fs3001 *fs3001,
 					 unsigned char flag)
 {
-	sprintf(str,
-		"%s, enter flag = %d,fs3001->effect_id =%d,fs3001->dts_info.fs3001_rtp_id_boundary = %d,fs3001->activate_mode =%d,fs3001->dts_info.fs3001_bypass_system_gain=%d\n",
-		__func__, flag, fs3001->effect_id,
-		fs3001->dts_info.fs3001_rtp_id_boundary, fs3001->activate_mode,
-		fs3001->dts_info.fs3001_bypass_system_gain);
-	fs3001_debug_message(fs3001, str);
+	unsigned int waveform;
+	bool loop = fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE;
+	int result;
 
-	if (fs3001->effect_id > fs3001->dts_info.fs3001_rtp_id_boundary)
-		return 0;
-
-	if (flag) {
-		if (fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_MODE) {
-			if ((fs3001->effect_id == 5) ||
-			    (fs3001->effect_id == 6)) {
-				fs3001->effect_id = 6;
-			} else if (fs3001->effect_id == 1) {
-				fs3001->effect_id = 3;
-			} else if ((fs3001->effect_id >= 2) &&
-				   (fs3001->effect_id <= 9)) {
-				fs3001->effect_id = 8;
-			}
-
-			fs3001_haptic_set_wav_seq(fs3001, 0x00,
-						  (char)fs3001->effect_id +
-							  1); //set seq0
-			fs3001_haptic_set_pwm(
-				fs3001,
-				fs3001->dts_info
-					.fs3001_play_ram_srate); //20210601
-			fs3001_haptic_set_wav_seq(fs3001, 0x01,
-						  0x00); //set seq1 stop
-			fs3001_haptic_set_wav_loop(fs3001, 0x00, 0x00);
-			fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RAM_MODE);
-			if (fs3001->dts_info.fs3001_bypass_system_gain == 0) {
-				fs3001_haptic_effect_strength(fs3001);
-				fs3001_haptic_set_gain(fs3001, fs3001->level);
-			}
-			fs3001_haptic_start(fs3001);
-		}
-		if (fs3001->activate_mode ==
-		    FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {
-			//zzzz if set in fs3001_duration_store->fs3001_haptic_duration_ram_play_config, need to remove the function "fs3001_haptic_set_repeat_wav_seq"
-			fs3001_haptic_set_repeat_wav_seq(
-				fs3001,
-				(fs3001->dts_info.fs3001_rtp_id_boundary + 1));
-			fs3001_haptic_set_pwm(
-				fs3001,
-				fs3001->dts_info
-					.fs3001_play_ram_srate); //20210601
-			if (fs3001->dts_info.fs3001_bypass_system_gain == 0) {
-				fs3001_haptic_set_gain(fs3001, fs3001->level);
-			}
-			fs3001_haptic_play_repeat_seq(fs3001, true);
-		}
-	}
-
-	sprintf(str, "%s, exit\n", __func__);
-	fs3001_debug_message(fs3001, str);
+	if (!flag)
+		return fs3001_haptic_stop(fs3001);
+	if (fs3001->effect_id < 0 || fs3001->effect_id > fs3001->dts_info.fs3001_rtp_id_boundary ||
+	    (!loop && fs3001->activate_mode != FS3001_HAPTIC_ACTIVATE_RAM_MODE))
+		return -EINVAL;
+	waveform = loop ? fs3001->dts_info.fs3001_rtp_id_boundary + 1 :
+		fs3001_ram_effect(fs3001->effect_id) + 1;
+	if (waveform > 127)
+		return -ERANGE;
+#define EFFECT_STEP(operation) do { result = (operation); if (result) goto stop; } while (0)
+	EFFECT_STEP(fs3001_haptic_set_wav_seq(fs3001, 0, waveform));
+	EFFECT_STEP(fs3001_haptic_set_wav_seq(fs3001, 1, 0));
+	EFFECT_STEP(fs3001_haptic_set_wav_loop(fs3001, 0, loop ? 15 : 0));
+	EFFECT_STEP(fs3001_haptic_set_pwm(fs3001, fs3001->dts_info.fs3001_play_ram_srate));
+	EFFECT_STEP(fs3001_haptic_play_mode(fs3001,
+		loop ? FS3001_HAPTIC_RAM_LOOP_MODE : FS3001_HAPTIC_RAM_MODE));
+	if (!fs3001->dts_info.fs3001_bypass_system_gain)
+		EFFECT_STEP(fs3001_haptic_set_gain(fs3001, fs3001->level));
+	EFFECT_STEP(fs3001_haptic_start(fs3001));
+#undef EFFECT_STEP
 	return 0;
+stop:
+	fs3001_haptic_stop(fs3001);
+	return result;
+}
+
+static bool fs3001_arm_timer(struct fs3001 *fs, u32 generation)
+{
+	unsigned long flags;
+	bool armed = false;
+
+	spin_lock_irqsave(&fs->producer_lock, flags);
+	if (!READ_ONCE(fs->stopping) && READ_ONCE(fs->hapstream_stop_flag) &&
+	    generation == fs->playback_generation) {
+		fs->timer_generation = generation;
+		if (fs->duration)
+			hrtimer_start(&fs->timer, ms_to_ktime(fs->duration), HRTIMER_MODE_REL);
+		armed = true;
+	}
+	spin_unlock_irqrestore(&fs->producer_lock, flags);
+	return armed;
 }
 
 static void fs3001_long_vibrate_work_routine(struct work_struct *work)
 {
 	struct fs3001 *fs3001 =
 		container_of(work, struct fs3001, long_vibrate_work);
-
-	sprintf(str, "%s, enter,state=%d activate_mode = %d duration = %d\n",
-		__func__, fs3001->state, fs3001->activate_mode,
-		fs3001->duration);
-	fs3001_debug_message(fs3001, str);
-
-	sprintf(str, "%s, before mutex_lock(&fs3001->lock)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-	mutex_lock(&fs3001->lock);
-	sprintf(str, "%s, after  mutex_lock(&fs3001->lock)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-	//Enter standby mode
-	fs3001_haptic_stop(fs3001);
-	fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
-	if (fs3001->state) {
-		if (fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_MODE) {
-			fs3001_haptic_ram_vbat_compensate(fs3001,
-							  false); //20210716
-			//fs3001_haptic_play_repeat_seq(fs3001, true);
-			fs3001_haptic_play_effect_seq(fs3001, true);
-		} else if (fs3001->activate_mode ==
-			   FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {
-			fs3001_haptic_ram_vbat_compensate(fs3001, true);
-			fs3001_haptic_play_effect_seq(fs3001, true);
-			//fs3001_haptic_play_repeat_seq(fs3001, true);
-			// run ms timer
-			hrtimer_start(
-				&fs3001->timer,
-				ktime_set(fs3001->duration / 1000,
-					  (fs3001->duration % 1000) * 1000000),
-				HRTIMER_MODE_REL);
-			pm_stay_awake(fs3001->dev);
-			fs3001->wk_lock_flag = 1;
-		} else if (fs3001->activate_mode ==
-			   FS3001_HAPTIC_ACTIVATE_CONT_MODE) {
-			pr_info("mode:%s\n",
-				"FS3001_HAPTIC_ACTIVATE_CONT_MODE");
-			fs3001_haptic_cont_config(fs3001);
-			// run ms timer
-			hrtimer_start(
-				&fs3001->timer,
-				ktime_set(fs3001->duration / 1000,
-					  (fs3001->duration % 1000) * 1000000),
-				HRTIMER_MODE_REL);
-		} else if (fs3001->activate_mode ==
-			   FS3001_HAPTIC_ACTIVATE_RTP_MODE) {
-			pr_info("mode:%s, do nothing\n",
-				"FS3001_HAPTIC_ACTIVATE_RTP_MODE");
-		} else {
-			pr_err("%s:activate_mode error\n", FSERROR);
-		}
-	} else {
-		if (fs3001->wk_lock_flag == 1) {
-			pm_relax(fs3001->dev);
-			fs3001->wk_lock_flag = 0;
-		}
-	}
-	sprintf(str, "%s, before mutex_unlock(&fs3001->lock)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-	mutex_unlock(&fs3001->lock);
-	sprintf(str, "%s, after  mutex_unlock(&fs3001->lock)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-}
-
-#ifdef FS_HAPSTREAM
-
-static int fs3001_hapstream_i2c_writes(struct fs3001 *fs3001,
-				       struct mmap_buf_format *hapstream_buf)
-{
-	int ret = -1, i = 0, len = 0;
-	char str[200] = { 0 };
-
-	pr_info("enter,hapstream_buf->reg_addr=0x%02X, hapstream_buf->length=%d\n",
-		hapstream_buf->reg_addr, hapstream_buf->length);
-
-	ret = i2c_master_send(fs3001->i2c, &(hapstream_buf->reg_addr),
-			      hapstream_buf->length + 1);
-
-	//xxxx for debug
-	if (fs3001->fs3001_debug_enable) {
-		for (i = 0; i < hapstream_buf->length; i++) {
-			if ((i + 1) % 16 == 0) {
-				snprintf(str + len, 200 - len, "0x%02X \n",
-					 (uint8_t)hapstream_buf->data[i]);
-				pr_info("%s", str);
-				len = 0;
-			} else {
-				len += snprintf(
-					str + len, 200 - len, "0x%02X ",
-					(uint8_t)hapstream_buf->data[i]);
-				if (i == hapstream_buf->length - 1) {
-					pr_info("%s", str);
-				}
-			}
-		}
-	}
-
-	if (ret < 0)
-		pr_err("%s, i2c master send error\n", FSERROR);
-	return ret;
-}
-
-static inline unsigned int fs3001_get_sys_msecs(
-	void) //static inline unsigned int fs3001_get_sys_msecs() -- transsion platform
-{
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
-	struct timespec64 ts64;
-	ktime_get_coarse_real_ts64(&ts64);
-#else
-	struct timespec64 ts64 = current_kernel_time64();
-#endif
-
-	pr_info("enter\n");
-
-	return jiffies_to_msecs(timespec64_to_jiffies(&ts64));
-}
-
-static void fs3001_hapstream_clean_buf(struct fs3001 *fs3001, int status)
-{
-	struct mmap_buf_format *hapstream_buf = fs3001->start_buf;
-	int i = 0;
-
-	pr_info("enter\n");
-
-	for (i = 0; i < HAPSTREAM_MMAP_BUF_SUM; i++) {
-		hapstream_buf->status = status;
-		hapstream_buf = hapstream_buf->kernel_next;
-	}
-}
-
-static void fs3001_rtp_work_hapstream(struct work_struct *work)
-{
-	//struct fs3001 *fs3001 = container_of(work,struct fs3001,rtp_hapstream);
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	struct mmap_buf_format *hapstream_buf = fs3001->start_buf;
-	int count = 100;
-	unsigned char reg_val_AF = 0x01;
-	unsigned char reg_val_11 = 0;
-	unsigned char reg_val_00 = 0;
-	unsigned int write_start;
-	unsigned int buf_cnt = 0;
-
-	pr_info("enter\n");
+	u32 generation;
+	unsigned long flags;
+	bool enabled, led;
+	int result, cleanup;
 
 	mutex_lock(&fs3001->lock);
-	fs3001->hapstream_stop_flag = false;
-	while (true && count--) {
-		if (hapstream_buf->status == MMAP_BUF_DATA_VALID) {
-			fs3001_haptic_play_mode(fs3001, FS3001_HAPTIC_RTP_MODE);
-			fs3001_haptic_play_go(fs3001);
-			break;
-		} else if (fs3001->hapstream_stop_flag == true) {
-			mutex_unlock(&fs3001->lock);
-			pr_info("fs3001->hapstream_stop_flag == true, return\n");
-			return;
-		} else {
-			mdelay(1); //mdelay(10);//zzzz for debug, otherwise too much debug message
-		}
-	}
-	if (count <= 0) {
-		pr_err("%s, error, start_buf->status is not valid\n", FSERROR);
-		fs3001->hapstream_stop_flag = true;
+	generation = fs3001_apply_ff_request(fs3001, &enabled, &led);
+	if (READ_ONCE(fs3001->stopping) || !READ_ONCE(fs3001->hapstream_stop_flag) ||
+	    READ_ONCE(fs3001->audio_active) || READ_ONCE(fs3001->audio_stopping)) {
 		mutex_unlock(&fs3001->lock);
 		return;
 	}
-	mutex_unlock(&fs3001->lock);
-
-	mutex_lock(&fs3001->rtp_lock);
-	pm_qos_enable(fs3001, true);
-	fs3001_haptic_raminit(fs3001, true);
-	write_start = fs3001_get_sys_msecs();
-	reg_val_AF = 0x01;
-	while (true) {
-		if (fs3001_get_sys_msecs() > (write_start + 800)) {
-			pr_err("%s, Failed ! endless loop\n", FSERROR);
-			break;
-		}
-		fs3001_i2c_read(fs3001, FS3001_STATUS, &reg_val_00);
-		fs3001_i2c_read(fs3001, FS3001_SYSCTRL, &reg_val_11);
-		if (((reg_val_00 & 0x01) != 0x01) &&
-		    ((reg_val_11 & 0x03) != 0x01)) {
-			pr_info("hapstream break_1, reg_00 = 0x%02X, reg_11 = 0x%02X\n",
-				reg_val_00, reg_val_11);
-			break;
-		}
-		if (reg_val_00 & 0x00 ||
-		    (fs3001->hapstream_stop_flag == true) ||
-		    (hapstream_buf->status == MMAP_BUF_DATA_FINISHED) ||
-		    (hapstream_buf->status == MMAP_BUF_DATA_INVALID)) {
-			pr_info("hapstream break_2, reg_00 = 0x%02X, hapstream_stop_flag = %d, hapstream_buf->status = 0x%02X\n",
-				reg_val_00, fs3001->hapstream_stop_flag,
-				hapstream_buf->status);
-			break;
-		} else if (hapstream_buf->status == MMAP_BUF_DATA_VALID &&
-			   (reg_val_AF & 0x01)) {
-			pr_info("buf_cnt = %d, bit = %d, length = %d!\n",
-				buf_cnt, hapstream_buf->bit,
-				hapstream_buf->length);
-			fs3001_hapstream_i2c_writes(fs3001, hapstream_buf);
-			memset(hapstream_buf->data, 0, hapstream_buf->length);
-			hapstream_buf->length = 0;
-			hapstream_buf->status = MMAP_BUF_DATA_FINISHED;
-			hapstream_buf = hapstream_buf->kernel_next;
-			write_start = fs3001_get_sys_msecs();
-			buf_cnt++;
-		} else {
-			if (fs3001->fs3001_debug_enable)
-				pr_info("hapstream wait, reg_AF = 0x%02X, hapstream_buf->status = 0x%02X\n",
-					reg_val_AF, hapstream_buf->status);
-			mdelay(1); //mdelay(10);//zzzz for debug, otherwise too much debug message
-		}
-		fs3001_i2c_read(fs3001, FS3001_INTSTATR2, &reg_val_AF);
+	hrtimer_cancel(&fs3001->timer);
+	result = fs3001_haptic_stop(fs3001);
+	if (fs3001->wk_lock_flag) {
+		pm_relax(fs3001->dev);
+		fs3001->wk_lock_flag = 0;
 	}
-	fs3001_haptic_raminit(fs3001, false);
-
-	pm_qos_enable(fs3001, false);
-	fs3001->hapstream_stop_flag = true;
-	mutex_unlock(&fs3001->rtp_lock);
+	if (!result)
+		result = READ_ONCE(fs3001->rtp_irq_error);
+	if (result || !enabled)
+		goto out;
+	if (!fs3001->hardware_ready || !fs3001->ram_init) {
+		result = -EAGAIN;
+		goto out;
+	}
+	if (fs3001_rtp_cancelled(fs3001, generation)) {
+		result = -ECANCELED;
+		goto out;
+	}
+	if (fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RTP_MODE) {
+		result = fs3001_play_rtp_locked(fs3001, generation);
+		goto out;
+	}
+	result = fs3001_haptic_upload_lra(fs3001, FS3001_F0_CALI);
+	if (!result)
+		result = fs3001_haptic_ram_vbat_compensate(fs3001,
+			fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE);
+	if (!result)
+		result = led ? fs3001_haptic_play_wav_seq(fs3001, true) :
+			fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_CONT_MODE ?
+			fs3001_haptic_cont_config(fs3001) : fs3001_haptic_play_effect_seq(fs3001, true);
+	if (!result && fs3001_rtp_cancelled(fs3001, generation))
+		result = -ECANCELED;
+	if (!result && (fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE ||
+			fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_CONT_MODE)) {
+		if (!fs3001_arm_timer(fs3001, generation))
+			result = -ECANCELED;
+		else {
+			pm_stay_awake(fs3001->dev);
+			fs3001->wk_lock_flag = 1;
+		}
+	}
+out:
+	if (result) {
+		cleanup = fs3001_haptic_stop(fs3001);
+		if (cleanup)
+			fs3001->ram_init = 0;
+	}
+	spin_lock_irqsave(&fs3001->producer_lock, flags);
+	if (generation == fs3001->playback_generation) {
+		if (result || !enabled || fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RTP_MODE) {
+			fs3001->state = 0;
+			fs3001->ff_active_id = -1;
+		}
+		WRITE_ONCE(fs3001->playback_error, result);
+	}
+	spin_unlock_irqrestore(&fs3001->producer_lock, flags);
+	mutex_unlock(&fs3001->lock);
+	wake_up_all(&fs3001->stop_wait_q);
 }
 
-static void fs3001_rtp_irq_work_hapstream(struct work_struct *work)
+static int fs3001_stream_hw_stop(struct fs3001 *fs)
 {
-	pr_info("enter\n");
+	int result = fs3001_haptic_raminit(fs, false);
+	int ret = fs3001_haptic_stop(fs);
+
+	if (!result)
+		result = ret;
+	ret = fs3001_i2c_write_bits_1(fs, FS3001_INTMASK2, 1, 0, 0);
+	if (!result)
+		result = ret;
+	ret = fs3001_haptic_enable_key(fs, false);
+	if (!result)
+		result = ret;
+	if (result)
+		fs->ram_init = 0;
+	return result;
 }
 
-static long fs3001_hapstream_unlocked_ioctl(struct file *file, unsigned int cmd,
-					    unsigned long arg)
+static int fs3001_stream_hw_prepare(struct fs3001 *fs)
 {
-	pr_info("enter,cmd=%d,arg=%ld\n", cmd, arg);
+	int result;
 
+	atomic_set(&fs->exit_in_rtp_loop, 1);
+	hrtimer_cancel(&fs->timer);
+	hrtimer_cancel(&fs->haptic_audio.timer);
+	cancel_work_sync(&fs->long_vibrate_work);
+	cancel_work_sync(&fs->set_gain_work);
+	cancel_work_sync(&fs->haptic_audio.work);
+	if (fs->irq >= 0)
+		synchronize_irq(fs->irq);
+	mutex_lock(&fs->lock);
+	mutex_lock(&fs->rtp_lock);
+	result = fs3001_stream_hw_stop(fs);
+	fs->rtp_init = 0;
+	if (fs->wk_lock_flag) {
+		pm_relax(fs->dev);
+		fs->wk_lock_flag = 0;
+	}
+	spin_lock_irq(&fs->producer_lock);
+	fs->audio_active = false;
+	fs->state = 0;
+	fs->ff_pending = false;
+	fs->ff_active_id = -1;
+	fs->playback_generation++;
+	spin_unlock_irq(&fs->producer_lock);
+	mutex_unlock(&fs->rtp_lock);
+	mutex_unlock(&fs->lock);
+	mutex_lock(&fs->haptic_audio.lock);
+	fs3001_haptic_audio_ctr_list_clear(&fs->haptic_audio);
+	mutex_unlock(&fs->haptic_audio.lock);
+	atomic_set(&fs->exit_in_rtp_loop, 0);
+	wake_up_all(&fs->stop_wait_q);
+	return result;
+}
+
+static int fs3001_stream_hw_start(struct fs3001 *fs)
+{
+	int result = fs3001_haptic_play_mode(fs, FS3001_HAPTIC_RTP_MODE);
+
+	if (!result)
+		result = fs3001_haptic_play_go(fs);
+	if (!result)
+		result = fs3001_haptic_raminit(fs, true);
+	return result;
+}
+
+static int fs3001_stream_hw_poll(struct fs3001 *fs, bool *running, bool *writable)
+{
+	u8 status, control, fifo;
+	int result;
+
+	result = fs3001_i2c_read(fs, FS3001_STATUS, &status);
+	if (result < 0)
+		return result;
+	result = fs3001_i2c_read(fs, FS3001_SYSCTRL, &control);
+	if (result < 0)
+		return result;
+	result = fs3001_i2c_read(fs, FS3001_INTSTATR2, &fifo);
+	if (result < 0)
+		return result;
+	*running = (status & 1) || (control & 3) == 1;
+	*writable = fifo & FS3001_INTSTAT2_MASK_B1_AE;
 	return 0;
 }
 
-#define WRITE_RTP_MODE 1
-#define WRITE_STOP_MODE 2
-
-static ssize_t fs3001_buf_write_proc(struct file *filp,
-				     const char __user *buffer, size_t count,
-				     loff_t *off)
+static int fs3001_stream_hw_write(struct fs3001 *fs, const u8 *data, size_t count)
 {
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-
-	pr_info("enter: count=%d, hapstream_stop_flag=%d, vib_stop_flag=%d\n",
-		(int)count, fs3001->hapstream_stop_flag, fs3001->vib_stop_flag);
-
-	switch (count) {
-	case WRITE_RTP_MODE:
-		fs3001_hapstream_clean_buf(fs3001, MMAP_BUF_DATA_INVALID);
-		fs3001->hapstream_stop_flag = true;
-		if (fs3001->vib_stop_flag == false) {
-			mutex_lock(&fs3001->lock);
-			fs3001_haptic_stop(fs3001);
-			mutex_unlock(&fs3001->lock);
-		}
-		schedule_work(&fs3001->rtp_hapstream);
-		break;
-	case WRITE_STOP_MODE:
-		fs3001->hapstream_stop_flag = true;
-		mutex_lock(&fs3001->lock);
-		fs3001_haptic_stop(fs3001);
-		mutex_unlock(&fs3001->lock);
-		break;
-	default:
-		break;
-	}
-
-	return count;
+	/* The bounded bulk helper already normalizes an exact transfer to zero. */
+	return fs3001_i2c_writes(fs, FS3001_RTPWDATA, data, count);
 }
 
-static int fs3001_file_mmap(struct file *filp, struct vm_area_struct *vma)
-{
-	unsigned long phys;
-	struct fs3001 *fs3001 = g_foursemi->fs3001;
-	int ret = 0;
-#if LINUX_VERSION_CODE > KERNEL_VERSION(4,7,0)
-	vm_flags_t vm_flags = calc_vm_prot_bits(PROT_READ | PROT_WRITE, 0) | calc_vm_flag_bits(MAP_SHARED);
-	/* N6 code for HQ-347095 by p-dongfeiju1 at 2023/11/14 start */
-	if (!vma) {
-		return -EINVAL;
-	}
-	/* N6 code for HQ-347095 by p-dongfeiju1 at 2023/11/14 end */
-	vm_flags |= current->mm->def_flags | VM_MAYREAD | VM_MAYWRITE |
-		    VM_MAYEXEC | VM_SHARED | VM_MAYSHARE;
-
-	if (vma && (pgprot_val(vma->vm_page_prot) !=
-		    pgprot_val(vm_get_page_prot(vm_flags)))) {
-		pr_info("vm_page_prot error!\n");
-		return -EPERM;
-	}
-
-	if (vma && ((vma->vm_end - vma->vm_start) !=
-		    (PAGE_SIZE << HAPSTREAM_MMAP_PAGE_ORDER))) {
-		pr_info("mmap size check err!\n");
-		return -EPERM;
-	}
-#endif
-
-	pr_info("enter\n");
-
-	phys = virt_to_phys(fs3001->start_buf);
-
-	ret = remap_pfn_range(vma, vma->vm_start, (phys >> PAGE_SHIFT),
-			      (vma->vm_end - vma->vm_start), vma->vm_page_prot);
-	if (ret) {
-		pr_info("mmap failed!\n");
-		return ret;
-	}
-
-	pr_info("success!\n");
-
-	return ret;
-}
-
-#ifdef FS_KERNEL_VER_OVER_5_10
-static const struct proc_ops config_proc_ops = {
-	.proc_write = fs3001_buf_write_proc,
-	.proc_ioctl = fs3001_hapstream_unlocked_ioctl,
-	.proc_mmap = fs3001_file_mmap,
+static const struct fs3001_stream_ops fs3001_stream_hardware = {
+	.prepare = fs3001_stream_hw_prepare, .start = fs3001_stream_hw_start,
+	.poll = fs3001_stream_hw_poll, .write = fs3001_stream_hw_write,
+	.stop = fs3001_stream_hw_stop,
 };
-#else
-static const struct file_operations config_proc_ops = {
-	.owner = THIS_MODULE,
-	.write = fs3001_buf_write_proc,
-	.unlocked_ioctl = fs3001_hapstream_unlocked_ioctl,
-	.mmap = fs3001_file_mmap,
-};
-#endif
-
-#endif
 
 //irq
 //1:register as led driver
 //2:init fs3001->timer(hrtimer_init)
 //3:init work,wait_queue_head_t
-int fs3001_vibrator_init(struct fs3001 *fs3001)
+int fs3001_vibrator_register(struct fs3001 *fs3001)
 {
 	int ret = 0;
 
@@ -4864,40 +4481,44 @@ int fs3001_vibrator_init(struct fs3001 *fs3001)
 	fs3001->vib_dev.get_time = fs3001_vibrator_get_time;
 	fs3001->vib_dev.enable = fs3001_vibrator_enable;
 
-	ret = sysfs_create_group(&fs3001->i2c->dev.kobj,
+	ret = sysfs_create_group(&fs3001->dev->kobj,
 				 &fs3001_vibrator_attribute_group);
 	if (ret < 0) {
 		pr_err("%s:error creating bus sysfs attr files\n", FSERROR);
 		return ret;
 	}
+	fs3001->sysfs_registered = true;
 
 	ret = timed_output_dev_register(&(fs3001->vib_dev));
 	if (ret < 0) {
 		pr_err("%s:fail to create timed output dev\n", FSERROR);
 		return ret;
 	}
+	fs3001->led_registered = true;
 
 #else
 	pr_info("loaded in leds_cdev framework!\n");
 	fs3001->vib_dev.name = "foursemi_vibrator";
 	fs3001->vib_dev.brightness_get = fs3001_haptic_brightness_get;
-	fs3001->vib_dev.brightness_set = fs3001_haptic_brightness_set;
+	fs3001->vib_dev.brightness_set_blocking = fs3001_haptic_brightness_set;
 
-	ret = sysfs_create_group(&fs3001->i2c->dev.kobj,
+	ret = sysfs_create_group(&fs3001->dev->kobj,
 				 &fs3001_vibrator_attribute_group);
 	if (ret < 0) {
 		pr_err("%s:error creating bus sysfs attr files\n", FSERROR);
 		return ret;
 	}
+	fs3001->sysfs_registered = true;
 
-	ret = devm_led_classdev_register(&fs3001->i2c->dev, &fs3001->vib_dev);
+	ret = led_classdev_register(fs3001->dev, &fs3001->vib_dev);
 	if (ret < 0) {
 		pr_err("%s:fail to create led dev\n", FSERROR);
 		return ret;
 	}
+	fs3001->led_registered = true;
 
 	ret = sysfs_create_link(&fs3001->vib_dev.dev->kobj,
-				&fs3001->i2c->dev.kobj, "vibrator");
+				&fs3001->dev->kobj, "vibrator");
 	if (ret < 0) {
 		pr_err("%s:error creating class sysfs link attr files\n",
 		       FSERROR);
@@ -4905,60 +4526,27 @@ int fs3001_vibrator_init(struct fs3001 *fs3001)
 	}
 #endif
 
-#ifdef FS_HAPSTREAM
-	fs3001->fs_config_proc = NULL;
-	fs3001->fs_config_proc =
-		proc_create(FS_HAPSTREAM_NAME, 0666, NULL, &config_proc_ops);
-	if (fs3001->fs_config_proc == NULL)
-		dev_err(fs3001->dev, "create_proc_entry %s failed\n",
-			FS_HAPSTREAM_NAME);
-	else
-		dev_info(fs3001->dev, "create proc entry %s success\n",
-			 FS_HAPSTREAM_NAME);
+	return fs3001_stream_register(fs3001, &fs3001_stream_hardware);
+}
 
-	fs3001->start_buf = (struct mmap_buf_format *)__get_free_pages(
-		GFP_KERNEL, HAPSTREAM_MMAP_PAGE_ORDER);
-	if (fs3001->start_buf == NULL) {
-		pr_info("Error _get_free_pages failed\n");
-		return -ENOMEM;
+void fs3001_vibrator_unregister(struct fs3001 *fs3001)
+{
+	fs3001_stream_unregister(fs3001);
+	/* sysfs removal waits for active callbacks before their driver data dies. */
+	if (fs3001->sysfs_registered) {
+		sysfs_remove_group(&fs3001->dev->kobj,
+				   &fs3001_vibrator_attribute_group);
+		fs3001->sysfs_registered = false;
 	}
-
-	SetPageReserved(virt_to_page(fs3001->start_buf));
-	{
-		struct mmap_buf_format *temp;
-		uint32_t i = 0;
-		temp = fs3001->start_buf;
-		for (i = 1; i < HAPSTREAM_MMAP_BUF_SUM; i++) {
-			temp->kernel_next = (fs3001->start_buf + i);
-			temp = temp->kernel_next;
-		}
-		temp->kernel_next = fs3001->start_buf;
-
-		temp = fs3001->start_buf;
-		for (i = 0; i < HAPSTREAM_MMAP_BUF_SUM; i++) {
-			temp->bit = i;
-			temp->reg_addr = FS3001_RTPWDATA;
-			temp = temp->kernel_next;
-		}
-	}
-	fs3001->hapstream_stop_flag = true;
-	fs3001->vib_stop_flag = false;
-
-	INIT_WORK(&fs3001->rtp_irq_hapstream, fs3001_rtp_irq_work_hapstream);
-	INIT_WORK(&fs3001->rtp_hapstream, fs3001_rtp_work_hapstream);
+	if (fs3001->led_registered) {
+#ifdef TIMED_OUTPUT
+		timed_output_dev_unregister(&fs3001->vib_dev);
+#else
+		sysfs_remove_link(&fs3001->vib_dev.dev->kobj, "vibrator");
+		led_classdev_unregister(&fs3001->vib_dev);
 #endif
-
-	hrtimer_init(&fs3001->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	fs3001->timer.function = fs3001_vibrator_timer_func;
-	INIT_WORK(&fs3001->long_vibrate_work, fs3001_long_vibrate_work_routine);
-	INIT_WORK(&fs3001->rtp_work, fs3001_rtp_work_routine);
-	mutex_init(&fs3001->lock);
-	mutex_init(&fs3001->rtp_lock);
-	atomic_set(&fs3001->is_in_rtp_loop, 0);
-	atomic_set(&fs3001->exit_in_rtp_loop, 0);
-	init_waitqueue_head(&fs3001->wait_q);
-	init_waitqueue_head(&fs3001->stop_wait_q);
-	return 0;
+		fs3001->led_registered = false;
+	}
 }
 
 static void fs3001_haptic_misc_para_init(struct fs3001 *fs3001)
@@ -5042,137 +4630,146 @@ static void fs3001_haptic_duration_ram_play_config(struct fs3001 *fs3001,int dur
 }
 */
 
-static void fs3001_haptic_diagnostic_sequence(struct fs3001 *fs3001)
+static int fs3001_haptic_diagnostic_sequence(struct fs3001 *fs,
+					   struct fs3001_diagnostic_state *saved)
 {
-	fs3001_haptic_enable_key(fs3001, true); //enable key
-	fs3001_i2c_write_bits_1(fs3001, FS3001_INTCTRL, 0, 7,
-				7); // Disable interrupt output
-	fs3001_i2c_write(fs3001, FS3001_ANACTRL,
-			 0x40); //0xC0 = 0x40		// Enable OSC
-	fs3001_i2c_write(
-		fs3001, FS3001_SWDIAG1,
-		0xC0); //0xB5 = 0xC0		// Enable Software diagnose mode and VCM buffer
-	usleep_range(1000, 2000); //usleep_range(10, 20); //Wait > 5 us
-	fs3001_i2c_write(
-		fs3001, FS3001_SWDIAG1,
-		0xD2); //0xB5 = 0xD2		// Turn on S1FN & S1FP & PGA
-	usleep_range(
-		1000,
-		2000); //usleep_range(100, 150);//Wait > 100 us														 //Wait > 100 us  ÕâÀï¸ø100ms
-}
+	int result;
 
-static void
-fs3001_haptic_set_diagnostic_reg_to_default_value(struct fs3001 *fs3001)
-{
-	pr_info("enter\n");
-	//reset to default value //0xB5, 0xBB, 0x2A(15), 0xC0, 0xA9(80)
-	fs3001_i2c_write(fs3001, FS3001_SWDIAG1, 0x00); //0xB5 = 0x00
-	fs3001_i2c_write(fs3001, FS3001_SARCTRL, 0x00); //0xBB = 0x00
-	fs3001_i2c_write(fs3001, FS3001_ANACTRL, 0x00); //0xC0 = 0x00
-	fs3001_i2c_write_bits_1(fs3001, FS3001_INTCTRL, 1, 7,
-				7); // enable interrupt output
-	fs3001_haptic_enable_key(
-		fs3001,
-		false); //disable key													 //Wait > 100 us  ÕâÀï¸ø100ms
-}
-
-//offset calibration
-static int fs3001_haptic_offset_calibration(struct fs3001 *fs3001)
-{
-	unsigned char uc_0xBC = 0;
-	unsigned char uc_0xBD = 0;
-	unsigned int ui_BCBD = 0;
-	int i = 0;
-
-	pr_info("enter\n");
-	fs3001_haptic_diagnostic_sequence(fs3001);
-
-	//outp
-	fs3001_i2c_write(fs3001, FS3001_SARCTRL,
-			 0x92); //0xBB = 0x92		// SAR capture data
-	usleep_range(1000, 2000); //usleep_range(10, 20); //Wait > 5 us
-	fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-			&uc_0xBC); //0xBC//low 8 offset value
-	fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-			&uc_0xBC); //0xBC//low 8 offset value
-	uc_0xBD = fs3001_i2c_read_bits(fs3001, FS3001_SARTS_H, 1,
-				       0); //0xBD//high 2 offset value
-	ui_BCBD = uc_0xBD << 8 | uc_0xBC;
-	if (100 <= ui_BCBD &&
-	    ui_BCBD <=
-		    350) //Check if SAR_OUTN_READING ¡Ê[100, 350] (TBD, 0.58V ~2.05V).
-	{
-		pr_info("outp = %d\n", ui_BCBD);
-	} else {
-		pr_err("%s,outp is out of range =  %d\n", FSERROR, ui_BCBD);
-		fs3001_haptic_set_diagnostic_reg_to_default_value(fs3001);
-		return ui_BCBD;
-	}
-
-	//outn
-	fs3001_i2c_write(fs3001, FS3001_SARCTRL,
-			 0x93); //0xBB = 0x93		// SAR capture data
-	usleep_range(1000, 2000); //usleep_range(10, 20); //Wait > 5 us
-	fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-			&uc_0xBC); //0xBC//low 8 offset value
-	fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-			&uc_0xBC); //0xBC//low 8 offset value
-	uc_0xBD = fs3001_i2c_read_bits(fs3001, FS3001_SARTS_H, 1,
-				       0); //0xBD//high 2 offset value
-	ui_BCBD = uc_0xBD << 8 | uc_0xBC;
-	if (100 <= ui_BCBD &&
-	    ui_BCBD <=
-		    350) //Check if SAR_OUTN_READING ¡Ê[100, 350] (TBD, 0.58V ~2.05V).
-	{
-		pr_info("outn = %d\n", ui_BCBD);
-	} else {
-		pr_err("%s,outn is out of range =  %d\n", FSERROR, ui_BCBD);
-		fs3001_haptic_set_diagnostic_reg_to_default_value(fs3001);
-		return ui_BCBD;
-	}
-
-	//offset
-	fs3001_i2c_write(fs3001, FS3001_SWDIAG1,
-			 0xDE); //0xB5 = 0xDE		// Turn on S2F
-	usleep_range(1000, 2000); //usleep_range(10, 20); //Wait > 5 us
-	ui_BCBD = 0;
-	for (i = 0; i < FS3001_OFFSET_RETRIES; i++) {
-		fs3001_i2c_write(
-			fs3001, FS3001_SARCTRL,
-			0x90); //0xBB = 0x90		// SAR capture data
-		usleep_range(1000, 2000); //usleep_range(10, 20); //Wait > 5 us
-		fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-				&uc_0xBC); //0xBC//low 8 offset value
-		fs3001_i2c_read(fs3001, FS3001_SARTS_L,
-				&uc_0xBC); //0xBC//low 8 offset value
-		uc_0xBD = fs3001_i2c_read_bits(fs3001, FS3001_SARTS_H, 1,
-					       0); //0xBD//high 2 offset value
-		ui_BCBD = (uc_0xBD << 8 | uc_0xBC) + ui_BCBD;
-	}
-	ui_BCBD = ui_BCBD / FS3001_OFFSET_RETRIES;
-	if (ui_BCBD > (512 + 6) || ui_BCBD < (512 - 6)) {
-		pr_err("%s:offset = %d\n", FSERROR, ui_BCBD);
-	} else {
-		fs3001->offset = ui_BCBD;
-		pr_info("offset = %d\n", fs3001->offset);
-		//Write back SAR_OS_READING to {0xB3<1:0>, 0xB2<7:0>}
-		fs3001_i2c_write(fs3001, FS3001_DIAGLRA_L, (ui_BCBD & 0xff));
-		fs3001_i2c_write_bits_1(fs3001, FS3001_DIAGLRA_H,
-					(ui_BCBD >> 8) & 0x3, 1, 0);
-	}
-
-	fs3001_haptic_set_diagnostic_reg_to_default_value(fs3001);
-
+#define DIAG_STEP(operation) do { result = (operation); if (result) return result; } while (0)
+	/* Keep the actual IRQ/trigger routing and analog configuration, including
+	 * on a no-IRQ board, rather than imposing hard-coded defaults afterwards.
+	 */
+	DIAG_STEP(fs3001_i2c_read(fs, FS3001_INTCTRL, &saved->interrupt));
+	DIAG_STEP(fs3001_i2c_read(fs, FS3001_ANACTRL, &saved->analog));
+	DIAG_STEP(fs3001_i2c_read(fs, FS3001_SWDIAG1, &saved->software));
+	DIAG_STEP(fs3001_i2c_read(fs, FS3001_SARCTRL, &saved->sar));
+	saved->valid = true;
+	DIAG_STEP(fs3001_haptic_enable_key(fs, true));
+	DIAG_STEP(fs3001_i2c_write_bits_1(fs, FS3001_INTCTRL, 0, 7, 7));
+	DIAG_STEP(fs3001_i2c_write(fs, FS3001_ANACTRL, 0x40));
+	DIAG_STEP(fs3001_i2c_write(fs, FS3001_SWDIAG1, 0xc0));
+	usleep_range(1000, 2000);
+	DIAG_STEP(fs3001_i2c_write(fs, FS3001_SWDIAG1, 0xd2));
+	usleep_range(1000, 2000);
+#undef DIAG_STEP
 	return 0;
+}
+
+static int fs3001_haptic_diagnostic_restore(struct fs3001 *fs,
+					  const struct fs3001_diagnostic_state *saved)
+{
+	int result = 0, ret;
+
+	if (!saved->valid)
+		return 0;
+#define DIAG_RESTORE(operation) do { ret = (operation); if (!result) result = ret; } while (0)
+	DIAG_RESTORE(fs3001_i2c_write(fs, FS3001_SWDIAG1, saved->software));
+	DIAG_RESTORE(fs3001_i2c_write(fs, FS3001_SARCTRL, saved->sar));
+	DIAG_RESTORE(fs3001_i2c_write(fs, FS3001_ANACTRL, saved->analog));
+	DIAG_RESTORE(fs3001_i2c_write(fs, FS3001_INTCTRL, saved->interrupt));
+	DIAG_RESTORE(fs3001_haptic_enable_key(fs, false));
+#undef DIAG_RESTORE
+	if (result)
+		fs->ram_init = 0;
+	return result;
+}
+
+static int fs3001_haptic_sar_sample(struct fs3001 *fs, u8 capture, unsigned int *sample)
+{
+	u8 low, high;
+	int result = fs3001_i2c_write(fs, FS3001_SARCTRL, capture);
+
+	if (result)
+		return result;
+	usleep_range(1000, 2000);
+	result = fs3001_i2c_read(fs, FS3001_SARTS_L, &low);
+	if (!result)
+		result = fs3001_i2c_read(fs, FS3001_SARTS_L, &low);
+	if (!result)
+		result = fs3001_i2c_read(fs, FS3001_SARTS_H, &high);
+	if (!result)
+		*sample = (high & 3) * 256U + low;
+	return result;
+}
+
+static int fs3001_haptic_offset_calibration(struct fs3001 *fs)
+{
+	struct fs3001_diagnostic_state saved = { 0 };
+	unsigned int sample, total = 0, offset = 0, i;
+	u8 previous_low = 0, previous_high = 0;
+	bool written = false;
+	int result, cleanup;
+
+	result = fs3001_haptic_diagnostic_sequence(fs, &saved);
+	if (result)
+		goto restore;
+	for (i = 0x92; i <= 0x93; i++) {
+		result = fs3001_haptic_sar_sample(fs, i, &sample);
+		if (!result && (sample < 100 || sample > 350))
+			result = -ERANGE;
+		if (result)
+			goto restore;
+	}
+	result = fs3001_i2c_write(fs, FS3001_SWDIAG1, 0xde);
+	if (result)
+		goto restore;
+	usleep_range(1000, 2000);
+	for (i = 0; i < FS3001_OFFSET_RETRIES; i++) {
+		result = fs3001_haptic_sar_sample(fs, 0x90, &sample);
+		if (result)
+			goto restore;
+		total += sample;
+	}
+	offset = total / FS3001_OFFSET_RETRIES;
+	if (offset < 506 || offset > 518) {
+		result = -ERANGE;
+		goto restore;
+	}
+	result = fs3001_i2c_read(fs, FS3001_DIAGLRA_L, &previous_low);
+	if (!result)
+		result = fs3001_i2c_read(fs, FS3001_DIAGLRA_H, &previous_high);
+	if (result)
+		goto restore;
+	written = true;
+	result = fs3001_i2c_write(fs, FS3001_DIAGLRA_L, offset & 255);
+	if (!result)
+		result = fs3001_i2c_write_bits_1(fs, FS3001_DIAGLRA_H, offset >> 8, 1, 0);
+restore:
+	if (result && written) {
+		/* Even a failed bus write may have been partly delivered. */
+		cleanup = fs3001_i2c_write(fs, FS3001_DIAGLRA_L, previous_low);
+		if (fs3001_i2c_write(fs, FS3001_DIAGLRA_H, previous_high) || cleanup)
+			fs->ram_init = 0;
+	}
+	cleanup = fs3001_haptic_diagnostic_restore(fs, &saved);
+	if (!result)
+		result = cleanup;
+	if (!result)
+		fs->offset = offset;
+	return result;
 }
 
 static void fs3001_ram_work_routine(struct work_struct *work)
 {
 	struct fs3001 *fs3001 =
 		container_of(work, struct fs3001, ram_work.work);
+	int result = -EBUSY;
 
 	pr_info("enter\n");
-	fs3001_ram_update(fs3001);
+	down_write(&fs3001->interface_lock);
+	if (!READ_ONCE(fs3001->stopping) && READ_ONCE(fs3001->hapstream_stop_flag) &&
+	    !READ_ONCE(fs3001->audio_active) && !READ_ONCE(fs3001->audio_stopping)) {
+		result = fs3001_control_claim(fs3001, &fs_attr_ram_update);
+		if (!result) {
+			fs3001_ram_update(fs3001);
+			fs3001_control_release(fs3001, &fs_attr_ram_update);
+		}
+	}
+	if (result == -EBUSY && !READ_ONCE(fs3001->stopping) && fs3001->ram_load_attempts < 20) {
+		fs3001->ram_load_attempts++;
+		schedule_delayed_work(&fs3001->ram_work, msecs_to_jiffies(1000));
+	}
+	up_write(&fs3001->interface_lock);
 }
 
 int fs3001_ram_work_init(struct fs3001 *fs3001)
@@ -5181,6 +4778,7 @@ int fs3001_ram_work_init(struct fs3001 *fs3001)
 
 	pr_info("enter\n");
 	INIT_DELAYED_WORK(&fs3001->ram_work, fs3001_ram_work_routine);
+	WRITE_ONCE(fs3001->ram_work_ready, true);
 	schedule_delayed_work(&fs3001->ram_work,
 			      msecs_to_jiffies(ram_timer_val));
 	return 0;
@@ -5192,15 +4790,94 @@ fs3001_haptic_audio_timer_func(struct hrtimer *timer)
 	struct fs3001 *fs3001 =
 		container_of(timer, struct fs3001, haptic_audio.timer);
 
-	pr_info("enter\n");
-	schedule_work(&fs3001->haptic_audio.work);
+	if (READ_ONCE(fs3001->stopping) || !READ_ONCE(fs3001->hapstream_stop_flag) ||
+	    !READ_ONCE(fs3001->audio_active) || READ_ONCE(fs3001->audio_stopping))
+		return HRTIMER_NORESTART;
+	queue_work(fs3001->work_queue, &fs3001->haptic_audio.work);
 
-	hrtimer_start(
-		&fs3001->haptic_audio.timer,
+	hrtimer_forward_now(timer,
 		ktime_set(fs3001->haptic_audio.timer_val / 1000000,
-			  (fs3001->haptic_audio.timer_val % 1000000) * 1000),
-		HRTIMER_MODE_REL);
-	return HRTIMER_NORESTART;
+			  (fs3001->haptic_audio.timer_val % 1000000) * 1000));
+	return HRTIMER_RESTART;
+}
+
+int fs3001_vibrator_init(struct fs3001 *fs3001)
+{
+	/* All IRQ/FF/LED/work callbacks see completely initialized state. */
+	mutex_init(&fs3001->lock);
+	mutex_init(&fs3001->rtp_lock);
+	mutex_init(&fs3001->audio_control);
+	mutex_init(&fs3001->qos_lock);
+	mutex_init(&fs3001->haptic_audio.lock);
+	init_rwsem(&fs3001->interface_lock);
+	spin_lock_init(&fs3001->producer_lock);
+	init_waitqueue_head(&fs3001->wait_q);
+	init_waitqueue_head(&fs3001->stop_wait_q);
+	atomic_set(&fs3001->is_in_rtp_loop, 0);
+	atomic_set(&fs3001->exit_in_rtp_loop, 0);
+	hrtimer_init(&fs3001->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	fs3001->timer.function = fs3001_vibrator_timer_func;
+	fs3001->haptic_audio.delay_val = 1;
+	fs3001->haptic_audio.timer_val = 21318;
+	INIT_LIST_HEAD(&fs3001->haptic_audio.ctr_list);
+	hrtimer_init(&fs3001->haptic_audio.timer, CLOCK_MONOTONIC,
+		     HRTIMER_MODE_REL);
+	fs3001->haptic_audio.timer.function = fs3001_haptic_audio_timer_func;
+	INIT_WORK(&fs3001->haptic_audio.work, fs3001_haptic_audio_work_routine);
+	INIT_WORK(&fs3001->long_vibrate_work, fs3001_long_vibrate_work_routine);
+	INIT_WORK(&fs3001->set_gain_work, fs3001_haptics_set_gain_work_routine);
+	fs3001->gun_type = 0xff;
+	fs3001->irq = -1;
+	fs3001->runtime_ready = true;
+	fs3001->hapstream_stop_flag = true;
+	fs3001->work_queue = alloc_ordered_workqueue("fs3001_vibrator", WQ_MEM_RECLAIM);
+	return fs3001->work_queue ? 0 : -ENOMEM;
+}
+
+/* Called only after IRQ, input, LED and sysfs producers have been withdrawn. */
+void fs3001_vibrator_cleanup(struct fs3001 *fs3001)
+{
+	if (!fs3001->runtime_ready)
+		return;
+	WRITE_ONCE(fs3001->stopping, true);
+	WRITE_ONCE(fs3001->hardware_ready, false);
+	atomic_set(&fs3001->exit_in_rtp_loop, 1);
+	wake_up_all(&fs3001->wait_q);
+	wake_up_all(&fs3001->stop_wait_q);
+	if (fs3001->ram_work_ready)
+		cancel_delayed_work_sync(&fs3001->ram_work);
+	hrtimer_cancel(&fs3001->haptic_audio.timer);
+	hrtimer_cancel(&fs3001->timer);
+	cancel_work_sync(&fs3001->haptic_audio.work);
+	cancel_work_sync(&fs3001->long_vibrate_work);
+	cancel_work_sync(&fs3001->set_gain_work);
+	if (fs3001->work_queue) {
+		destroy_workqueue(fs3001->work_queue);
+		fs3001->work_queue = NULL;
+	}
+	/* A running worker may have armed a timer before observing stopping. */
+	hrtimer_cancel(&fs3001->timer);
+	fs3001_haptic_audio_ctr_list_clear(&fs3001->haptic_audio);
+	if (fs3001_haptic_stop(fs3001))
+		dev_warn(fs3001->dev, "failed to stop haptic during teardown\n");
+	vfree(fs3001->rtp_container);
+	fs3001->rtp_container = NULL;
+	mutex_lock(&fs3001->qos_lock);
+	if (cpu_latency_qos_request_active(&fs3001->qos_request))
+		cpu_latency_qos_remove_request(&fs3001->qos_request);
+	fs3001->qos_users = 0;
+	mutex_unlock(&fs3001->qos_lock);
+	if (fs3001->wk_lock_flag) {
+		pm_relax(fs3001->dev);
+		fs3001->wk_lock_flag = 0;
+	}
+	if (fs3001->wakeup_enabled) {
+		device_init_wakeup(fs3001->dev, false);
+		fs3001->wakeup_enabled = false;
+	}
+	fs3001->audio_active = false;
+	fs3001->audio_stopping = false;
+	fs3001->runtime_ready = false;
 }
 
 static void fs3001_haptic_auto_brk_enable(struct fs3001 *fs3001,
@@ -5301,32 +4978,67 @@ void fs3001_f0_cali_setting_init(struct fs3001 *fs3001)
 	mutex_unlock(&fs3001->lock);
 }
 
+static int fs3001_read_boot_f0(const struct device_node *chosen, unsigned int *trim)
+{
+	struct property *property;
+	int length;
+
+	if (!chosen)
+		return -ENODATA;
+	property = of_find_property(chosen, "bootargs", &length);
+	if (!property)
+		return -ENODATA;
+	if (!property->value || length <= 0)
+		return -EINVAL;
+	return fs3001_parse_boot_f0(property->value, length, trim);
+}
+
+static int fs3001_haptic_init_f0(struct fs3001 *fs3001,
+				 const struct device_node *chosen)
+{
+	unsigned int trim;
+	int result;
+
+	switch (fs3001->dts_info.fs3001_f0_cali_data_mode) {
+	case FS3001_F0_CALI_DATA_SELF_MODE:
+		/* The pinned stock mode 0 does not calibrate during probe. */
+		return 0;
+	case FS3001_F0_CALI_DATA_CMDLINE_MODE:
+		result = fs3001_read_boot_f0(chosen, &trim);
+		if (result == -ENODATA)
+			return fs3001_haptic_f0_calibration(fs3001);
+		if (result)
+			return result;
+		fs3001->f0_cali_data = trim;
+		return 0;
+	case FS3001_F0_CALI_DATA_DTS_MODE:
+		trim = fs3001->dts_info.fs3001_lk_f0_cali;
+		if (trim > U8_MAX)
+			return -ERANGE;
+		if (trim)
+			fs3001->f0_cali_data = trim;
+		else
+			dev_warn(fs3001->dev, "DT has no F0 trim; no probe-time fallback in mode 2\n");
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 int fs3001_haptic_init(struct fs3001 *fs3001)
 {
+	struct device_node *chosen = NULL;
 	int ret = 0;
 	unsigned char i = 0;
 	unsigned char reg_val = 0;
-	//char*ptr;zzzz
 
 	pr_info("enter\n");
-	//haptic audio
-	fs3001->haptic_audio.delay_val = 1;
-	fs3001->haptic_audio.timer_val = 21318;
-	INIT_LIST_HEAD(&(fs3001->haptic_audio.ctr_list));
-	hrtimer_init(&fs3001->haptic_audio.timer, CLOCK_MONOTONIC,
-		     HRTIMER_MODE_REL);
-	fs3001->haptic_audio.timer.function = fs3001_haptic_audio_timer_func;
-	INIT_WORK(&fs3001->haptic_audio.work, fs3001_haptic_audio_work_routine);
-	mutex_init(&fs3001->haptic_audio.lock);
-
-	fs3001->gun_type = 0xff;
-	fs3001->bullet_nr = 0x00;
-
 	mutex_lock(&fs3001->lock);
 	//haptic init
 	fs3001->fs3001_debug_enable = 0;
 	fs3001->buf_size = 384;
 	fs3001->Qos_time = 0;
+	fs3001->osc_cali_data = 0x90;
 	fs3001->activate_mode = fs3001->dts_info.fs3001_default_vib_mode;
 	ret = fs3001_i2c_read(fs3001, FS3001_GAINCFG, &reg_val);
 	fs3001->gain = reg_val;
@@ -5355,66 +5067,41 @@ int fs3001_haptic_init(struct fs3001 *fs3001)
 	fs3001_haptic_trig_config(fs3001);
 
 	//offset_calibration
-	fs3001_haptic_offset_calibration(fs3001);
+	ret = fs3001_haptic_offset_calibration(fs3001);
+	if (ret) {
+		mutex_unlock(&fs3001->lock);
+		return ret;
+	}
 	//config auto_brake
 	fs3001_haptic_auto_brk_enable(fs3001,
 				      fs3001->dts_info.fs3001_auto_brake);
 
-	//f0 calibration
-	if (fs3001->dts_info.fs3001_f0_cali_data_mode ==
-	    FS3001_F0_CALI_DATA_SELF_MODE) {
-		fs3001_haptic_f0_calibration(fs3001);
-	}
-	/*zzzz
-	else if(fs3001->dts_info.fs3001_f0_cali_data_mode == FS3001_F0_CALI_DATA_CMDLINE_MODE)
-	{
-		ptr = strstr(saved_command_line, "fs3001_lk_f0_cali=");
-		if (ptr != NULL)
-		{
-			ptr += strlen("fs3001_lk_f0_cali=");
-			fs3001->f0_cali_data = simple_strtol(ptr, NULL, 0);
-			pr_info("fs3001->f0_cali_data = 0x%x\n", fs3001->f0_cali_data);
-		}
-		else
-		{
-			pr_err("%s: FS3001_F0_CALI_DATA_CMDLINE_MODE fail\n",FSERROR);
-			fs3001_haptic_f0_calibration(fs3001);
-		}
-	}
-	*/
-	else if (fs3001->dts_info.fs3001_f0_cali_data_mode ==
-		 FS3001_F0_CALI_DATA_DTS_MODE) {
-		if (fs3001->dts_info.fs3001_lk_f0_cali != 0) {
-			fs3001->f0_cali_data =
-				fs3001->dts_info.fs3001_lk_f0_cali;
-			pr_info("fs3001->f0_cali_data = 0x%x\n",
-				fs3001->f0_cali_data);
-		} else {
-			pr_err("%s: FS3001_F0_CALI_DATA_DTS_MODE fail\n",
-			       FSERROR);
-			fs3001_haptic_f0_calibration(fs3001);
-		}
-	} else {
-		pr_err("%s: fs3001->dts_info.fs3001_f0_cali_data_mode=%d\n",
-		       FSERROR, fs3001->dts_info.fs3001_f0_cali_data_mode);
-		fs3001_haptic_f0_calibration(fs3001);
-	}
+	/* Only mode 1 consumes /chosen; keep its reference local to this probe. */
+	if (fs3001->dts_info.fs3001_f0_cali_data_mode == FS3001_F0_CALI_DATA_CMDLINE_MODE)
+		chosen = of_find_node_by_path("/chosen");
+	ret = fs3001_haptic_init_f0(fs3001, chosen);
+	of_node_put(chosen);
 
 	mutex_unlock(&fs3001->lock);
 	return ret;
 }
 
-void fs3001_interrupt_setup(struct fs3001 *fs3001)
+int fs3001_interrupt_setup(struct fs3001 *fs3001)
 {
 	unsigned char reg_val = 0;
+	int result;
 
 	pr_info("enter\n");
 
 	//INT clear 0xAC
-	fs3001_i2c_read(fs3001, FS3001_INTSTAT1, &reg_val);
+	result = fs3001_i2c_read(fs3001, FS3001_INTSTAT1, &reg_val);
+	if (result < 0)
+		return result;
 	pr_info("reg INTSTAT1=0x%02X\n", reg_val);
 	//INT clear 0xAD
-	fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &reg_val);
+	result = fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &reg_val);
+	if (result < 0)
+		return result;
 	pr_info("reg INTSTAT2=0x%02X\n", reg_val);
 
 	//INTM7	7	RW	1h	Interrupt source request mask - OC
@@ -5434,138 +5121,46 @@ void fs3001_interrupt_setup(struct fs3001 *fs3001)
 	//processing (if the chip is not working properly, just read the status register).
 	//xxxx 20220913: close all INT source
 	//fs3001_i2c_write_bits_1(fs3001, FS3001_INTMASK1,0b00000010,7,0);//enable OC,UV,OV,OTP,DC,VCM, reserved,fault removal
+	return 0;
 }
 
 irqreturn_t fs3001_irq(int irq, void *data)
 {
 	struct fs3001 *fs3001 = data;
-	unsigned char reg_val = 0;
-	unsigned int buf_len = 0;
-	unsigned char DIGSTAT_OPS = 0;
+	u8 faults, events;
+	int result;
 
-#ifdef FS_HAPSTREAM
-	pr_info("enter hapstream_stop_flag=%d\n", fs3001->hapstream_stop_flag);
+	if (READ_ONCE(fs3001->stopping))
+		return IRQ_HANDLED;
 
-	if (fs3001->hapstream_stop_flag == false) {
+	if (!READ_ONCE(fs3001->hapstream_stop_flag)) {
 		return IRQ_HANDLED;
 	}
-#endif
 
 	atomic_set(&fs3001->is_in_rtp_loop, 1);
-	fs3001_i2c_read(fs3001, FS3001_INTSTAT1, &reg_val);
-	if (reg_val != 0) {
-		pr_err("%s:INTSTAT1=0x%02X\n", FSERROR, reg_val);
-	}
-
-	fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &reg_val);
-	sprintf(str, "%s,reg INTSTAT2=0x%02X\n", __func__, reg_val);
-	fs3001_debug_message(fs3001, str);
-	/*
-	if (reg_val & FS3001_INTSTAT2_MASK_B7_DONE)
-	{
-		sprintf(str,"%s,chip playback done\n",__func__);
-		fs3001_debug_message(fs3001,str);
-	}
-*/
-	if (reg_val & FS3001_INTSTAT2_MASK_B1_AE) {
-		sprintf(str, "%s,fs3001 rtp fifo almost empty\n", __func__);
-		fs3001_debug_message(fs3001, str);
-		if (fs3001->rtp_init) {
-			while ((!fs3001_haptic_rtp_get_fifo_afs_0xAF(fs3001)) &&
-			       (fs3001->play_mode == FS3001_HAPTIC_RTP_MODE) &&
-			       !atomic_read(&fs3001->exit_in_rtp_loop)) {
-				mutex_lock(&fs3001->rtp_lock);
-
-				sprintf(str,
-					"%s,fs3001 rtp mode fifo update, cnt=%d\n",
-					__func__, fs3001->rtp_cnt);
-				fs3001_debug_message(fs3001, str);
-
-				if (!fs3001->rtp_container) {
-					pr_err("%s:fs3001->rtp_container is null, break!\n",
-					       FSERROR);
-					mutex_unlock(&fs3001->rtp_lock);
-					break;
-				}
-				//total file len - transfered file len < 1/2 file size
-				if ((fs3001->rtp_container->len -
-				     fs3001->rtp_cnt) <
-				    (fs3001->ram.base_addr >> 2)) {
-					buf_len = fs3001->rtp_container->len -
-						  fs3001->rtp_cnt;
-				} else {
-					if (fs3001->fs3001_debug_enable) {
-						buf_len = fs3001->buf_size;
-					} else {
-						buf_len =
-							fs3001->ram.base_addr >>
-							2;
-					}
-				}
-
-				fs3001->rtp_update_flag = fs3001_i2c_writes(
-					fs3001, FS3001_RTPWDATA,
-					&fs3001->rtp_container
-						 ->data[fs3001->rtp_cnt],
-					buf_len);
-				fs3001->rtp_cnt += buf_len;
-				fs3001_i2c_read(fs3001, FS3001_DIGSTAT,
-						&DIGSTAT_OPS);
-
-				DIGSTAT_OPS = DIGSTAT_OPS >>
-					      4; //get 0x4 high 4 bits(7-4)
-				if ((fs3001->rtp_cnt ==
-				     fs3001->rtp_container->len) ||
-				    ((DIGSTAT_OPS & 0x0f) == 0)) {
-					if (fs3001->rtp_cnt ==
-					    fs3001->rtp_container->len) {
-						pr_info("rtp load completely! DIGSTAT_OPS=%02x fs3001->rtp_cnt=%d\n",
-							DIGSTAT_OPS,
-							fs3001->rtp_cnt);
-					} else {
-						pr_err("%s:rtp load failed!! DIGSTAT_OPS=%02x fs3001->rtp_cnt=%d\n",
-						       FSERROR, DIGSTAT_OPS,
-						       fs3001->rtp_cnt);
-					}
-					fs3001_haptic_raminit(fs3001, false);
-					fs3001_haptic_set_rtp_aei(fs3001,
-								  false);
-					fs3001->rtp_cnt = 0;
-					fs3001->rtp_init = 0;
-					mutex_unlock(&fs3001->rtp_lock);
-					break;
-				}
-				mutex_unlock(&fs3001->rtp_lock);
-			}
-		} else {
-			pr_info("fs3001 rtp init = %d\n", fs3001->rtp_init);
+	/* A single sleepable RTP owner supplies FIFO data, including on no-IRQ
+	 * boards. The IRQ only acknowledges and reports hardware status; it never
+	 * copies data from a shared/freed firmware buffer or takes rtp_lock.
+	 */
+	result = fs3001_i2c_read(fs3001, FS3001_INTSTAT1, &faults);
+	if (result >= 0)
+		result = fs3001_i2c_read(fs3001, FS3001_INTSTAT2, &events);
+	if (result < 0 || faults & GENMASK(7, 2)) {
+		WRITE_ONCE(fs3001->rtp_irq_error, result < 0 ? result : -EIO);
+		if (!READ_ONCE(fs3001->rtp_routine_on)) {
+			atomic_set(&fs3001->exit_in_rtp_loop, 1);
+			queue_work(fs3001->work_queue, READ_ONCE(fs3001->audio_active) ?
+				   &fs3001->haptic_audio.work : &fs3001->long_vibrate_work);
 		}
 	}
-
-	/*
-	if (reg_val & FS3001_INTSTAT2_MASK_B1_AF)
-	{
-		sprintf(str,"%s,fs3001 rtp mode fifo almost full!\n",__func__);
-		fs3001_debug_message(fs3001,str);
-	}
-*/
-
-	if (fs3001->play_mode != FS3001_HAPTIC_RTP_MODE ||
-	    atomic_read(&fs3001->exit_in_rtp_loop)) {
-		fs3001_haptic_set_rtp_aei(fs3001, false);
-	}
-
 	atomic_set(&fs3001->is_in_rtp_loop, 0);
-	wake_up_interruptible(&fs3001->wait_q);
-
-	sprintf(str, "%s,exit\n", __func__);
-	fs3001_debug_message(fs3001, str);
+	wake_up_all(&fs3001->wait_q);
 
 	return IRQ_HANDLED;
 }
 
 //fs3001_check_qualify
-char fs3001_check_qualify(struct fs3001 *fs3001)
+int fs3001_check_qualify(struct fs3001 *fs3001)
 {
 	unsigned char reg = 0;
 	int ret = 0;
@@ -5598,254 +5193,17 @@ char fs3001_check_qualify(struct fs3001 *fs3001)
 //     B£ºIf effect_id>=10, then activate_mode is recorded as FS3001_HAPTIC_ACTIVATE_RTP_MODE
 //     C£ºBoth A and B need to save the duration for effect_id (obtained from DTS) to data[1], data[2]
 //     Finally, use copy_to_user to return the data[] information to effect->u.periodic.custom_data
-int fs3001_haptics_upload_effect(struct input_dev *dev,
-				 struct ff_effect *effect,
-				 struct ff_effect *old)
-{
-	struct fs3001 *fs3001 = input_get_drvdata(dev);
-	s16 data[CUSTOM_DATA_LEN];
-	ktime_t rem;
-	s64 time_us;
-	int ret;
-
-	sprintf(str,
-		"%s,enter effect->type=0x%x,FF_CONSTANT=0x%x,FF_PERIODIC=0x%x\n",
-		__func__, effect->type, FF_CONSTANT, FF_PERIODIC);
-	fs3001_debug_message(fs3001, str);
-
-	if (fs3001->osc_cali_run != 0)
-		return 0;
-
-	if (hrtimer_active(&fs3001->timer)) {
-		rem = hrtimer_get_remaining(&fs3001->timer);
-		time_us = ktime_to_us(rem);
-		pr_info("waiting for playing clear sequence: %lld us\n",
-			time_us);
-		usleep_range(time_us, time_us + 100);
-	}
-
-	//include/uapi/linux/input.h
-	//#define FF_RUMBLE 0x50
-	//#define FF_PERIODIC	0x51
-	//#define FF_CONSTANT	0x52
-	//#define FF_SPRING 0x53
-	//#define FF_FRICTION	0x54
-	//#define FF_DAMPER 0x55
-	//#define FF_INERTIA	0x56
-	//#define FF_RAMP		0x57
-
-	fs3001->effect_type = effect->type;
-
-	sprintf(str, "%s,before mutex_lock(&fs3001->lock)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-
-	mutex_lock(&fs3001->lock);
-
-	sprintf(str, "%s,after mutex_lock(&fs3001->lock)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-
-	while (atomic_read(&fs3001->exit_in_rtp_loop)) {
-		sprintf(str, "%s,goint to waiting rtp  exit\n", __func__);
-		fs3001_debug_message(fs3001, str);
-		mutex_unlock(&fs3001->lock);
-		ret = wait_event_interruptible(
-			fs3001->stop_wait_q,
-			atomic_read(&fs3001->exit_in_rtp_loop) == 0);
-
-		sprintf(str, "%s,wakeup \n", __func__);
-		fs3001_debug_message(fs3001, str);
-
-		if (ret == -ERESTARTSYS) {
-			mutex_unlock(&fs3001->lock);
-			sprintf(str, "%s,%s:wake up by signal return error\n",
-				__func__, FSERROR);
-			fs3001_debug_message(fs3001, str);
-			return ret;
-		}
-		mutex_lock(&fs3001->lock);
-	}
-
-	if (fs3001->effect_type == FF_CONSTANT) {
-		pr_info("effect_type is  FF_CONSTANT! \n");
-		//set duration
-		fs3001->duration = effect->replay.length;
-		fs3001->activate_mode = FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE;
-		fs3001->effect_id = fs3001->dts_info.fs3001_rtp_id_boundary;
-
-	} else if (fs3001->effect_type == FF_PERIODIC) {
-		if (fs3001->effects_count == 0) {
-			mutex_unlock(&fs3001->lock);
-			return -EINVAL;
-		}
-
-		sprintf(str, "%s,effect_type is  FF_PERIODIC! \n", __func__);
-		fs3001_debug_message(fs3001, str);
-		if (copy_from_user(data, effect->u.periodic.custom_data,
-				   sizeof(s16) * CUSTOM_DATA_LEN)) {
-			mutex_unlock(&fs3001->lock);
-			return -EFAULT;
-		}
-
-		fs3001->effect_id =
-			data[0]; //yyyy_get effect_id from data[0] as effect_type is FF_PERIODIC
-		sprintf(str, "%s,fs3001->effect_id =%d \n", __func__,
-			fs3001->effect_id);
-		fs3001_debug_message(fs3001, str);
-
-		//this mapping for effect_id 21
-		if (fs3001->effect_id == 521) {
-			fs3001->effect_id = 21;
-		}
-		fs3001->play.vmax_mv =
-			effect->u.periodic.magnitude; //vmax level
-
-		if (fs3001->effect_id < 0 ||
-		    fs3001->effect_id > fs3001->dts_info.fs3001_rtp_max) {
-			pr_err("%s:effect_id[%d] is out of the range\n",
-			       FSERROR, fs3001->effect_id);
-			mutex_unlock(&fs3001->lock);
-			return 0;
-		}
-
-		if (fs3001->effect_id <
-		    fs3001->dts_info.fs3001_rtp_id_boundary) {
-			fs3001->activate_mode = FS3001_HAPTIC_ACTIVATE_RAM_MODE;
-			sprintf(str,
-				"%s,fs3001->effect_id=%d , fs3001->activate_mode = %d\n",
-				__func__, fs3001->effect_id,
-				fs3001->activate_mode);
-			fs3001_debug_message(fs3001, str);
-			data[1] = fs3001->predefined[fs3001->effect_id]
-					  .play_rate_us /
-				  1000000; //second data
-			data[2] = fs3001->predefined[fs3001->effect_id]
-					  .play_rate_us /
-				  1000; //millisecond data
-			sprintf(str,
-				"%s,fs3001->predefined[fs3001->effect_id].play_rate_us/1000 = %d\n",
-				__func__,
-				fs3001->predefined[fs3001->effect_id]
-						.play_rate_us /
-					1000);
-			fs3001_debug_message(fs3001, str);
-		}
-
-		if (fs3001->effect_id >=
-		    fs3001->dts_info.fs3001_rtp_id_boundary) {
-			fs3001->activate_mode = FS3001_HAPTIC_ACTIVATE_RTP_MODE;
-			sprintf(str,
-				"%s,fs3001->effect_id=%d , fs3001->activate_mode = %d\n",
-				__func__, fs3001->effect_id,
-				fs3001->activate_mode);
-			fs3001_debug_message(fs3001, str);
-			data[1] = fs3001->dts_info
-					  .fs3001_rtp_time[fs3001->effect_id] /
-				  1000; //second data
-/* N6 code for HQ-352720 by p-dongfeiju at 2023/12/11 start */
-			data[2] = fs3001->dts_info.fs3001_rtp_time[fs3001->effect_id] % 1000; //millisecond data
-/* N6 code for HQ-352720 by p-dongfeiju at 2023/12/11 end */
-			sprintf(str, "%s,data[1] = %d data[2] = %d\n", __func__,
-				data[1], data[2]);
-			fs3001_debug_message(fs3001, str);
-		}
-
-		if (copy_to_user(effect->u.periodic.custom_data, data,
-				 sizeof(s16) * CUSTOM_DATA_LEN)) {
-			pr_err("%s:copy_to_user failed\n", FSERROR);
-			mutex_unlock(&fs3001->lock);
-			return -EFAULT;
-		}
-	} else {
-		pr_err("%s:Unsupported effect type: %d\n", FSERROR,
-		       effect->type);
-	}
-	sprintf(str,
-		"%s,before mutex_unlock(&fs3001->lock)     fs3001->effect_type= 0x%x\n",
-		__func__, fs3001->effect_type);
-	fs3001_debug_message(fs3001, str);
-
-	mutex_unlock(&fs3001->lock);
-	sprintf(str, "%s,after unlock,fs3001->effect_type= 0x%x\n", __func__,
-		fs3001->effect_type);
-	fs3001_debug_message(fs3001, str);
-	return 0;
-}
-
-int fs3001_haptics_playback(struct input_dev *dev, int effect_id, int val)
-{
-	struct fs3001 *fs3001 = input_get_drvdata(dev);
-	int rc = 0;
-
-	sprintf(str,
-		"%s,enter: fs3001->effect_id=%d , fs3001->activate_mode = %d, val=%d, duration=%d\n",
-		__func__, fs3001->effect_id, fs3001->activate_mode, val,
-		fs3001->duration);
-	fs3001_debug_message(fs3001, str);
-
-	//for osc calibration
-	if (fs3001->osc_cali_run != 0) {
-		return 0;
-	}
-
-	if (val > 0) {
-		fs3001->state = 1;
-	}
-	if (val <= 0) {
-		fs3001->state = 0;
-	}
-	hrtimer_cancel(&fs3001->timer);
-
-	sprintf(str, "%s,hrtimer_cancel(&fs3001->timer)\n", __func__);
-	fs3001_debug_message(fs3001, str);
-
-	if (fs3001->effect_type == FF_CONSTANT &&
-	    fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_LOOP_MODE) {
-		sprintf(str, "%s,enter ram_loop_mode \n", __func__);
-		fs3001_debug_message(fs3001, str);
-		queue_work(fs3001->work_queue, &fs3001->long_vibrate_work);
-	} else if (fs3001->effect_type == FF_PERIODIC &&
-		   fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RAM_MODE) {
-		sprintf(str, "%s,enter  ram_mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-		queue_work(fs3001->work_queue, &fs3001->long_vibrate_work);
-	} else if (fs3001->effect_type == FF_PERIODIC &&
-		   fs3001->activate_mode == FS3001_HAPTIC_ACTIVATE_RTP_MODE) {
-		sprintf(str, "%s,enter  rtp_mode\n", __func__);
-		fs3001_debug_message(fs3001, str);
-		queue_work(fs3001->work_queue, &fs3001->rtp_work);
-		//if we are in the play mode, force to exit
-		if (val == 0) {
-			atomic_set(&fs3001->exit_in_rtp_loop, 1);
-		}
-	} else {
-		//other mode
-	}
-
-	return rc;
-}
-
-int fs3001_haptics_erase(struct input_dev *dev, int effect_id)
-{
-	struct fs3001 *fs3001 = input_get_drvdata(dev);
-	int rc = 0;
-
-	sprintf(str, "%s, enter\n", __func__);
-	fs3001_debug_message(fs3001, str);
-
-	//for osc calibration
-	if (fs3001->osc_cali_run != 0) {
-		return 0;
-	}
-
-	fs3001->effect_type = 0;
-	fs3001->duration = 0;
-	return rc;
-}
-
 void fs3001_haptics_set_gain_work_routine(struct work_struct *work)
 {
+	char str[300];
 	struct fs3001 *fs3001 =
 		container_of(work, struct fs3001, set_gain_work);
+
+	mutex_lock(&fs3001->lock);
+	if (READ_ONCE(fs3001->stopping) || !READ_ONCE(fs3001->hapstream_stop_flag) ||
+	    READ_ONCE(fs3001->audio_active) || READ_ONCE(fs3001->audio_stopping) ||
+	    !READ_ONCE(fs3001->hardware_ready) || READ_ONCE(fs3001->control_active))
+		goto out;
 
 	sprintf(str, "%s, enter\n", __func__);
 	fs3001_debug_message(fs3001, str);
@@ -5866,13 +5224,7 @@ void fs3001_haptics_set_gain_work_routine(struct work_struct *work)
 		__func__, fs3001->new_gain, fs3001->level);
 	fs3001_debug_message(fs3001, str);
 
-	fs3001_haptic_set_gain(fs3001, fs3001->level);
-}
-
-void fs3001_haptics_set_gain(struct input_dev *dev, u16 gain)
-{
-	struct fs3001 *fs3001 = input_get_drvdata(dev);
-	pr_info("enter set gain=%d\n", gain);
-	fs3001->new_gain = gain;
-	queue_work(fs3001->work_queue, &fs3001->set_gain_work);
+	WRITE_ONCE(fs3001->playback_error, fs3001_haptic_set_gain(fs3001, fs3001->level));
+out:
+	mutex_unlock(&fs3001->lock);
 }

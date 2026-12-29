@@ -10,9 +10,14 @@
 #include <linux/version.h>
 #include <linux/pm_wakeup.h>
 #include <linux/pm_wakeirq.h>
+#include <linux/pm_qos.h>
+#include <linux/rwsem.h>
+#include <linux/interrupt.h>
+#include <linux/leds.h>
 #include <sound/control.h>
 #include <sound/soc.h>
 #include "fshaptic.h"
+#include "fs3001_stream.h"
 #include <linux/timekeeping.h>
 
 //Marco
@@ -76,8 +81,9 @@ typedef struct led_classdev cdev_t;
 #define FS3001_DURATION_TIME_DEFAULT (30)
 
 #define FS3001_RTP_ID_BOUNDARY_DEFAULT (0x00)
-#define FS3001_RTP_MAX_DEFAULT (194)
+#define FS3001_RTP_MAX_DEFAULT (3)
 #define FS3001_RTP_TIME_DEFAULT (20)
+#define FS3001_AUDIO_MAX_PENDING 64
 
 // static int wf_s_repeat[4] = { 1, 2, 4, 8 };
 
@@ -225,6 +231,15 @@ struct fs3001_dts_info {
 	bool is_enabled_powerup_f0_cali;
 };
 
+struct fs3001_ff_effect {
+	bool valid;
+	u16 type;
+	u16 magnitude;
+	u8 mode;
+	unsigned int duration;
+	int waveform;
+};
+
 struct fs3001 {
 	struct regmap *regmap;
 	struct i2c_client *i2c;
@@ -234,11 +249,43 @@ struct fs3001 {
 	struct input_dev *input;
 	struct mutex lock;
 	struct mutex rtp_lock;
+	struct mutex audio_control;
+	bool audio_active;
+	bool audio_stopping;
+	bool control_active;
+	/* Sleepable interface callbacks drain before streaming claims the device.
+	 * Atomic FF producers use producer_lock and never wait on these locks.
+	 */
+	struct rw_semaphore interface_lock;
+	spinlock_t producer_lock;
+	u32 playback_generation;
+	u32 timer_generation;
+	struct fs3001_ff_effect *ff_slots;
+	unsigned int ff_slot_count;
+	struct fs3001_ff_effect ff_request;
+	bool ff_pending;
+	bool led_request;
+	int ff_active_id;
+	int playback_error;
 	struct hrtimer timer;
 	struct work_struct long_vibrate_work;
-	struct work_struct rtp_work;
 	struct work_struct set_gain_work;
 	struct delayed_work ram_work;
+	bool ram_work_ready;
+	bool stopping;
+	bool runtime_ready;
+	bool hardware_ready;
+	bool initializing;
+	int init_error;
+	bool sysfs_registered;
+	bool led_registered;
+	bool input_registered;
+	bool wakeup_enabled;
+	int irq;
+	struct mutex qos_lock;
+	struct pm_qos_request qos_request;
+	unsigned int qos_users;
+	u8 ram_load_attempts;
 	struct delayed_work stop_work;
 	struct fs3001_trig trig[FS3001_TRIG_NUM];
 	struct fs3001_dts_info dts_info;
@@ -249,13 +296,7 @@ struct fs3001 {
 
 	cdev_t vib_dev;
 
-#ifdef FS_HAPSTREAM
-	struct work_struct rtp_hapstream;
-	struct work_struct rtp_irq_hapstream;
-	struct fs3001_container *hapstream_rtp;
-	struct proc_dir_entry *fs_config_proc;
-	struct mmap_buf_format *start_buf;
-#endif
+	struct fs3001_stream *stream;
 	bool hapstream_stop_flag;
 	bool vib_stop_flag;
 
@@ -302,8 +343,9 @@ struct fs3001 {
 	unsigned int vbat;
 	unsigned int offset;
 	unsigned int lra;
-	unsigned int ram_update_flag;
-	unsigned int rtp_update_flag;
+	int ram_update_flag;
+	int rtp_update_flag;
+	int rtp_irq_error;
 	unsigned int osc_cali_data;
 	unsigned int f0_cali_data;
 	unsigned int timeval_flags;
@@ -362,11 +404,14 @@ struct fs3001_container {
 	unsigned char data[];
 };
 
-extern char fs3001_check_qualify(struct fs3001 *fs3001);
+extern int fs3001_check_qualify(struct fs3001 *fs3001);
 extern int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 			   struct device_node *np);
-extern void fs3001_interrupt_setup(struct fs3001 *fs3001);
+extern int fs3001_interrupt_setup(struct fs3001 *fs3001);
 extern int fs3001_vibrator_init(struct fs3001 *fs3001);
+extern int fs3001_vibrator_register(struct fs3001 *fs3001);
+extern void fs3001_vibrator_unregister(struct fs3001 *fs3001);
+extern void fs3001_vibrator_cleanup(struct fs3001 *fs3001);
 extern int fs3001_haptic_init(struct fs3001 *fs3001);
 extern void fs3001_reg_init(struct fs3001 *fs3001);
 extern void fs3001_f0_cali_setting_init(struct fs3001 *fs3001);
@@ -381,5 +426,6 @@ extern int fs3001_haptics_upload_effect(struct input_dev *dev,
 					struct ff_effect *effect,
 					struct ff_effect *old);
 extern void fs3001_haptics_set_gain_work_routine(struct work_struct *work);
+extern u32 fs3001_apply_ff_request(struct fs3001 *fs, bool *enabled, bool *led);
 
 #endif
