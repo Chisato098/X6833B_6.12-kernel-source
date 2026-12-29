@@ -103,6 +103,19 @@ publication failures and removal while an IPI sleeps. Run the positive and guard
 scripts with the matching fixture/client. Neither fixture nor this logger work
 is a complete GPUEB module, physical IPI/firmware or reserved-memory proof.
 
+`gpueb-ipi-table-test.c` compiles actual `gpueb_ipi.c` using the common mailbox
+and IPI ABI headers. It tests real OF scalar/table/name parsing, bounded offsets,
+lookups, all 43 table/name allocation failures, rollback and concurrent init.
+Mailbox, IRQ, IPI registration, mapping and power suppliers REFUSE every call;
+the parser cases must never reach them. It requires `linux,dummy-virt` plus
+`/gpueb-ipi-table-fixture`, and the negative script proves refusal without that
+marker. `gpueb-ipi-table-run.py` creates 125 DT/fault vectors and records exact
+source, fixture, kernel and raw-log hashes. Pass it a new evidence label, the
+matching fixture `.ko` and `--lab` (or set `LAB`). Compile the fixture against an
+immutable copy of `gpueb_ipi.c` and its `gpueb_ipi.h`, `gpueb_helper.h` and
+`ghpm_wrapper.h`, plus the device-module include and mt-plat include directories.
+This is not a full GPUEB link, real mailbox activation or firmware validation.
+
 `usb-meta-test.c` compiles the actual META driver with registration suppressed.
 With `transport=1`, `meta-port-test.sh` additionally uses the original signed
 matching `cdc-acm.ko`, `dummy_hcd.ko` and the static arm64 `meta-io.c` client.

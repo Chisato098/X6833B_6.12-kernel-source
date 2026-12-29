@@ -64,7 +64,10 @@ Source/interface work still needed
   reservation. The actual logger now has bounded ring reads, real copy/poll and
   generation-safe VFS/devres lifetime, validated initialization and a fully
   initialized enable/disable message; separate guarded RAM tests cover its errors
-  and teardown. Full probe-error/remove, mailbox IRQ/protocol, genuine IPI and
+  and teardown. The actual IPI OF parser now validates full tables, channel/name/
+  mailbox/bitfield/slot bounds before publication and unwinds allocation faults;
+  125 guarded DT/fault vectors pass three reloads. Full probe-error/remove,
+  mailbox resource/IRQ/protocol ownership, genuine IPI and
   firmware/power ownership, timesync/raw-pointer clients and firmware
   remain unresolved. Preserve GPU secure-bus protections. See GPUEB PORTING.rst.
 * ``fair.ko``: stock has nine scheduler exports and scene/UID/key-task proc

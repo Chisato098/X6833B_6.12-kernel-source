@@ -66,6 +66,36 @@ during removal. The actual logger fixture has55 matching kernel imports. The
 parent integration separately compiles as an object, not a linked GPUEB module.
 All memory is RAM and no coprocessor or real firmware is run.
 
+Actual IPI table corrections
+-----------------------------
+
+The actual ``gpueb_ipi_table_init`` now returns errno and validates the complete
+OF input before publishing tables or reaching mailbox hardware. Require scalar
+properties with exactly one cell, 1..16 mailboxes, 1..2^20 slots, four-byte slots
+and a timesync mailbox strictly below the mailbox count. Require whole rows,
+equal nonzero send/receive counts <=20 and exactly matching, nonempty, unique
+names within each direction. Channel IDs must form a unique permutation of the
+registered channel range; the common IPI core indexes its arrays with these IDs.
+
+Validate full-width mailbox/option cells BEFORE assigning bitfields. Accumulate
+send and then receive offsets in DT row order with subtraction-based capacity
+checks, before any offset assignment. Oversized message sums are errors, not
+debug messages after truncation. Copy names, unwind all partial allocations,
+publish a complete table with release/acquire ordering and serialize/reject
+repeat initialization. Name lookups reject NULL and distinguish absent/unready
+tables without dereferencing unpublished pointers.
+
+The marked ``gpueb-ipi-table-test.c`` compiles this actual source against the
+real mailbox/IPI ABI headers, uses actual OF properties and faultable RAM
+allocations, and REFUSES any mailbox/IRQ/power/firmware supplier invocation.
+The QEMU matrix passes125 DT/fault vectors,13905 checks per insertion, three
+reloads plus an unmarked-DT guard. All43 table/name allocation failure points
+unwind, and concurrent initialization permits exactly one winner. The fixture
+has33 matching kernel imports. This is parser evidence, NOT mailbox activation,
+timesync correctness, full IPI registration/unwind or physical firmware evidence.
+Its cleanup is test-only with no registered clients. Reproduction runner:
+``x6833b/tests/gpueb-ipi-table-run.py``.
+
 Unresolved -- do not deploy this source
 ---------------------------------------
 
@@ -78,9 +108,10 @@ This continuation deliberately does not introduce devm unmapping beneath live
 clients or pretend the test-only cleanup is safe product removal.
 
 The parent probe currently ignores reserved-memory/IPI init errors. Reorder and
-repair its complete failure/remove path before any real binding. IPI table
-counts, mailbox/pin/slot bounds, bitfields, IRQ ownership and partial registration
-still need porting. Logger safety is now tested separately; the earlier memory
+repair its complete failure/remove path before any real binding. Actual mailbox
+resource extents, IRQ ownership, IPI-core partial registration and teardown still
+need repair; table bounds do not fix these lifetimes. Logger safety is tested
+separately; the earlier memory
 fixture still does not cover logger or mailbox behavior. Actual IPI ownership,
 power/firmware shutdown and physical coherency, gpufreq/secure-bus protocol,
 timesync/hw-voter/GHPM callbacks all remain gates. No complete GPUEB module

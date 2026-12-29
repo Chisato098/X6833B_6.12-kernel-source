@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Actual GPUEB parser and lookup code. No mailbox, IRQ, power or firmware I/O. */
+#include <linux/io.h>
+#include <linux/kthread.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/slab.h>
+#include <linux/soc/mediatek/mtk_tinysys_ipi.h>
+#include "ghpm_wrapper.h"
+
+static unsigned int cases, failures, allocations, live, fail_alloc_at, hardware_calls;
+static void *owned[64];
+module_param(cases, uint, 0444);
+module_param(failures, uint, 0444);
+
+#define CHECK(expr) do { \
+	cases++; \
+	if (!(expr)) { \
+		failures++; \
+		pr_err("GPUEB-IPI-TABLE FAIL line=%d expr=%s\n", __LINE__, #expr); \
+	} \
+} while (0)
+
+static void *record_allocation(void *ptr)
+{
+	unsigned int i;
+
+	if (!ptr)
+		return NULL;
+	for (i = 0; i < ARRAY_SIZE(owned); i++) {
+		if (!owned[i]) {
+			owned[i] = ptr;
+			live++;
+			return ptr;
+		}
+	}
+	CHECK(false);
+	kfree(ptr);
+	return NULL;
+}
+
+static void *ram_calloc(size_t n, size_t size, gfp_t flags)
+{
+	allocations++;
+	if (fail_alloc_at == allocations)
+		return NULL;
+	if (n > 20 || size > 4096) {
+		CHECK(false);
+		return NULL;
+	}
+	return record_allocation(kcalloc(n, size, flags));
+}
+
+static char *ram_strdup(const char *s, gfp_t flags)
+{
+	allocations++;
+	return fail_alloc_at == allocations ? NULL : record_allocation(kstrdup(s, flags));
+}
+
+static void ram_free(const void *ptr)
+{
+	unsigned int i;
+
+	if (!ptr)
+		return;
+	for (i = 0; i < ARRAY_SIZE(owned); i++) {
+		if (owned[i] == ptr) {
+			owned[i] = NULL;
+			live--;
+			kfree(ptr);
+			return;
+		}
+	}
+	CHECK(false);
+}
+
+/* These test-only suppliers REFUSE every invocation; a table test must never
+ * reach them. They cannot register hardware or make an IPI appear to succeed.
+ */
+static int refused_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
+			 unsigned int id)
+{
+	hardware_calls++;
+	return -EOPNOTSUPP;
+}
+
+static int refused_smem(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
+		unsigned int id, void __iomem *base, void __iomem *set, void __iomem *clear,
+		void __iomem *send, void __iomem *recv)
+{
+	hardware_calls++;
+	return -EOPNOTSUPP;
+}
+
+static int refused_register(struct mtk_ipi_device *ipidev, struct platform_device *pdev,
+			    struct mtk_mbox_device *mbdev, unsigned int count)
+{
+	hardware_calls++;
+	return -EOPNOTSUPP;
+}
+
+static int refused_send(struct mtk_ipi_device *ipidev, int id, int opt,
+			void *data, int len, unsigned long timeout)
+{
+	hardware_calls++;
+	return -EOPNOTSUPP;
+}
+
+static int refused_power(enum ghpm_state power, enum mfg0_off_state off,
+			 enum gpueb_low_power_event event)
+{
+	hardware_calls++;
+	return -EOPNOTSUPP;
+}
+
+static void refused_monitor(struct mtk_ipi_device *ipidev)
+{
+	hardware_calls++;
+}
+
+static void __iomem *refused_map(struct device *dev, resource_size_t offset,
+			       resource_size_t size)
+{
+	hardware_calls++;
+	return NULL;
+}
+
+#undef EXPORT_SYMBOL
+#undef EXPORT_SYMBOL_GPL
+#define EXPORT_SYMBOL(name)
+#define EXPORT_SYMBOL_GPL(name)
+#pragma push_macro("kcalloc")
+#undef kcalloc
+#define kcalloc ram_calloc
+#define kstrdup ram_strdup
+#define kfree ram_free
+#define mtk_mbox_probe refused_probe
+#define mtk_smem_init refused_smem
+#define mtk_ipi_device_register refused_register
+#define mtk_ipi_send_compl refused_send
+#define gpueb_ctrl refused_power
+#define ipi_monitor_dump refused_monitor
+#define devm_ioremap refused_map
+#include "gpueb_ipi.c"
+#undef devm_ioremap
+#undef ipi_monitor_dump
+#undef gpueb_ctrl
+#undef mtk_ipi_send_compl
+#undef mtk_ipi_device_register
+#undef mtk_smem_init
+#undef mtk_mbox_probe
+#undef kfree
+#undef kstrdup
+#undef kcalloc
+#pragma pop_macro("kcalloc")
+
+/* Fixture-only release, no IPI core/raw-pointer clients/IRQs were registered. */
+static void clear_fixture(void)
+{
+	unsigned int i;
+
+	smp_store_release(&gpueb_ipi_tables_ready, false);
+	for (i = 0; i < ARRAY_SIZE(gpueb_mbox_pin_send_name); i++) {
+		ram_free(gpueb_mbox_pin_send_name[i]);
+		ram_free(gpueb_mbox_pin_recv_name[i]);
+		gpueb_mbox_pin_send_name[i] = gpueb_mbox_pin_recv_name[i] = NULL;
+	}
+	ram_free(gpueb_mboxdev.info_table);
+	ram_free(gpueb_mboxdev.pin_send_table);
+	ram_free(gpueb_mboxdev.pin_recv_table);
+	memset(&gpueb_mboxdev, 0, sizeof(gpueb_mboxdev));
+	gpueb_mbox_info = NULL;
+	gpueb_mbox_pin_send = NULL;
+	gpueb_mbox_pin_recv = NULL;
+	g_mbox_size = g_slot_size = g_ts_mbox = 0;
+	CHECK(!live);
+}
+
+static void unpublished(void)
+{
+	unsigned int i;
+
+	CHECK(!gpueb_ipi_tables_ready);
+	CHECK(!gpueb_mboxdev.info_table && !gpueb_mboxdev.count);
+	CHECK(!gpueb_mboxdev.pin_send_table && !gpueb_mboxdev.send_count);
+	CHECK(!gpueb_mboxdev.pin_recv_table && !gpueb_mboxdev.recv_count);
+	CHECK(!gpueb_mbox_info && !gpueb_mbox_pin_send && !gpueb_mbox_pin_recv);
+	CHECK(!g_mbox_size && !g_slot_size && !g_ts_mbox);
+	CHECK(!live);
+	CHECK(gpueb_get_send_PIN_ID_by_name("missing") == -ENODEV);
+	CHECK(gpueb_get_recv_PIN_ID_by_name("missing") == -ENODEV);
+	CHECK(gpueb_get_send_PIN_offset_by_name("missing") == -ENODEV);
+	for (i = 0; i < ARRAY_SIZE(gpueb_mbox_pin_send_name); i++) {
+		CHECK(!gpueb_mbox_pin_send_name[i]);
+		CHECK(!gpueb_mbox_pin_recv_name[i]);
+	}
+}
+
+static void published(struct device_node *node)
+{
+	u32 used[16] = { 0 }, row[5], mboxes, size, ts;
+	unsigned int i, j, direction, words, count = gpueb_mboxdev.send_count;
+	const char *name;
+
+	CHECK(!of_property_read_u32(node, "mbox-count", &mboxes));
+	CHECK(!of_property_read_u32(node, "mbox-size", &size));
+	CHECK(!of_property_read_u32(node, "ts-mbox", &ts));
+	CHECK(gpueb_ipi_tables_ready && gpueb_mboxdev.count == mboxes);
+	CHECK(gpueb_mbox_info == gpueb_mboxdev.info_table);
+	CHECK(gpueb_mbox_pin_send == gpueb_mboxdev.pin_send_table);
+	CHECK(gpueb_mbox_pin_recv == gpueb_mboxdev.pin_recv_table);
+	CHECK(gpueb_get_ts_mbox() == ts && get_gpueb_slot_size() == 4);
+	CHECK(g_mbox_size == size && count == gpueb_mboxdev.recv_count);
+	CHECK(live == 3 + 2 * count);
+	for (i = 0; i < mboxes; i++) {
+		CHECK(gpueb_mbox_info[i].id == i);
+		CHECK(gpueb_mbox_info[i].slot == size);
+		CHECK(gpueb_mbox_info[i].irq_num == -1 && !gpueb_mbox_info[i].enable);
+	}
+	for (direction = 0; direction < 2; direction++) {
+		const char *table = direction ? "recv-table" : "send-table";
+		const char *names = direction ? "recv-name-table" : "send-name-table";
+
+		words = direction ? 5 : 3;
+		for (i = 0; i < count; i++) {
+			for (j = 0; j < words; j++)
+				CHECK(!of_property_read_u32_index(node, table, i * words + j, &row[j]));
+			CHECK(!of_property_read_string_index(node, names, i, &name));
+			if (direction) {
+				struct mtk_mbox_pin_recv *pin = &gpueb_mbox_pin_recv[i];
+
+				CHECK(pin->chan_id == row[0] && pin->pin_index == row[0]);
+				CHECK(pin->mbox == row[1] && pin->msg_size == row[2]);
+				CHECK(pin->offset == used[row[1]]);
+				CHECK(pin->recv_opt == row[3] && pin->cb_ctx_opt == row[4]);
+				CHECK(gpueb_mbox_pin_recv_name[i] != name);
+				CHECK(!strcmp(gpueb_mbox_pin_recv_name[i], name));
+				CHECK(gpueb_get_recv_PIN_ID_by_name((char *)name) == row[0]);
+			} else {
+				struct mtk_mbox_pin_send *pin = &gpueb_mbox_pin_send[i];
+
+				CHECK(pin->chan_id == row[0] && pin->pin_index == row[0]);
+				CHECK(pin->mbox == row[1] && pin->msg_size == row[2]);
+				CHECK(pin->offset == used[row[1]]);
+				CHECK(gpueb_mbox_pin_send_name[i] != name);
+				CHECK(!strcmp(gpueb_mbox_pin_send_name[i], name));
+				CHECK(gpueb_get_send_PIN_ID_by_name((char *)name) == row[0]);
+				CHECK(gpueb_get_send_PIN_offset_by_name((char *)name) == used[row[1]]);
+			}
+			used[row[1]] += row[2];
+		}
+	}
+	CHECK(gpueb_get_send_PIN_ID_by_name("missing") == -ENOENT);
+	CHECK(gpueb_get_recv_PIN_ID_by_name("missing") == -ENOENT);
+	CHECK(gpueb_get_send_PIN_offset_by_name("missing") == -ENOENT);
+}
+
+struct parser_thread {
+	struct platform_device *pdev;
+	struct completion *start;
+	struct completion done;
+	int result;
+};
+
+static int parse_thread(void *data)
+{
+	struct parser_thread *thread = data;
+
+	wait_for_completion(thread->start);
+	thread->result = gpueb_ipi_table_init(thread->pdev);
+	complete(&thread->done);
+	/* Keep task_struct and module text alive until the owner joins us. */
+	while (!kthread_should_stop()) {
+		set_current_state(TASK_INTERRUPTIBLE);
+		if (!kthread_should_stop())
+			schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+	return 0;
+}
+
+static void parallel_init(struct platform_device *pdev)
+{
+	DECLARE_COMPLETION_ONSTACK(start);
+	struct parser_thread args[2];
+	struct task_struct *threads[2];
+	unsigned int i, made = 0;
+
+	for (i = 0; i < 2; i++) {
+		args[i].pdev = pdev;
+		args[i].start = &start;
+		init_completion(&args[i].done);
+		threads[i] = kthread_run(parse_thread, &args[i], "gpueb-table-test");
+		CHECK(!IS_ERR(threads[i]));
+		if (IS_ERR(threads[i]))
+			break;
+		made++;
+	}
+	complete_all(&start);
+	for (i = 0; i < made; i++) {
+		wait_for_completion(&args[i].done);
+		kthread_stop(threads[i]);
+	}
+	if (made == 2)
+		CHECK((args[0].result == 0 && args[1].result == -EBUSY) ||
+		      (args[1].result == 0 && args[0].result == -EBUSY));
+	if (gpueb_ipi_tables_ready)
+		published(pdev->dev.of_node);
+	clear_fixture();
+}
+
+static int __init gpueb_ipi_table_test_init(void)
+{
+	struct device_node *marker, *node;
+	struct platform_device *pdev;
+	const char *model;
+	u32 expected;
+	unsigned int nodes = 0, before;
+	int ret;
+
+	marker = of_find_node_by_path("/gpueb-ipi-table-fixture");
+	if (!marker)
+		return -ENODEV;
+	if (of_property_read_string(of_root, "model", &model) || strcmp(model, "linux,dummy-virt")) {
+		of_node_put(marker);
+		return -ENODEV;
+	}
+	pdev = platform_device_alloc("gpueb-ipi-table-ram-only", -1);
+	if (!pdev) {
+		of_node_put(marker);
+		return -ENOMEM;
+	}
+	CHECK(gpueb_ipi_table_init(NULL) == -EINVAL);
+	CHECK(gpueb_ipi_init(NULL) == -EINVAL);
+	CHECK(gpueb_ipi_table_init(pdev) == -EINVAL);
+	CHECK(gpueb_get_send_PIN_ID_by_name(NULL) == -EINVAL);
+	CHECK(gpueb_get_recv_PIN_ID_by_name(NULL) == -EINVAL);
+	CHECK(gpueb_get_send_PIN_offset_by_name(NULL) == -EINVAL);
+	unpublished();
+	for_each_child_of_node(marker, node) {
+		nodes++;
+		allocations = fail_alloc_at = 0;
+		of_property_read_u32(node, "test,fail-allocation", &fail_alloc_at);
+		if (of_property_read_u32(node, "test,expected-error", &expected)) {
+			CHECK(false);
+			continue;
+		}
+		pdev->dev.of_node = node;
+		ret = gpueb_ipi_table_init(pdev);
+		if (ret != (int)expected)
+			pr_err("GPUEB-IPI-TABLE case=%pOF ret=%d expected=%d\n", node, ret, (int)expected);
+		CHECK(ret == (int)expected);
+		if (!ret) {
+			published(node);
+			before = allocations;
+			CHECK(gpueb_ipi_table_init(pdev) == -EBUSY);
+			CHECK(gpueb_ipi_init(pdev) == -EBUSY);
+			CHECK(allocations == before);
+		} else {
+			unpublished();
+			if (fail_alloc_at)
+				CHECK(allocations == fail_alloc_at);
+			else
+				CHECK(!allocations);
+			allocations = 0;
+			CHECK(gpueb_ipi_init(pdev) == (int)expected);
+			unpublished();
+		}
+		CHECK(!hardware_calls);
+		clear_fixture();
+		if (!ret && of_property_read_bool(node, "test,parallel")) {
+			allocations = 0;
+			parallel_init(pdev);
+		}
+	}
+	pdev->dev.of_node = NULL;
+	platform_device_put(pdev);
+	of_node_put(marker);
+	CHECK(nodes >= 50);
+	CHECK(!hardware_calls);
+	pr_info("GPUEB-IPI-TABLE done nodes=%u cases=%u failures=%u\n", nodes, cases, failures);
+	return failures ? -EINVAL : 0;
+}
+
+static void __exit gpueb_ipi_table_test_exit(void)
+{
+}
+
+module_init(gpueb_ipi_table_test_init);
+module_exit(gpueb_ipi_table_test_exit);
+MODULE_LICENSE("GPL");
