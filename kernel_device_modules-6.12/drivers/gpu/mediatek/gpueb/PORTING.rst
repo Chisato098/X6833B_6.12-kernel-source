@@ -87,14 +87,38 @@ tables without dereferencing unpublished pointers.
 
 The marked ``gpueb-ipi-table-test.c`` compiles this actual source against the
 real mailbox/IPI ABI headers, uses actual OF properties and faultable RAM
-allocations, and REFUSES any mailbox/IRQ/power/firmware supplier invocation.
-The QEMU matrix passes125 DT/fault vectors,13905 checks per insertion, three
-reloads plus an unmarked-DT guard. All43 table/name allocation failure points
+allocations, and REFUSES any supplier invocation during parser tests.
+The initial QEMU matrix passes 125 DT/fault vectors, 13905 checks per insertion,
+three reloads plus an unmarked-DT guard. All 43 table/name allocation failure points
 unwind, and concurrent initialization permits exactly one winner. The fixture
-has33 matching kernel imports. This is parser evidence, NOT mailbox activation,
+has 33 matching kernel imports. This is parser evidence, NOT mailbox activation,
 timesync correctness, full IPI registration/unwind or physical firmware evidence.
 Its cleanup is test-only with no registered clients. Reproduction runner:
 ``x6833b/tests/gpueb-ipi-table-run.py``.
+
+IPI call-wrapper corrections
+-----------------------------
+
+``mtk_ipi_send_compl_to_gpueb`` now rejects unpublished/unregistered channel
+tables, invalid signed IDs/options/lengths, missing send/receive pins and absent
+receive buffers before acquiring power or entering the common core. Preserve the
+common-core ``len == 0`` full-message convention. Refuse WAIT calls in atomic or
+IRQ-disabled context instead of reaching the common core's BUG path; POLLING
+retains its atomic calling convention.
+
+After a successful power acquire, always attempt release even when send/ACK
+fails. Retain the first send error if cleanup also fails, and return the release
+error when sending succeeded. The wrapper does not invent successful hardware
+results or assume that a failed acquire can safely be balanced: partial-acquire
+recovery and the real GHPM provider's ownership are still outstanding gates.
+
+The extended v2 fixture scripts power/send outcomes ONLY in its wrapper tests.
+It covers both options, malformed requests, context refusal, zero/full message
+lengths, positive and negative provider errors, and exact acquire/send/release
+order. No common IPI-core registration or physical power operation occurs. The
+completed matrix passes 16991 checks per insertion, three reloads and the guard;
+the fixture has 37 matching imports. After a server restart, exact-source and
+raw-log readback recovered this completed result without rerunning the matrix.
 
 Unresolved -- do not deploy this source
 ---------------------------------------

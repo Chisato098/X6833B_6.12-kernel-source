@@ -8,9 +8,15 @@
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
 #include "ghpm_wrapper.h"
+#include "gpueb_ipi.h"
 
 static unsigned int cases, failures, allocations, live, fail_alloc_at, hardware_calls;
 static void *owned[64];
+static bool scripted_call;
+static int on_result, send_result, off_result, wanted_len, wanted_opt;
+static unsigned int call_steps;
+static char call_order[4];
+static u32 call_payload[8];
 module_param(cases, uint, 0444);
 module_param(failures, uint, 0444);
 
@@ -75,8 +81,9 @@ static void ram_free(const void *ptr)
 	CHECK(false);
 }
 
-/* These test-only suppliers REFUSE every invocation; a table test must never
- * reach them. They cannot register hardware or make an IPI appear to succeed.
+/* Parser tests must never reach suppliers. The separate wrapper test scripts
+ * send/power results in RAM only, without claiming common-core/firmware evidence.
+ * Mailbox/registration/MMIO suppliers always refuse every invocation.
  */
 static int refused_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
 			 unsigned int id)
@@ -103,6 +110,15 @@ static int refused_register(struct mtk_ipi_device *ipidev, struct platform_devic
 static int refused_send(struct mtk_ipi_device *ipidev, int id, int opt,
 			void *data, int len, unsigned long timeout)
 {
+	if (scripted_call) {
+		CHECK(ipidev == get_gpueb_ipidev());
+		CHECK(id == 0 && opt == wanted_opt && len == wanted_len);
+		CHECK(data == call_payload && timeout == 123);
+		CHECK(call_steps < sizeof(call_order));
+		if (call_steps < sizeof(call_order))
+			call_order[call_steps++] = 'S';
+		return send_result;
+	}
 	hardware_calls++;
 	return -EOPNOTSUPP;
 }
@@ -110,6 +126,15 @@ static int refused_send(struct mtk_ipi_device *ipidev, int id, int opt,
 static int refused_power(enum ghpm_state power, enum mfg0_off_state off,
 			 enum gpueb_low_power_event event)
 {
+	if (scripted_call) {
+		CHECK(off == MFG1_OFF);
+		CHECK((power == GHPM_ON && event == SUSPEND_POWER_ON) ||
+		      (power == GHPM_OFF && event == SUSPEND_POWER_OFF));
+		CHECK(call_steps < sizeof(call_order));
+		if (call_steps < sizeof(call_order))
+			call_order[call_steps++] = power == GHPM_ON ? 'O' : 'F';
+		return power == GHPM_ON ? on_result : off_result;
+	}
 	hardware_calls++;
 	return -EOPNOTSUPP;
 }
@@ -310,6 +335,117 @@ static void parallel_init(struct platform_device *pdev)
 	clear_fixture();
 }
 
+static void start_call(int on, int send, int off, int opt, int len)
+{
+	on_result = on;
+	send_result = send;
+	off_result = off;
+	wanted_opt = opt;
+	wanted_len = len;
+	call_steps = 0;
+	memset(call_order, 0, sizeof(call_order));
+}
+
+static int send_call(int id, int opt, void *data, int len)
+{
+	return mtk_ipi_send_compl_to_gpueb(id, opt, data, len, 123);
+}
+
+static void wrapper_tests(void)
+{
+	static struct mtk_ipi_chan_table channels[20];
+	static const int on_status[] = { 0, -EIO, GHPM_ERR, GHPM_PWR_STATE_ERR };
+	static const int send_status[] = { 0, IPI_DEV_ILLEGAL, IPI_DUPLEX, IPI_UNAVAILABLE,
+		IPI_NO_MSGBUF, IPI_NO_MEMORY, IPI_PIN_BUSY, IPI_COMPL_TIMEOUT,
+		IPI_PRE_CB_FAIL, IPI_POST_CB_FAIL, IPI_FAKE_SIGNAL, IPI_RPMSG_ERR, 1, INT_MAX, INT_MIN };
+	static const int off_status[] = { 0, -EREMOTEIO, GHPM_ERR };
+	struct mtk_mbox_pin_send *send;
+	struct mtk_mbox_pin_recv *recv;
+	unsigned long flags;
+	unsigned int i, j, k, opt;
+	int ret;
+
+	/* Only model the common core's published channel associations. No RPMSG
+	 * devices, IRQs or real power/firmware are registered by this fixture.
+	 */
+	memset(channels, 0, sizeof(channels));
+	for (i = 0; i < gpueb_mboxdev.send_count; i++)
+		channels[gpueb_mbox_pin_send[i].chan_id].pin_send = &gpueb_mbox_pin_send[i];
+	for (i = 0; i < gpueb_mboxdev.recv_count; i++) {
+		channels[gpueb_mbox_pin_recv[i].chan_id].pin_recv = &gpueb_mbox_pin_recv[i];
+		gpueb_mbox_pin_recv[i].pin_buf = call_payload;
+	}
+	scripted_call = true;
+	start_call(0, 0, 0, IPI_SEND_WAIT, 1);
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, 1) == -ENODEV);
+	gpueb_ipidev.ipi_inited = 1;
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, 1) == -ENODEV);
+	gpueb_ipidev.table = channels;
+	smp_store_release(&gpueb_ipi_tables_ready, false);
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, 1) == -ENODEV);
+	smp_store_release(&gpueb_ipi_tables_ready, true);
+	CHECK(send_call(-1, IPI_SEND_WAIT, call_payload, 1) == -EINVAL);
+	CHECK(send_call(INT_MIN, IPI_SEND_WAIT, call_payload, 1) == -EINVAL);
+	for (i = gpueb_mboxdev.send_count; i <= 255; i++)
+		CHECK(send_call(i, IPI_SEND_WAIT, call_payload, 1) == -EINVAL);
+	CHECK(send_call(INT_MAX, IPI_SEND_WAIT, call_payload, 1) == -EINVAL);
+	CHECK(send_call(0, -1, call_payload, 1) == -EINVAL);
+	CHECK(send_call(0, 2, call_payload, 1) == -EINVAL);
+	CHECK(send_call(0, IPI_SEND_WAIT, NULL, 1) == -EINVAL);
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, -1) == -EINVAL);
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, INT_MIN) == -EINVAL);
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, INT_MAX) == IPI_NO_MEMORY);
+	send = channels[0].pin_send;
+	recv = channels[0].pin_recv;
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, send->msg_size + 1) == IPI_NO_MEMORY);
+	channels[0].pin_send = NULL;
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, 1) == IPI_UNAVAILABLE);
+	channels[0].pin_send = send;
+	channels[0].pin_recv = NULL;
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, 1) == IPI_UNAVAILABLE);
+	channels[0].pin_recv = recv;
+	recv->pin_buf = NULL;
+	CHECK(send_call(0, IPI_SEND_WAIT, call_payload, 1) == IPI_NO_MSGBUF);
+	recv->pin_buf = call_payload;
+	preempt_disable();
+	ret = send_call(0, IPI_SEND_WAIT, call_payload, 1);
+	preempt_enable();
+	CHECK(ret == -EWOULDBLOCK);
+	local_irq_save(flags);
+	ret = send_call(0, IPI_SEND_WAIT, call_payload, 1);
+	local_irq_restore(flags);
+	CHECK(ret == -EWOULDBLOCK);
+	CHECK(!call_steps);
+
+	for (opt = IPI_SEND_WAIT; opt <= IPI_SEND_POLLING; opt++) {
+		for (i = 0; i < ARRAY_SIZE(on_status); i++) {
+			for (j = 0; j < ARRAY_SIZE(send_status); j++) {
+				for (k = 0; k < ARRAY_SIZE(off_status); k++) {
+					start_call(on_status[i], send_status[j], off_status[k], opt, 1);
+					ret = send_call(0, opt, call_payload, 1);
+					CHECK(ret == (on_status[i] ? on_status[i] :
+					      send_status[j] ? send_status[j] : off_status[k]));
+					CHECK(call_steps == (on_status[i] ? 1 : 3));
+					CHECK(!memcmp(call_order, on_status[i] ? "O" : "OSF", call_steps));
+				}
+			}
+		}
+	}
+	start_call(0, 0, 0, IPI_SEND_POLLING, 0);
+	local_irq_save(flags);
+	ret = send_call(0, IPI_SEND_POLLING, call_payload, 0);
+	local_irq_restore(flags);
+	CHECK(!ret && call_steps == 3 && !memcmp(call_order, "OSF", 3));
+	start_call(0, 0, 0, IPI_SEND_WAIT, send->msg_size);
+	CHECK(!send_call(0, IPI_SEND_WAIT, call_payload, send->msg_size));
+	CHECK(call_steps == 3 && !memcmp(call_order, "OSF", 3));
+	scripted_call = false;
+	gpueb_ipidev.ipi_inited = 0;
+	gpueb_ipidev.table = NULL;
+	for (i = 0; i < gpueb_mboxdev.recv_count; i++)
+		gpueb_mbox_pin_recv[i].pin_buf = NULL;
+}
+
 static int __init gpueb_ipi_table_test_init(void)
 {
 	struct device_node *marker, *node;
@@ -368,6 +504,8 @@ static int __init gpueb_ipi_table_test_init(void)
 			unpublished();
 		}
 		CHECK(!hardware_calls);
+		if (!ret && of_property_read_bool(node, "test,wrapper"))
+			wrapper_tests();
 		clear_fixture();
 		if (!ret && of_property_read_bool(node, "test,parallel")) {
 			allocations = 0;

@@ -12,6 +12,7 @@
 #include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
+#include <linux/interrupt.h>
 #include <linux/proc_fs.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
@@ -480,9 +481,33 @@ EXPORT_SYMBOL_GPL(gpueb_clr_mbox1_irq);
 
 int mtk_ipi_send_compl_to_gpueb(int ipi_id, int opt, void *data, int len, unsigned long timeout)
 {
-	int ret;
+	struct mtk_ipi_chan_table *channel;
+	int ret, off_ret;
 
 	gpueb_log_d(GHPM_TAG, "ENTRY, ipi_id=%d", ipi_id);
+
+	/* The common IPI core indexes table[ipi_id] before checking the pin. Do
+	 * not power up or enter it with an invalid request. This does not replace
+	 * the parent's still-required registration/unbind lifetime exclusion.
+	 */
+	if (!smp_load_acquire(&gpueb_ipi_tables_ready) ||
+	    !READ_ONCE(gpueb_ipidev.ipi_inited) || !gpueb_ipidev.table)
+		return -ENODEV;
+	if (ipi_id < 0 || ipi_id >= gpueb_mboxdev.send_count || !data || len < 0 ||
+	    (opt != IPI_SEND_WAIT && opt != IPI_SEND_POLLING))
+		return -EINVAL;
+	channel = &gpueb_ipidev.table[ipi_id];
+	if (!channel->pin_send || !channel->pin_recv)
+		return IPI_UNAVAILABLE;
+	if (!channel->pin_recv->pin_buf)
+		return IPI_NO_MSGBUF;
+	if (len > channel->pin_send->msg_size)
+		return IPI_NO_MEMORY;
+	/* Preserve len == 0 (the common core sends the configured full message).
+	 * WAIT would BUG in the common core if invoked in atomic context.
+	 */
+	if (opt == IPI_SEND_WAIT && (in_atomic() || irqs_disabled()))
+		return -EWOULDBLOCK;
 
 	/* On mfg0 and gpueb */
 	ret = gpueb_ctrl(GHPM_ON, MFG1_OFF, SUSPEND_POWER_ON);
@@ -494,21 +519,18 @@ int mtk_ipi_send_compl_to_gpueb(int ipi_id, int opt, void *data, int len, unsign
 	gpueb_log_d(GHPM_TAG, "gpueb ctrl on finish and ready to mtk_ipi_send_compl");
 
 	ret = mtk_ipi_send_compl(get_gpueb_ipidev(), ipi_id, opt, data, len, timeout);
-	if (unlikely(ret != IPI_ACTION_DONE)) {
+	if (unlikely(ret != IPI_ACTION_DONE))
 		gpueb_log_e(GHPM_TAG, "[ABORT] fail to send IPI: ipi_id=%d ret=%d", ipi_id, ret);
-		return ret;
-	}
-	gpueb_log_d(GHPM_TAG, "mtk_ipi_send_compl success\n");
 
-	/* Off mfg0 and gpueb */
-	ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
-	if (ret) {
-		gpueb_log_e(GHPM_TAG, "gpueb off fail, return value=%d\n", ret);
-		return ret;
-	}
+	/* Balance a successful acquire even when send/ACK fails. Do not replace
+	 * the original send error with cleanup success (or a second failure).
+	 */
+	off_ret = gpueb_ctrl(GHPM_OFF, MFG1_OFF, SUSPEND_POWER_OFF);
+	if (off_ret)
+		gpueb_log_e(GHPM_TAG, "gpueb off fail, return value=%d\n", off_ret);
 
 	gpueb_log_d(GHPM_TAG, "Exit, ipi_id=%d\n", ipi_id);
 
-	return ret;
+	return ret ? ret : off_ret;
 }
 EXPORT_SYMBOL(mtk_ipi_send_compl_to_gpueb);

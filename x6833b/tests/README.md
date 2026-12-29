@@ -106,8 +106,10 @@ is a complete GPUEB module, physical IPI/firmware or reserved-memory proof.
 `gpueb-ipi-table-test.c` compiles actual `gpueb_ipi.c` using the common mailbox
 and IPI ABI headers. It tests real OF scalar/table/name parsing, bounded offsets,
 lookups, all 43 table/name allocation failures, rollback and concurrent init.
-Mailbox, IRQ, IPI registration, mapping and power suppliers REFUSE every call;
-the parser cases must never reach them. It requires `linux,dummy-virt` plus
+Mailbox, IRQ, IPI registration and mapping suppliers REFUSE every call. Power
+and send suppliers also refuse calls during parser cases; a separate wrapper
+test scripts their statuses in RAM to check context/argument validation and
+balanced acquire/send/release on failures. It requires `linux,dummy-virt` plus
 `/gpueb-ipi-table-fixture`, and the negative script proves refusal without that
 marker. `gpueb-ipi-table-run.py` creates 125 DT/fault vectors and records exact
 source, fixture, kernel and raw-log hashes. Pass it a new evidence label, the

@@ -24,13 +24,13 @@ def vectors():
             'send-name-table': ['SEND-1', 'SEND-0'], 'recv-name-table': ['RECV-0', 'RECV-1']}
     rows = []
 
-    def case(label, error=0, changes=None, omit=(), fail=0, parallel=False):
+    def case(label, error=0, changes=None, omit=(), fail=0, parallel=False, wrapper=False):
         properties = deepcopy(base)
         properties.update(changes or {})
         for key in omit:
             del properties[key]
         rows.append({'label': label, 'properties': properties, 'error': error,
-                     'fail': fail, 'parallel': parallel})
+                     'fail': fail, 'parallel': parallel, 'wrapper': wrapper})
 
     case('permuted', parallel=True)
     for key in base:
@@ -87,7 +87,7 @@ def vectors():
         'mbox-count': [1], 'ts-mbox': [0], 'mbox-size': [1 << 20],
         'send-table': [0, 0, (1 << 20) - 1], 'recv-table': [0, 0, 1, 1, 1],
         'send-name-table': ['SEND'], 'recv-name-table': ['RECV']})
-    case('good-after-failures')
+    case('good-after-failures', wrapper=True)
     return rows
 
 
@@ -143,6 +143,8 @@ def main():
                     nodes.append(f'test,fail-allocation = <{row["fail"]}>;')
                 if row['parallel']:
                     nodes.append('test,parallel;')
+                if row['wrapper']:
+                    nodes.append('test,wrapper;')
                 nodes.append('};')
             nodes.append('};')
             end = dts.rfind('};')
@@ -180,7 +182,7 @@ def main():
         results = dict(pool.map(run, (False, True)))
     assert hashes == {str(p.relative_to(src)): sha(p) for p in sources}
     (root / 'result.json').write_text(json.dumps({
-        'purpose': 'Actual GPUEB IPI OF parser, allocation faults, lookups and concurrent init; NO mailbox/IRQ/firmware execution.',
+        'purpose': 'Actual GPUEB IPI parser/lookup/concurrent init and actual call wrapper with RAM-scripted send/power outcomes; NO mailbox/IRQ/firmware execution.',
         'source_sha256': hashes, 'fixture_sha256': sha(fixture), 'build_sha256': sha(fixture.with_name('build.json')),
         'kernel_sha256': sha(lab / 'work/x6833b-v3b/Image'), 'dt_cases': len(rows),
         'results': results, 'result': 0, 'complete_gpueb_module': False, 'physical_validation': False,
