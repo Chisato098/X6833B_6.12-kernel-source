@@ -15,6 +15,32 @@
 
 static struct class *charger_algorithm_class;
 
+/* Private operation lifetime domain: public layout/CRCs remain unchanged.
+ * Unregister drains sleeping callbacks before provider data/module teardown.
+ */
+struct algorithm_entry {
+	struct chg_alg_device algorithm;
+	struct srcu_struct calls;
+};
+static struct algorithm_entry *to_algorithm_entry(struct chg_alg_device *algorithm)
+{
+	return container_of(algorithm, struct algorithm_entry, algorithm);
+}
+#define ALGORITHM_CALL(device, method, ...) ({ \
+	struct chg_alg_device *algorithm = (device); \
+	int result = -EOPNOTSUPP; \
+	if (algorithm) { \
+		struct srcu_struct *calls = &to_algorithm_entry(algorithm)->calls; \
+		const struct chg_alg_ops *operations; \
+		int index = srcu_read_lock(calls); \
+		operations = READ_ONCE(algorithm->ops); \
+		if (!operations) result = -ENODEV; \
+		else if (operations->method) result = operations->method(algorithm, ##__VA_ARGS__); \
+		srcu_read_unlock(calls, index); \
+	} \
+	result; \
+})
+
 static const char *const chg_alg_notify_evt_name[EVT_MAX] = {
 	[EVT_PLUG_IN] = "EVT_PLUG_IN",
 	[EVT_PLUG_OUT] = "EVT_PLUG_OUT",
@@ -40,111 +66,74 @@ static void chg_alg_device_release(struct device *dev)
 {
 	struct chg_alg_device *chg_dev = to_chg_alg_dev(dev);
 
-	kfree(chg_dev);
+	struct algorithm_entry *entry = to_algorithm_entry(chg_dev);
+
+	cleanup_srcu_struct(&entry->calls);
+	srcu_cleanup_notifier_head(&chg_dev->evt_nh);
+	kfree(entry);
 }
 
 int chg_alg_init_algo(struct chg_alg_device *alg_dev)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->init_algo)
-		return alg_dev->ops->init_algo(alg_dev);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, init_algo);
 }
 EXPORT_SYMBOL(chg_alg_init_algo);
 
 int chg_alg_is_algo_ready(struct chg_alg_device *alg_dev)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->is_algo_ready)
-		return alg_dev->ops->is_algo_ready(alg_dev);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, is_algo_ready);
 }
 EXPORT_SYMBOL(chg_alg_is_algo_ready);
 
 int chg_alg_is_algo_running(struct chg_alg_device *alg_dev)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->is_algo_running)
-		return alg_dev->ops->is_algo_running(alg_dev);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, is_algo_running);
 }
 EXPORT_SYMBOL(chg_alg_is_algo_running);
 
 int chg_alg_start_algo(struct chg_alg_device *alg_dev)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->start_algo)
-		return alg_dev->ops->start_algo(alg_dev);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, start_algo);
 }
 EXPORT_SYMBOL(chg_alg_start_algo);
 
 int chg_alg_get_prop(struct chg_alg_device *alg_dev,
 	enum chg_alg_props s, int *value)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->get_prop)
-		return alg_dev->ops->get_prop(alg_dev, s, value);
-
-	return -EOPNOTSUPP;
+	return value ? ALGORITHM_CALL(alg_dev, get_prop, s, value) : -EINVAL;
 }
 EXPORT_SYMBOL(chg_alg_get_prop);
 
 int chg_alg_set_prop(struct chg_alg_device *alg_dev,
 	enum chg_alg_props s, int value)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->set_prop)
-		return alg_dev->ops->set_prop(alg_dev, s, value);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, set_prop, s, value);
 }
 EXPORT_SYMBOL(chg_alg_set_prop);
 
 int chg_alg_plugout_reset(struct chg_alg_device *alg_dev)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->plugout_reset)
-		return alg_dev->ops->plugout_reset(alg_dev);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, plugout_reset);
 }
 EXPORT_SYMBOL(chg_alg_plugout_reset);
 
 int chg_alg_stop_algo(struct chg_alg_device *alg_dev)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->stop_algo)
-		return alg_dev->ops->stop_algo(alg_dev);
-
-	return -EOPNOTSUPP;
+	return ALGORITHM_CALL(alg_dev, stop_algo);
 }
 EXPORT_SYMBOL(chg_alg_stop_algo);
 
 int chg_alg_notifier_call(struct chg_alg_device *alg_dev,
 	struct chg_alg_notify *notify)
 {
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->notifier_call)
-		return alg_dev->ops->notifier_call(alg_dev, notify);
-
-	return -EOPNOTSUPP;
+	return notify ? ALGORITHM_CALL(alg_dev, notifier_call, notify) : -EINVAL;
 }
 EXPORT_SYMBOL(chg_alg_notifier_call);
 
 int chg_alg_set_current_limit(struct chg_alg_device *alg_dev,
 	struct chg_limit_setting *setting)
 {
-	pr_notice("%s\n", __func__);
-	if (alg_dev != NULL && alg_dev->ops != NULL &&
-	    alg_dev->ops->set_current_limit)
-		return alg_dev->ops->set_current_limit(alg_dev, setting);
-
-	return -EOPNOTSUPP;
+	return setting ? ALGORITHM_CALL(alg_dev, set_current_limit, setting) : -EINVAL;
 }
 EXPORT_SYMBOL(chg_alg_set_current_limit);
 
@@ -192,6 +181,8 @@ int register_chg_alg_notifier(struct chg_alg_device *alg_dev,
 {
 	int ret;
 
+	if (!alg_dev || !nb)
+		return -EINVAL;
 	ret = srcu_notifier_chain_register(&alg_dev->evt_nh, nb);
 	return ret;
 }
@@ -200,6 +191,8 @@ EXPORT_SYMBOL(register_chg_alg_notifier);
 int unregister_chg_alg_notifier(struct chg_alg_device *alg_dev,
 				struct notifier_block *nb)
 {
+	if (!alg_dev || !nb)
+		return -EINVAL;
 	return srcu_notifier_chain_unregister(&alg_dev->evt_nh, nb);
 }
 EXPORT_SYMBOL(unregister_chg_alg_notifier);
@@ -222,15 +215,20 @@ struct chg_alg_device *chg_alg_device_register(const char *name,
 		const struct chg_alg_properties *props)
 {
 	struct chg_alg_device *chg_dev;
+	struct algorithm_entry *entry;
 	static struct lock_class_key key;
 	struct srcu_notifier_head *head;
 	int rc;
-	char *algo_name = NULL;
 
+	if (!name || !*name || strchr(name, '/') || !ops)
+		return ERR_PTR(-EINVAL);
 	pr_debug("%s: name=%s\n", __func__, name);
-	chg_dev = kzalloc(sizeof(*chg_dev), GFP_KERNEL);
-	if (!chg_dev)
+	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
+	if (!entry)
 		return ERR_PTR(-ENOMEM);
+	rc = init_srcu_struct(&entry->calls);
+	if (rc) { kfree(entry); return ERR_PTR(rc); }
+	chg_dev = &entry->algorithm;
 
 	head = &chg_dev->evt_nh;
 	srcu_init_notifier_head(head);
@@ -240,22 +238,23 @@ struct chg_alg_device *chg_alg_device_register(const char *name,
 	chg_dev->dev.class = charger_algorithm_class;
 	chg_dev->dev.parent = parent;
 	chg_dev->dev.release = chg_alg_device_release;
-	algo_name = kasprintf(GFP_KERNEL, "%s", name);
-	dev_set_name(&chg_dev->dev, "%s", algo_name);
+	device_initialize(&chg_dev->dev);
 	dev_set_drvdata(&chg_dev->dev, devdata);
-	kfree(algo_name);
+	chg_dev->driver_data = devdata;
 
 	/* Copy properties */
 	if (props) {
 		memcpy(&chg_dev->props, props,
 		       sizeof(struct chg_alg_properties));
 	}
-	rc = device_register(&chg_dev->dev);
+	WRITE_ONCE(chg_dev->ops, ops);
+	rc = dev_set_name(&chg_dev->dev, "%s", name);
+	if (!rc)
+		rc = device_add(&chg_dev->dev);
 	if (rc) {
-		kfree(chg_dev);
+		put_device(&chg_dev->dev);
 		return ERR_PTR(rc);
 	}
-	chg_dev->ops = ops;
 	return chg_dev;
 }
 EXPORT_SYMBOL(chg_alg_device_register);
@@ -274,8 +273,9 @@ void chg_alg_device_unregister(struct chg_alg_device *chg_dev)
 		return;
 
 	mutex_lock(&chg_dev->ops_lock);
-	chg_dev->ops = NULL;
+	WRITE_ONCE(chg_dev->ops, NULL);
 	mutex_unlock(&chg_dev->ops_lock);
+	synchronize_srcu(&to_algorithm_entry(chg_dev)->calls);
 	device_unregister(&chg_dev->dev);
 }
 EXPORT_SYMBOL(chg_alg_device_unregister);
