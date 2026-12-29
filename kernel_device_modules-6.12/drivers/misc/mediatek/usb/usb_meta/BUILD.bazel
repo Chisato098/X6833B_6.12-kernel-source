@@ -18,8 +18,10 @@ define_mgk_ddk_ko(
     name = "usb_meta",
     srcs = [
         "usb_meta.c",
+        "usb_meta_bootmode.h",
+        "usb_meta_log.h",
     ],
-    out = "usb_meta.ko",
+    out = "meta.ko",
     copts = [
         "-I$(srctree)/drivers/usb/gadget/function",
     ],

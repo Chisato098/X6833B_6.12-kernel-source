@@ -25,6 +25,8 @@
 
 #include "u_fs.h"
 #include "f_mass_storage.h"
+#include "usb_meta_bootmode.h"
+#include "usb_meta_log.h"
 
 MODULE_AUTHOR("Mike Lockwood");
 MODULE_DESCRIPTION("Android Composite USB Driver");
@@ -102,6 +104,7 @@ static int quick_vcom_num;
 struct android_usb_function {
 	char *name;
 	void *config;
+	bool initialized;
 
 	struct device *dev;
 	char *dev_name;
@@ -139,6 +142,8 @@ struct android_dev {
 	struct list_head enabled_functions;
 	struct usb_composite_dev *cdev;
 	struct device *dev;
+	/* Referenced DT supplier, not a guessed/rewritten controller name. */
+	struct device *udc;
 
 	void (*setup_complete)(struct usb_ep *ep,
 				struct usb_request *req);
@@ -150,10 +155,14 @@ struct android_dev {
 	bool sw_connected;
 	struct work_struct work;
 	char ffs_aliases[256];
+	char log_buf[USB_META_LOG_SIZE];
+	size_t log_len;
 };
 
 static struct class *android_class;
 static struct android_dev *_android_dev;
+/* The vendor function tables and gadget driver are single-instance objects. */
+static DEFINE_MUTEX(meta_lock);
 static int android_bind_config(struct usb_configuration *c);
 static void android_unbind_config(struct usb_configuration *c);
 static int android_setup_config(struct usb_configuration *c,
@@ -230,10 +239,17 @@ static void bootprof_log(char *str) {}
 #endif
 
 #if IS_ENABLED(CONFIG_ANDROID_USB_CONFIGFS_UEVENT)
-static bool android_fake_work_inited;
-static void android_fake_work(struct work_struct *data)
+static void android_composite_work(struct work_struct *data)
 {
-	/* fake work, workaround for init issue. */
+	struct usb_composite_dev *cdev = container_of(data,
+			struct usb_composite_dev, android_opts.work);
+	struct android_dev *dev = _android_dev;
+
+	/* META owns its class/uevents; forward the core's notification to it. */
+	if (dev && READ_ONCE(dev->cdev) == cdev) {
+		WRITE_ONCE(dev->connected, READ_ONCE(cdev->android_opts.connected));
+		schedule_work(&dev->work);
+	}
 }
 #endif
 
@@ -275,19 +291,31 @@ static void android_work_meta(struct work_struct *data)
 	}
 }
 
-static void android_enable(struct android_dev *dev)
+static int android_enable(struct android_dev *dev)
 {
 	struct usb_composite_dev *cdev = dev->cdev;
+	int ret;
 
 
 	if (WARN_ON(!dev->disable_depth))
-		return;
+		return -EINVAL;
 
 	if (--dev->disable_depth == 0) {
-		usb_add_config(cdev, &android_config_driver,
-					android_bind_config);
-		usb_gadget_connect(cdev->gadget);
+		ret = usb_add_config(cdev, &android_config_driver,
+				     android_bind_config);
+		if (ret)
+			goto err_depth;
+		ret = usb_gadget_connect(cdev->gadget);
+		if (ret) {
+			usb_remove_config(cdev, &android_config_driver);
+			goto err_depth;
+		}
 	}
+	return 0;
+
+err_depth:
+	dev->disable_depth++;
+	return ret;
 }
 
 static void android_disable(struct android_dev *dev)
@@ -328,29 +356,28 @@ acm_function_init(struct android_usb_function *f,
 	config = kzalloc(sizeof(struct acm_function_config), GFP_KERNEL);
 	if (!config)
 		return -ENOMEM;
-	f->config = config;
 
 	for (i = 0; i < MAX_ACM_INSTANCES; i++) {
 		config->f_acm_inst[i] = usb_get_function_instance("acm");
 		if (IS_ERR(config->f_acm_inst[i])) {
 			ret = PTR_ERR(config->f_acm_inst[i]);
-			goto err_usb_get_function_instance;
+			goto err;
 		}
 		config->f_acm[i] = usb_get_function(config->f_acm_inst[i]);
 		if (IS_ERR(config->f_acm[i])) {
 			ret = PTR_ERR(config->f_acm[i]);
-			goto err_usb_get_function;
+			usb_put_function_instance(config->f_acm_inst[i]);
+			goto err;
 		}
 	}
+	f->config = config;
 	return 0;
-err_usb_get_function_instance:
-	pr_info("Could not usb_get_function_instance() %d\n", i);
+err:
 	while (i-- > 0) {
 		usb_put_function(config->f_acm[i]);
-err_usb_get_function:
-		pr_info("Could not usb_get_function() %d\n", i);
 		usb_put_function_instance(config->f_acm_inst[i]);
 	}
+	kfree(config);
 	return ret;
 }
 
@@ -373,18 +400,23 @@ acm_function_bind_config(struct android_usb_function *f,
 {
 	int i;
 	int ret = 0;
+	bool added[MAX_ACM_INSTANCES] = {};
 	struct acm_function_config *config = f->config;
 	/*1st:Modem, 2nd:Modem, 3rd:BT, 4th:MD logger*/
+	if (quick_vcom_num) {
+		for (i = 0; i < MAX_ACM_INSTANCES; i++)
+			config->port_index[i] = !!(quick_vcom_num & BIT(i));
+		config->instances = 0;
+	}
 	for (i = 0; i < MAX_ACM_INSTANCES; i++) {
-		if (config->port_index[i] != 0
-				|| (quick_vcom_num & (0x1 << i))) {
+		if (config->port_index[i] != 0) {
 			ret = usb_add_function(c, config->f_acm[i]);
 			if (ret) {
 				pr_info("Could not bind acm%u config\n", i);
 				goto err_usb_add_function;
 			}
 			pr_notice("%s Open /dev/ttyGS%d\n", __func__, i);
-			config->port_index[i] = 0;
+			added[i] = true;
 			config->port_index_on[i] = 1;
 			config->instances = 0;
 		}
@@ -399,13 +431,18 @@ acm_function_bind_config(struct android_usb_function *f,
 			pr_info("Could not bind acm%u config\n", i);
 			goto err_usb_add_function;
 		}
+		added[i] = true;
 	}
 
 	return 0;
 
 err_usb_add_function:
-	while (i-- > 0)
-		usb_remove_function(c, config->f_acm[i]);
+	for (i = 0; i < MAX_ACM_INSTANCES; i++) {
+		if (added[i])
+			usb_remove_function(c, config->f_acm[i]);
+		config->port_index_on[i] = 0;
+	}
+	config->instances_on = 0;
 	return ret;
 }
 
@@ -445,7 +482,6 @@ static int mass_storage_function_init(struct android_usb_function *f,
 								GFP_KERNEL);
 	if (!config)
 		return -ENOMEM;
-	f->config = config;
 
 	config->f_ms_inst = usb_get_function_instance("mass_storage");
 	if (IS_ERR(config->f_ms_inst)) {
@@ -474,6 +510,7 @@ static int mass_storage_function_init(struct android_usb_function *f,
 	if (ret) {
 		pr_info("%s(): error(%d) for fsg_common_set_cdev\n",
 						__func__, ret);
+		goto err_config;
 	}
 
 	/* this will affect lun create name */
@@ -482,6 +519,7 @@ static int mass_storage_function_init(struct android_usb_function *f,
 	if (ret) {
 		pr_info("%s(): error(%d) for fsg_common_create_luns\n",
 						__func__, ret);
+		goto err_config;
 	}
 
 	/* use default one currently */
@@ -499,13 +537,16 @@ static int mass_storage_function_init(struct android_usb_function *f,
 	/* setup this to avoid create fsg thread in fsg_bind again */
 	fsg_opts->no_configfs = false;
 
+	f->config = config;
 	return 0;
 
-
+err_config:
+	usb_put_function(config->f_ms);
 err_usb_get_function:
 	usb_put_function_instance(config->f_ms_inst);
 
 err_usb_get_function_instance:
+	kfree(config);
 	return ret;
 }
 
@@ -532,7 +573,7 @@ static int mass_storage_function_bind_config(struct android_usb_function *f,
 	if (ret)
 		pr_info("Could not bind config\n");
 
-	return 0;
+	return ret;
 }
 
 static struct android_usb_function mass_storage_function = {
@@ -549,6 +590,8 @@ static struct android_usb_function *supported_functions[] = {
 	NULL
 };
 
+static void android_cleanup_functions(struct android_usb_function **functions);
+
 static int android_init_functions(struct android_usb_function **functions,
 				  struct usb_composite_dev *cdev)
 {
@@ -556,11 +599,16 @@ static int android_init_functions(struct android_usb_function **functions,
 	struct android_usb_function *f;
 	struct device_attribute **attrs;
 	struct device_attribute *attr;
+	struct android_usb_function **first = functions;
 	int err = 0;
 	int index = 0;
 
 	for (; (f = *functions++); index++) {
 		f->dev_name = kasprintf(GFP_KERNEL, "f_%s", f->name);
+		if (!f->dev_name) {
+			err = -ENOMEM;
+			goto err_out;
+		}
 		pr_notice("[USB]%s: f->dev_name = %s, f->name = %s\n",
 				__func__, f->dev_name, f->name);
 		f->dev = device_create(android_class, dev->dev,
@@ -569,7 +617,8 @@ static int android_init_functions(struct android_usb_function **functions,
 			pr_info("%s: Failed to create dev %s", __func__,
 							f->dev_name);
 			err = PTR_ERR(f->dev);
-			goto err_create;
+			f->dev = NULL;
+			goto err_out;
 		}
 
 		if (f->init) {
@@ -582,6 +631,7 @@ static int android_init_functions(struct android_usb_function **functions,
 				pr_notice("[USB]%s: init %s success!!\n",
 						__func__, f->name);
 		}
+		f->initialized = true;
 
 		attrs = f->attributes;
 		if (attrs) {
@@ -597,9 +647,7 @@ static int android_init_functions(struct android_usb_function **functions,
 	return 0;
 
 err_out:
-	device_destroy(android_class, f->dev->devt);
-err_create:
-	kfree(f->dev_name);
+	android_cleanup_functions(first);
 	return err;
 }
 
@@ -612,12 +660,15 @@ static void android_cleanup_functions(struct android_usb_function **functions)
 		f = *functions++;
 
 		if (f->dev) {
-			device_destroy(android_class, f->dev->devt);
-			kfree(f->dev_name);
+			device_unregister(f->dev);
+			f->dev = NULL;
 		}
 
-		if (f->cleanup)
+		if (f->initialized && f->cleanup)
 			f->cleanup(f);
+		f->initialized = false;
+		kfree(f->dev_name);
+		f->dev_name = NULL;
 	}
 }
 
@@ -657,10 +708,14 @@ static int android_enable_function(struct android_dev *dev, const char *name)
 {
 	struct android_usb_function **functions = dev->functions;
 	struct android_usb_function *f;
+	struct android_usb_function *enabled;
 
 
 	while ((f = *functions++)) {
 		if (!strcmp(name, f->name)) {
+			list_for_each_entry(enabled, &dev->enabled_functions, enabled_list)
+				if (enabled == f)
+					return -EEXIST;
 			list_add_tail(&f->enabled_list,
 						&dev->enabled_functions);
 			return 0;
@@ -704,6 +759,10 @@ functions_store(struct device *pdev, struct device_attribute *attr,
 	int err;
 	int is_ffs;
 	int ffs_enabled = 0;
+	struct android_usb_function *f, *next;
+
+	if (size >= sizeof(buf))
+		return -EINVAL;
 
 	mutex_lock(&dev->mutex);
 
@@ -712,8 +771,11 @@ functions_store(struct device *pdev, struct device_attribute *attr,
 		return -EBUSY;
 	}
 
-	INIT_LIST_HEAD(&dev->enabled_functions);
-	strscpy(buf, buff, sizeof(buf));
+	list_for_each_entry_safe(f, next, &dev->enabled_functions, enabled_list)
+		list_del_init(&f->enabled_list);
+	/* sysfs provides a terminator, but never read beyond its counted input. */
+	memcpy(buf, buff, size);
+	buf[size] = '\0';
 	b = strim(buf);
 
 	while (b) {
@@ -740,8 +802,7 @@ functions_store(struct device *pdev, struct device_attribute *attr,
 				continue;
 			err = android_enable_function(dev, "ffs");
 			if (err)
-				pr_info("android_usb: Cannot enable ffs (%d)",
-									err);
+				goto err_functions;
 			else
 				ffs_enabled = 1;
 			continue;
@@ -749,13 +810,18 @@ functions_store(struct device *pdev, struct device_attribute *attr,
 
 		err = android_enable_function(dev, name);
 		if (err)
-			pr_info("android_usb: Cannot enable '%s' (%d)",
-							   name, err);
+			goto err_functions;
 	}
 
 	mutex_unlock(&dev->mutex);
 
 	return size;
+
+err_functions:
+	list_for_each_entry_safe(f, next, &dev->enabled_functions, enabled_list)
+		list_del_init(&f->enabled_list);
+	mutex_unlock(&dev->mutex);
+	return err;
 }
 
 static ssize_t enable_show(struct device *pdev, struct device_attribute *attr,
@@ -772,19 +838,22 @@ static ssize_t enable_store(struct device *pdev, struct device_attribute *attr,
 {
 	struct android_dev *dev = dev_get_drvdata(pdev);
 
-	struct usb_composite_dev *cdev = dev->cdev;
+	struct usb_composite_dev *cdev;
 	struct android_usb_function *f;
 	int enabled = 0;
+	int ret;
 
-	if (!cdev)
-		return -ENODEV;
+	if (kstrtoint(buff, 0, &enabled))
+		return -EINVAL;
 
 	mutex_lock(&dev->mutex);
+	cdev = dev->cdev;
+	if (!cdev) {
+		mutex_unlock(&dev->mutex);
+		return -ENODEV;
+	}
 
 	pr_notice("[USB]%s: %d %d\n", __func__, enabled, dev->enabled);
-
-	if (kstrtoint(buff, 0, &enabled) != 0)
-		return 0;
 
 	if (enabled && !dev->enabled) {
 		/* ALPS01770952
@@ -819,7 +888,14 @@ static ssize_t enable_store(struct device *pdev, struct device_attribute *attr,
 			if (f->enable)
 				f->enable(f);
 		}
-		android_enable(dev);
+		ret = android_enable(dev);
+		if (ret) {
+			list_for_each_entry(f, &dev->enabled_functions, enabled_list)
+				if (f->disable)
+					f->disable(f);
+			mutex_unlock(&dev->mutex);
+			return ret;
+		}
 		dev->enabled = true;
 		pr_notice("[USB]%s: enable 0->1 case, idVendor=0x%x, idProduct=0x%x\n",
 				__func__,
@@ -853,10 +929,12 @@ static ssize_t state_show(struct device *pdev, struct device_attribute *attr,
 			   char *buf)
 {
 	struct android_dev *dev = dev_get_drvdata(pdev);
-	struct usb_composite_dev *cdev = dev->cdev;
+	struct usb_composite_dev *cdev;
 	char *state = "DISCONNECTED";
 	unsigned long flags;
 
+	mutex_lock(&dev->mutex);
+	cdev = dev->cdev;
 	if (!cdev)
 		goto out;
 
@@ -868,7 +946,33 @@ static ssize_t state_show(struct device *pdev, struct device_attribute *attr,
 	pr_info("[USB]%s, state:%s\n", __func__, state);
 	spin_unlock_irqrestore(&cdev->lock, flags);
 out:
+	mutex_unlock(&dev->mutex);
 	return sprintf(buf, "%s\n", state);
+}
+
+/* Stock factory-host diagnostic ABI. Logging does not change USB ownership. */
+static ssize_t log_show(struct device *pdev, struct device_attribute *attr,
+			char *buf)
+{
+	struct android_dev *dev = dev_get_drvdata(pdev);
+	size_t size;
+
+	mutex_lock(&dev->mutex);
+	size = dev->log_len;
+	memcpy(buf, dev->log_buf, size);
+	mutex_unlock(&dev->mutex);
+	return size;
+}
+
+static ssize_t log_store(struct device *pdev, struct device_attribute *attr,
+			 const char *buf, size_t size)
+{
+	struct android_dev *dev = dev_get_drvdata(pdev);
+
+	mutex_lock(&dev->mutex);
+	usb_meta_log_append(dev->log_buf, &dev->log_len, buf, size);
+	mutex_unlock(&dev->mutex);
+	return size;
 }
 
 #define DESCRIPTOR_ATTR(field, format_string)				\
@@ -922,6 +1026,7 @@ DESCRIPTOR_STRING_ATTR(iSerial, serial_str);
 static DEVICE_ATTR_RW(functions);
 static DEVICE_ATTR_RW(enable);
 static DEVICE_ATTR_RO(state);
+static DEVICE_ATTR_RW(log);
 
 static struct device_attribute *android_usb_attributes[] = {
 	&dev_attr_idVendor,
@@ -936,6 +1041,7 @@ static struct device_attribute *android_usb_attributes[] = {
 	&dev_attr_functions,
 	&dev_attr_enable,
 	&dev_attr_state,
+	&dev_attr_log,
 	NULL
 };
 
@@ -1038,7 +1144,23 @@ static int android_bind(struct usb_composite_dev *cdev)
 {
 	struct android_dev *dev = _android_dev;
 	struct usb_gadget	*gadget = cdev->gadget;
+	struct device *parent;
 	int			id, ret;
+
+#if IS_ENABLED(CONFIG_ANDROID_USB_CONFIGFS_UEVENT)
+	/* composite_setup/disconnect can queue this work even outside configfs. */
+	INIT_WORK(&cdev->android_opts.work, android_composite_work);
+#endif
+	/*
+	 * usb_composite_probe() selects only unbound gadgets. Accept this bind
+	 * only for the referenced DT controller or its actual gadget child.
+	 * Never detach an existing ADB/configfs owner to obtain the controller.
+	 */
+	for (parent = &gadget->dev; parent; parent = parent->parent)
+		if (parent == dev->udc)
+			break;
+	if (!parent)
+		return -ENODEV;
 
 	/* Save the default handler */
 	dev->setup_complete = cdev->req->complete;
@@ -1058,13 +1180,13 @@ static int android_bind(struct usb_composite_dev *cdev)
 	 */
 	id = usb_string_id(cdev);
 	if (id < 0)
-		return id;
+		goto err_functions;
 	strings_dev[STRING_MANUFACTURER_IDX].id = id;
 	device_desc.iManufacturer = id;
 
 	id = usb_string_id(cdev);
 	if (id < 0)
-		return id;
+		goto err_functions;
 	strings_dev[STRING_PRODUCT_IDX].id = id;
 	device_desc.iProduct = id;
 
@@ -1075,15 +1197,24 @@ static int android_bind(struct usb_composite_dev *cdev)
 
 	id = usb_string_id(cdev);
 	if (id < 0)
-		return id;
+		goto err_functions;
 	strings_dev[STRING_SERIAL_IDX].id = id;
 	device_desc.iSerialNumber = id;
 
 	usb_gadget_set_selfpowered(gadget);
 
+	mutex_lock(&dev->mutex);
 	dev->cdev = cdev;
+	mutex_unlock(&dev->mutex);
 
 	return 0;
+
+err_functions:
+	android_cleanup_functions(dev->functions);
+#if IS_ENABLED(CONFIG_ANDROID_USB_CONFIGFS_UEVENT)
+	cancel_work_sync(&cdev->android_opts.work);
+#endif
+	return id;
 }
 
 static int android_usb_unbind(struct usb_composite_dev *cdev)
@@ -1091,64 +1222,17 @@ static int android_usb_unbind(struct usb_composite_dev *cdev)
 	struct android_dev *dev = _android_dev;
 
 
-	cancel_work_sync(&dev->work);
-	android_cleanup_functions(dev->functions);
-	return 0;
-}
-
-/* HACK: android needs to override setup for accessory to work */
-static int (*composite_setup_func)(struct usb_gadget *gadget,
-		const struct usb_ctrlrequest *c);
-
-static int
-android_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *c)
-{
-	struct android_dev		*dev = _android_dev;
-	struct usb_composite_dev	*cdev = get_gadget_data(gadget);
-	struct usb_request		*req = cdev->req;
-	struct android_usb_function	*f;
-	int value = -EOPNOTSUPP;
-	unsigned long flags;
-
-
-	req->zero = 0;
-	req->length = 0;
-	/* no need for FASTMETA */
-	/* req->complete = dev->setup_complete; */
-	/* req->complete = composite_setup_complete; */
-	gadget->ep0->driver_data = cdev;
-
-	list_for_each_entry(f, &dev->enabled_functions, enabled_list) {
-		if (f->ctrlrequest) {
-			value = f->ctrlrequest(f, cdev, c);
-			if (value >= 0)
-				break;
-		}
-	}
-
 #if IS_ENABLED(CONFIG_ANDROID_USB_CONFIGFS_UEVENT)
-	if (!list_empty(&cdev->android_opts.work.entry) &&
-				!android_fake_work_inited) {
-		pr_notice("[USB_META] init fake work.\n");
-		INIT_WORK(&cdev->android_opts.work, android_fake_work);
-		android_fake_work_inited = true;
-	}
+	cancel_work_sync(&cdev->android_opts.work);
 #endif
-
-	if (value < 0)
-		value = composite_setup_func(gadget, c);
-
-	spin_lock_irqsave(&cdev->lock, flags);
-	if (!dev->connected) {
-		dev->connected = 1;
-		schedule_work(&dev->work);
-	} else if (c->bRequest == USB_REQ_SET_CONFIGURATION &&
-						cdev->config) {
-		schedule_work(&dev->work);
-	}
-	spin_unlock_irqrestore(&cdev->lock, flags);
-
-	return value;
+	cancel_work_sync(&dev->work);
+	mutex_lock(&dev->mutex);
+	dev->cdev = NULL;
+	dev->enabled = false;
+	dev->disable_depth = 1;
+	android_cleanup_functions(dev->functions);
+	mutex_unlock(&dev->mutex);
+	return 0;
 }
 
 static void android_disconnect(struct usb_composite_dev *cdev)
@@ -1175,36 +1259,37 @@ static struct usb_composite_driver android_usb_driver = {
 };
 
 #define USB_STATE_MONITOR_DELAY 3000
-static struct delayed_work android_usb_state_monitor_work;
+static void do_android_usb_state_monitor_work(struct work_struct *work);
+static DECLARE_DEFERRABLE_WORK(android_usb_state_monitor_work,
+			      do_android_usb_state_monitor_work);
+static bool android_usb_state_monitor_enabled;
+
 static void do_android_usb_state_monitor_work(struct work_struct *work)
 {
 	struct android_dev *dev = _android_dev;
 	char *usb_state = "NO-DEV";
 
-	if (dev && dev->cdev)
-		usb_state = "DISCONNECTED";
-
-	if (dev && dev->cdev && dev->cdev->config)
-		usb_state = "CONFIGURED";
+	if (dev) {
+		mutex_lock(&dev->mutex);
+		if (dev->cdev)
+			usb_state = "DISCONNECTED";
+		if (dev->cdev && dev->cdev->config)
+			usb_state = "CONFIGURED";
+		mutex_unlock(&dev->mutex);
+	}
 
 	pr_info("usb_state<%s>\n", usb_state);
-	schedule_delayed_work(&android_usb_state_monitor_work,
-			msecs_to_jiffies(USB_STATE_MONITOR_DELAY));
+	if (READ_ONCE(android_usb_state_monitor_enabled))
+		schedule_delayed_work(&android_usb_state_monitor_work,
+				msecs_to_jiffies(USB_STATE_MONITOR_DELAY));
 }
-void trigger_android_usb_state_monitor_work(void)
+static void trigger_android_usb_state_monitor_work(void)
 {
-	static int inited;
-
 #if IS_ENABLED(CONFIG_FPGA_EARLY_PORTING)
 	pr_info("SKIP %s\n", __func__);
 	return;
 #endif
-	if (!inited) {
-		/* TIMER_DEFERRABLE for not interfering with deep idle */
-		INIT_DEFERRABLE_WORK(&android_usb_state_monitor_work,
-				do_android_usb_state_monitor_work);
-		inited = 1;
-	}
+	WRITE_ONCE(android_usb_state_monitor_enabled, true);
 	schedule_delayed_work(&android_usb_state_monitor_work,
 			msecs_to_jiffies(USB_STATE_MONITOR_DELAY));
 
@@ -1217,31 +1302,34 @@ static int android_create_device(struct android_dev *dev)
 	int err;
 
 	dev->dev = device_create(android_class, NULL,
-					MKDEV(0, 0), NULL, "android0");
-	if (IS_ERR(dev->dev))
-		return PTR_ERR(dev->dev);
-
-	dev_set_drvdata(dev->dev, dev);
+					MKDEV(0, 0), dev, "android0");
+	if (IS_ERR(dev->dev)) {
+		err = PTR_ERR(dev->dev);
+		dev->dev = NULL;
+		return err;
+	}
 
 	while ((attr = *attrs++)) {
 		err = device_create_file(dev->dev, attr);
 		if (err) {
-			device_destroy(android_class, dev->dev->devt);
+			device_unregister(dev->dev);
+			dev->dev = NULL;
 			return err;
 		}
 	}
 
-	trigger_android_usb_state_monitor_work();
-
 	return 0;
 }
 
-void enable_meta_vcom(int mode)
+static int enable_meta_vcom(int mode)
 {
 	struct android_dev *dev = _android_dev;
 	struct device *pdev = dev->dev;
+	int ret;
 
-	enable_store(pdev, NULL, "0", 1);
+	ret = enable_store(pdev, NULL, "0", 1);
+	if (ret < 0)
+		return ret;
 
 	if (mode == 1) {
 		strncpy(serial_str, "", sizeof(serial_str) - 1);
@@ -1252,7 +1340,7 @@ void enable_meta_vcom(int mode)
 		/*ttyGS0*/
 		quick_vcom_num = (1 << 0);
 
-		functions_store(pdev, NULL, "acm", 3);
+		ret = functions_store(pdev, NULL, "acm", 3);
 	} else if (mode == 2) {
 
 
@@ -1263,63 +1351,62 @@ void enable_meta_vcom(int mode)
 		/*ttyGS0 + ttyGS3*/
 		quick_vcom_num = (1 << 0) + (1 << 3);
 
-		functions_store(pdev, NULL, "mass_storage,acm", 16);
+		ret = functions_store(pdev, NULL, "mass_storage,acm", 16);
 	}
+	if (ret < 0)
+		return ret;
 
-	enable_store(pdev, NULL, "1", 1);
+	ret = enable_store(pdev, NULL, "1", 1);
+	return ret < 0 ? ret : 0;
 }
 
-static const char TAG_NAME[] = "usbconfig=";
-
-int meta_dt_get_mboot_params(void)
+static int meta_dt_get_mboot_params(void)
 {
 	struct device_node *of_chosen;
-	char *bootargs;
+	const char *bootargs;
 	int mode = 0;
-	char *ptr;
 
 	of_chosen = of_find_node_by_path("/chosen");
 	if (!of_chosen)
 		return 0;
 
-	bootargs = (char *)of_get_property(of_chosen,
-			"bootargs", NULL);
-
-	if (!bootargs)
-		return 0;
-
-	ptr = strstr(bootargs, TAG_NAME);
-	if (ptr) {
-		mode = *(ptr + strlen(TAG_NAME));
-		if (mode == '1')
-			return 1;
-		else if (mode == '2')
-			return 2;
-
-		pr_notice("not fast mode [%c]", mode);
-	} else
-		pr_notice("cannot find \"%s=\" in cmdline", TAG_NAME);
-
-	return 0;
+	if (!of_property_read_string(of_chosen, "bootargs", &bootargs))
+		mode = usb_meta_bootmode(bootargs);
+	of_node_put(of_chosen);
+	return mode;
 }
 
-static int dummy_bind(struct usb_composite_dev *cdev)
+/* meta_lock held; only unregister a gadget whose registration succeeded. */
+static void usb_meta_cleanup(struct android_dev *dev, bool registered)
 {
-	return 0;
+	struct device_attribute **attrs = android_usb_attributes;
+	struct device_attribute *attr;
+
+	/* Drain sysfs users before the composite object can be released. */
+	if (dev->dev)
+		while ((attr = *attrs++))
+			device_remove_file(dev->dev, attr);
+	WRITE_ONCE(android_usb_state_monitor_enabled, false);
+	cancel_delayed_work_sync(&android_usb_state_monitor_work);
+	if (registered)
+		usb_composite_unregister(&android_usb_driver);
+	/* Unregister may have delivered a final disconnect notification. */
+	cancel_work_sync(&dev->work);
+	_android_dev = NULL;
+	if (dev->dev)
+		device_unregister(dev->dev);
+	put_device(dev->udc);
+	kfree(dev);
+	class_destroy(android_class);
+	android_class = NULL;
 }
 
 
 static int usb_meta_probe(struct platform_device *pdev)
 {
 	struct android_dev *dev;
-	struct usb_composite_driver dummy_usb_driver = {
-		.dev		= &device_desc,
-		.strings	= dev_strings,
-		.bind		= dummy_bind,
-	};
 	int err;
 	int config = 0;
-	static char meta_udc_name[256];
 	struct device_node *node_udc;
 	struct platform_device *pdev_udc = NULL;
 
@@ -1327,12 +1414,48 @@ static int usb_meta_probe(struct platform_device *pdev)
 
 	if (!config)
 		return 0;
+	/* The matching 6.12 composite core supplies connection/config events. */
+	if (!IS_ENABLED(CONFIG_ANDROID_USB_CONFIGFS_UEVENT))
+		return -EOPNOTSUPP;
 
+	mutex_lock(&meta_lock);
+	if (_android_dev) {
+		err = -EBUSY;
+		goto err_unlock;
+	}
+
+	/* Resolve the supplier before publishing sysfs or starting any work. */
+	node_udc = of_parse_phandle(pdev->dev.of_node, "udc", 0);
+	if (!node_udc) {
+		err = -EINVAL;
+		goto err_unlock;
+	}
+	pdev_udc = of_find_device_by_node(node_udc);
+	of_node_put(node_udc);
+	if (!pdev_udc) {
+		err = -EPROBE_DEFER;
+		goto err_unlock;
+	}
+	if (!platform_get_drvdata(pdev_udc)) {
+		err = -EPROBE_DEFER;
+		goto err_put_udc;
+	}
+	if (dev_get_drvdata(&pdev->dev)) {
+		err = -EBUSY;
+		goto err_put_udc;
+	}
+	if (!device_is_registered(&pdev_udc->dev)) {
+		err = -EPROBE_DEFER;
+		goto err_put_udc;
+	}
 	pr_info("%s: config %d", __func__, config);
 
 	android_class = class_create("android_usb_meta");
-	if (IS_ERR(android_class))
-		return PTR_ERR(android_class);
+	if (IS_ERR(android_class)) {
+		err = PTR_ERR(android_class);
+		android_class = NULL;
+		goto err_put_udc;
+	}
 
 	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
 	if (!dev) {
@@ -1341,6 +1464,8 @@ static int usb_meta_probe(struct platform_device *pdev)
 	}
 
 	dev->disable_depth = 1;
+	dev->udc = &pdev_udc->dev;
+	pdev_udc = NULL; /* Owned by dev until every gadget callback is drained. */
 	dev->functions = supported_functions;
 	INIT_LIST_HEAD(&dev->enabled_functions);
 	INIT_WORK(&dev->work, android_work_meta);
@@ -1350,86 +1475,69 @@ static int usb_meta_probe(struct platform_device *pdev)
 	if (err) {
 		pr_info("%s: failed to create android device %d\n",
 				__func__, err);
-		goto err_create;
+		goto err_probe;
 	}
 
 	_android_dev = dev;
 
-	// It cannot specify 'udc_name' in usb_composite_probe().
-	// Thus, use dummy_usb_driver to get gadget_driver in composite.c, and
-	// then specify 'udc_name' by usb_gadget_probe_driver() instead.
-	err = usb_composite_probe(&dummy_usb_driver);
+	/*
+	 * Use the supported composite API once. ACM and mass-storage have no
+	 * META ctrlrequest override: the core's setup dispatcher handles both.
+	 * Its Android notification work reports connection/configuration state.
+	 */
+	err = usb_composite_probe(&android_usb_driver);
 	if (err) {
 		pr_info("%s: failed to probe driver %d\n",
 				__func__, err);
-	}
-	android_usb_driver.gadget_driver = dummy_usb_driver.gadget_driver;
-	usb_composite_unregister(&dummy_usb_driver);
-	android_usb_driver.gadget_driver.is_bound = false;
-
-	android_usb_driver.gadget_driver.function =  (char *) android_usb_driver.name;
-	android_usb_driver.gadget_driver.driver.name = android_usb_driver.name;
-	android_usb_driver.gadget_driver.max_speed = android_usb_driver.max_speed;
-
-	// get udc name from dt
-	node_udc = of_parse_phandle(pdev->dev.of_node, "udc", 0);
-	if (node_udc) {
-		pdev_udc = of_find_device_by_node(node_udc);
-		sprintf(meta_udc_name, "%s", dev_name(&pdev_udc->dev));
-		of_node_put(node_udc);
-		if (!platform_get_drvdata(pdev_udc)) {
-			err = -EPROBE_DEFER;
-			goto err_probe;
-		}
-	} else {
-		pr_info("%s: cannot get 'udc' node from dt.", __func__);
-		err = -EINVAL;
 		goto err_probe;
 	}
-
-	if (meta_udc_name[0] == 'm') {
-		sprintf(meta_udc_name, "musb-hdrc");
-		pr_info("%s Rename udc name to musb-hdrc.\n", __func__);
+	if (!android_usb_driver.gadget_driver.is_bound || !READ_ONCE(dev->cdev)) {
+		/* No registered-but-unbound driver may later bind after dev is freed. */
+		err = -EBUSY;
+		usb_meta_cleanup(dev, true);
+		goto err_unlock;
 	}
 
-	android_usb_driver.gadget_driver.udc_name = meta_udc_name;
-	pr_info("%s: udc_name='%s'", __func__, android_usb_driver.gadget_driver.udc_name);
-
-	err = usb_gadget_register_driver(&android_usb_driver.gadget_driver);
+	err = enable_meta_vcom(config);
 	if (err) {
-		pr_info("%s: failed to probe driver %d\n",
-				__func__, err);
-		_android_dev = NULL;
-		usb_composite_unregister(&android_usb_driver);
-		goto err_probe;
+		usb_meta_cleanup(dev, true);
+		goto err_unlock;
 	}
-
-	/* HACK: exchange composite's setup with ours */
-	composite_setup_func = android_usb_driver.gadget_driver.setup;
-	android_usb_driver.gadget_driver.setup = android_setup;
-
-	enable_meta_vcom(config);
+	platform_set_drvdata(pdev, dev);
+	trigger_android_usb_state_monitor_work();
+	mutex_unlock(&meta_lock);
 
 	return 0;
 
 err_probe:
-	device_destroy(android_class, dev->dev->devt);
-err_create:
-	kfree(dev);
+	usb_meta_cleanup(dev, false);
+	goto err_unlock;
 err_dev:
 	class_destroy(android_class);
+	android_class = NULL;
+err_put_udc:
+	if (pdev_udc)
+		put_device(&pdev_udc->dev);
+err_unlock:
+	mutex_unlock(&meta_lock);
 	return err;
 }
 
 static void usb_meta_remove(struct platform_device *pdev)
 {
-	usb_composite_unregister(&android_usb_driver);
-	class_destroy(android_class);
-	kfree(_android_dev);
-	_android_dev = NULL;
+	struct android_dev *dev = platform_get_drvdata(pdev);
+
+	/* Normal boot deliberately binds without allocating factory USB state. */
+	if (!dev)
+		return;
+	mutex_lock(&meta_lock);
+	platform_set_drvdata(pdev, NULL);
+	usb_meta_cleanup(dev, true);
+	mutex_unlock(&meta_lock);
 }
 
 static const struct of_device_id usb_meta_of_match[] = {
+	{.compatible = "mediatek,usb_meta",},
 	{.compatible = "mediatek,usb-meta",},
 	{},
 };
