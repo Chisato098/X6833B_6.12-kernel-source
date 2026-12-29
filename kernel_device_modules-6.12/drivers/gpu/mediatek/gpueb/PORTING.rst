@@ -147,6 +147,15 @@ DWARF. This changes debug compression only, not the kernel configuration, CFI or
 symbol-version enforcement. It is NOT a full GPUEB link, mailbox-write fault
 test, firmware protocol test or proof of parent/common-core removal safety.
 
+The byte-length continuation passes ``sizeof(u32)`` to the mailbox writer, not
+one byte. The default provider happened to round that byte up to a word, hiding
+the bug; a byte-exact copy callback would truncate it. The updated fixture invokes
+the matching, unmodified ``mtk-mbox.ko`` on RAM with both copy paths. It verifies
+all payload bytes, version/header order, sentinel words and provider counters.
+The completed matrix passes 117 checks x3 plus the guard; provider and fixture
+have 80 matching imports in their closure. Both parent/timesync Kbuild objects
+also pass. This adds no mailbox probe, IRQ, physical mapping or firmware test.
+
 Unresolved -- do not deploy this source
 ---------------------------------------
 

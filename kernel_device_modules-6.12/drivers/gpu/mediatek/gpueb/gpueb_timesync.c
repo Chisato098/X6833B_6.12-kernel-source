@@ -45,8 +45,9 @@
 #define GPUEB_TS_MBOX_DEBUG_TS_H           (g_gpueb_ts_mbox_offset_base + 4)
 #define GPUEB_TS_MBOX_DEBUG_TS_L           (g_gpueb_ts_mbox_offset_base + 5)
 
+/* Offsets are slots, but the mailbox copy length is in bytes. */
 #define gpueb_ts_write(id, val) \
-	mtk_mbox_write(&gpueb_mboxdev, g_gpueb_ts_mbox, id, (void *)&val, 1)
+	mtk_mbox_write(&gpueb_mboxdev, g_gpueb_ts_mbox, id, &(val), sizeof(val))
 
 struct timesync_context_t {
 	spinlock_t lock;

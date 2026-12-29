@@ -30,10 +30,13 @@ def main():
     driver = src / 'kernel_device_modules-6.12/drivers/gpu/mediatek/gpueb'
     fixture = args.fixture.resolve(strict=True)
     build = json.loads(fixture.with_name('build.json').read_text())
+    provider = lab / 'work/x6833b-v3b/bsp/modules/mtk-mbox.ko'
+    assert build['provider_sha256']['mtk-mbox.ko'] == sha(provider)
     paths = [driver / 'gpueb_timesync.c', driver / 'include/gpueb_timesync.h',
              driver / 'include/gpueb_ipi.h', driver / 'include/gpueb_common.h',
              driver / 'include/gpueb_helper.h', driver / 'include/ghpm_wrapper.h',
-             src / 'kernel_device_modules-6.12/include/linux/soc/mediatek/mtk-mbox.h']
+             src / 'kernel_device_modules-6.12/include/linux/soc/mediatek/mtk-mbox.h',
+             src / 'kernel_device_modules-6.12/drivers/soc/mediatek/mtk-mbox.c']
     snapshots = [Path(name) for name in build['include_directories']]
     for path in paths[:6]:
         snapshot = next(folder / path.name for folder in snapshots if (folder / path.name).is_file())
@@ -58,6 +61,7 @@ def main():
             sys.executable, str(lab / 'work/vm/run.py'), str(script), tag,
             '--kernel', str(lab / 'work/x6833b-v3b/Image'), '--board-loop', '--timeout', '120',
             '--input', fixture.name, str(fixture),
+            '--input', provider.name, str(provider),
         ], env=dict(os.environ, SRC=str(src), LAB=str(lab), VM_DTB=str(dtb)),
             capture_output=True, text=True)
         (root / (phase + '-host.txt')).write_text(proc.stdout + proc.stderr)
@@ -83,8 +87,9 @@ def main():
         results = dict(pool.map(run, (False, True)))
     assert hashes == {str(path.relative_to(src)): sha(path) for path in paths}
     (root / 'result.json').write_text(json.dumps({
-        'purpose': 'Actual GPUEB timesync layout, timers/work/suspend/resume/devres; RAM mailbox writes only, NO firmware or physical IPI validation.',
+        'purpose': 'Actual GPUEB timesync and matching mailbox provider on RAM; layout/timers/work/suspend/resume/devres and byte-length copy contract, NO firmware or physical IPI validation.',
         'source_sha256': hashes, 'fixture_sha256': sha(fixture),
+        'provider_sha256': sha(provider),
         'kernel_sha256': sha(lab / 'work/x6833b-v3b/Image'), 'results': results,
         'result': 0, 'complete_gpueb_module': False, 'physical_validation': False,
     }, indent=2) + '\n')

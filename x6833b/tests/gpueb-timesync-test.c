@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Actual timesync timer/work/devres; only mailbox writes and layout use RAM. */
+/* Actual timesync and mailbox provider; only the mapping and layout use RAM. */
 #include <linux/clocksource.h>
 #include <linux/delay.h>
 #include <linux/kthread.h>
@@ -20,6 +20,7 @@ static bool fail_work, fail_action;
 static int timer_id = 1, timer_offset = 12, slot_bytes = 4;
 static unsigned int ts_mbox = 1;
 static atomic_t writes = ATOMIC_INIT(0), bad_writes = ATOMIC_INIT(0);
+static atomic_t byte_copies = ATOMIC_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(write_wait);
 static u32 ram[32];
 static struct mtk_mbox_info info[2];
@@ -55,18 +56,43 @@ static int ram_slot_bytes(void)
 	return slot_bytes;
 }
 
+static void ram_copy(void __iomem *dest, const void *src, int len)
+{
+	unsigned long address = (unsigned long)dest;
+	unsigned long start = (unsigned long)ram;
+
+	if (len != sizeof(u32) || address < start ||
+	    address > start + sizeof(ram) - sizeof(u32)) {
+		atomic_inc(&bad_writes);
+		return;
+	}
+	/* Unlike the default provider copy, this does not round one byte to four.
+	 * It exercises the documented byte-length callback contract.
+	 */
+	memcpy((void *)dest, src, len);
+	atomic_inc(&byte_copies);
+}
+
 static int ram_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		     unsigned int slot, void *data, unsigned int len)
 {
 	static const unsigned int order[] = { 12, 13, 15, 14 };
 	unsigned int index = atomic_read(&writes);
+	int ret;
 
 	if (mbdev != &gpueb_mboxdev || mbox != 1 || slot != order[index % 4] ||
-	    slot >= ARRAY_SIZE(ram) || !data || len != 1) {
+	    slot >= ARRAY_SIZE(ram) || !data || len != sizeof(u32)) {
 		atomic_inc(&bad_writes);
 		return -EINVAL;
 	}
-	WRITE_ONCE(ram[slot], *(u32 *)data);
+	/* Invoke the real matching provider on RAM, including its spinlock and
+	 * byte-length copy callback. No mailbox probe, IRQ or physical I/O occurs.
+	 */
+	ret = mtk_mbox_write(mbdev, mbox, slot, data, len);
+	if (ret)
+		return ret;
+	if (READ_ONCE(ram[slot]) != *(u32 *)data)
+		atomic_inc(&bad_writes);
 	atomic_inc(&writes);
 	if (index % 4 == 3)
 		wake_up_all(&write_wait);
@@ -116,6 +142,9 @@ static void valid_layout(void)
 	memset(&gpueb_mboxdev, 0, sizeof(gpueb_mboxdev));
 	gpueb_mboxdev.count = ARRAY_SIZE(info);
 	gpueb_mboxdev.send_count = ARRAY_SIZE(pins);
+	gpueb_mboxdev.info_table = info;
+	gpueb_mboxdev.pin_send_table = pins;
+	gpueb_mboxdev.memcpy_to_tiny = ram_copy;
 	gpueb_mbox_info = info;
 	gpueb_mbox_pin_send = pins;
 	timer_id = 1;
@@ -131,6 +160,7 @@ static void valid_layout(void)
 	info[1].slot = ARRAY_SIZE(ram);
 	info[1].base = (void __iomem *)ram;
 	info[1].enable = true;
+	spin_lock_init(&info[1].mbox_lock);
 }
 
 static void rejected(struct platform_device *pdev, int error)
@@ -263,6 +293,30 @@ static int __init gpueb_timesync_test_init(void)
 		goto unregister;
 	}
 	CHECK(atomic_read(&writes) == 4 && !timesync_suspended);
+	CHECK(atomic_read(&byte_copies) == 4 && info[1].record.write_count == 4);
+	/* All bytes and both version headers must survive the real provider. */
+	ram[11] = 0x5a5a5a5a;
+	ram[16] = 0xa5a5a5a5;
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
+	gpueb_ts_update(0, 0x0123456789abcdefULL, 0x023456789abcdef0ULL);
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+	CHECK((ram[12] & 0x0fffffff) == 0x01234567);
+	CHECK(ram[13] == 0x89abcdef);
+	CHECK((ram[14] & 0x0fffffff) == 0x02345678);
+	CHECK(ram[15] == 0x9abcdef0);
+	CHECK((ram[12] & timesync_header_ver_mask) ==
+	      (ram[14] & timesync_header_ver_mask));
+	CHECK(ram[11] == 0x5a5a5a5a && ram[16] == 0xa5a5a5a5);
+	CHECK(atomic_read(&byte_copies) == 8 && info[1].record.write_count == 8);
+	/* Also exercise the provider's default word-copy path. */
+	gpueb_mboxdev.memcpy_to_tiny = NULL;
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
+	gpueb_ts_update(0, 0x023456789abcdef0ULL, 0x0123456789abcdefULL);
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+	CHECK(ram[13] == 0x9abcdef0 && ram[15] == 0x89abcdef);
+	CHECK(atomic_read(&byte_copies) == 8 && info[1].record.write_count == 12);
+	CHECK(ram[11] == 0x5a5a5a5a && ram[16] == 0xa5a5a5a5);
+	gpueb_mboxdev.memcpy_to_tiny = ram_copy;
 	CHECK(gpueb_timesync_init(pdev) == -EBUSY);
 	CHECK(hrtimer_active(&timesync_refresh_timer));
 	gpueb_timesync_suspend();

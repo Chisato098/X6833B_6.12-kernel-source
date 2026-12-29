@@ -7,6 +7,7 @@ check() {
         failures=$((failures+1))
     fi
 }
+check insmod /mtk-mbox.ko
 for pass in 1 2 3; do
     check insmod /gpueb-timesync-test.ko
     params=/sys/module/gpueb_timesync_test/parameters
@@ -16,4 +17,5 @@ for pass in 1 2 3; do
     check rmmod gpueb_timesync_test
     echo "GPUEB-TIMESYNC pass=$pass cases=$count"
 done
+check rmmod mtk_mbox
 echo "DRIVERS result=$failures"

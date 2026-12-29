@@ -76,6 +76,9 @@ Source/interface work still needed
   timer/work through devres; guarded layout/suspend/resume/unbind tests pass
   106 checks x3. Parent/timesync object checks pass without disabling DWARF or
   symbol versions. This is not full GPUEB link/probe or physical I/O evidence.
+  A subsequent byte-length repair and tests with the real matching mailbox
+  provider on RAM pass117 checks x3 (80 matching closure imports), including
+  exact-byte and default word-copy paths rather than only a writer mock.
 * ``fair.ko``: stock has nine scheduler exports and scene/UID/key-task proc
   controls. The newer MediaTek scheduler is not the same contract. Establish
   matching task/refcount, CPU-selection and hook lifetimes before implementing
