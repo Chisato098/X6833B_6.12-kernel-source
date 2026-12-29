@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Compile available implementations for the 17-port backlog; never run tests/stage.
+
+Missing implementations are explicit failures, not empty .ko files. A newer
+reference driver can be compiled but is never counted as stock-equivalent.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def plan(src):
+    v = src / 'kernel_device_modules-6.12'
+    d = v / 'drivers'
+    power = d / 'power/supply'
+    fp = d / 'input/fingerprint/tran_common_v2'
+    gp = d / 'gpu/mediatek/gpueb'
+    haptic = d / 'misc/fs3xxx_haptic'
+    sched = d / 'misc/transsion/tran_sched'
+    keys = d / 'misc/transsion/tran_expand_key'
+    spmi = d / 'spmi'
+    meta = d / 'misc/mediatek/usb/usb_meta'
+    specs = {
+        'fair.ko': dict(sources=[sched / 'fair.c'], headers=list(sched.glob('*.h'))),
+        'meta.ko': dict(module_name='meta', sources=[meta / 'usb_meta.c'],
+                        headers=list(meta.glob('*.h')),
+                        includes=[src / 'drivers/usb/gadget/function']),
+        'spmi-mtk-pmif.ko': dict(module_name='spmi-mtk-pmif',
+            sources=[spmi / 'spmi-mtk-pmif-core.c', spmi / 'spmi-mtk-debug.c'],
+            headers=[spmi / 'spmi-mtk.h'],
+            includes=[spmi, v / 'include', d / 'misc/mediatek/include']),
+        'fs3xxx_haptic.ko': dict(module_name='fs3xxx_haptic',
+            sources=[haptic / n for n in ('fshaptic.c', 'fshaptic3001.c', 'fs3001_stream.c', 'fs3001_ff.c')],
+            headers=list(haptic.glob('*.h'))),
+        'gpueb.ko': dict(module_name='mtk_gpueb',
+            sources=[gp / n for n in ('gpueb.c', 'gpueb_ipi.c', 'gpueb_logger.c',
+                'gpueb_plat_service.c', 'gpueb_reserved_mem.c', 'gpueb_gpumpu.c',
+                'gpueb_hwvoter_dbg.c', 'gpueb_debug.c', 'gpueb_timesync.c',
+                'ghpm_wrapper.c', 'ghpm_debug.c')],
+            headers=list((gp / 'include').glob('*.h')),
+            includes=[v / 'include', d / 'misc/mediatek/include/mt-plat'],
+            forced_headers=[v / 'include/linux/soc/mediatek/mtk_sip_svc.h'],
+            providers=['mtk-mbox.ko', 'mtk_tinysys_ipi.ko']),
+        'tran_fp.ko': dict(module_name='tran_fp_v2',
+            sources=[fp / 'tran_fp_main.c', fp / 'tran_fp_ext.c',
+                     fp / 'mtk/transsion/transsion_fp_cust.c'],
+            headers=[*fp.glob('*.h'), *(fp / 'mtk/transsion').glob('*.h')],
+            includes=[v / 'include', d / 'spi', d / 'misc/mediatek/include',
+                d / 'misc/mediatek/include/mt-plat', src / 'drivers/regulator',
+                d / 'gpu/drm/mediatek/mediatek_v2',
+                d / 'tee/gud/510/MobiCoreDriver/public'],
+            providers=['mtk_disp_notify.ko', 'spi-mt65xx.ko', 'mcDrvModule.ko'],
+            support_providers=['rs4_tee_sched'],
+            reference_only=True),
+        'rfc_ta.ko': dict(sources=[power / 'rs4_rfc_ta.c'],
+            headers=[power / n for n in ('sc8548_rfc.h', 'adapter_class.h',
+                                        'charger_class.h', 'charger_transsion.h')],
+            includes=[v / 'include'], providers=['adapter_class.ko', 'charger_class.ko'],
+            support_providers=['sc8548_charger'],
+            reference_only=True),
+        'tran_battery_aging.ko': dict(sources=[power / 'tran_battery_aging.c'],
+            headers=[power / 'tran_battery_aging.h'],
+            integration_pending=['Real charger/gauge must register the typed snapshot provider; no fake qmax/plug data.']),
+        'tran_expand_key.ko': dict(sources=[keys / 'tran_expand_key.c'],
+            headers=[keys / 'tran_expand_key.h', d / 'misc/transsion/tranlog/tranlog.h'],
+            includes=[v / 'include', d / 'misc/mediatek/include'],
+            providers=['transsion_tranlog.ko', 'mrdump.ko'],
+            integration_pending=['Experimental DT and PMIC/input/monitor ownership need combined tests; never exercise reboot on physical hardware as a fixture.']),
+    }
+    missing = {
+        'mtk-mmc-autok.ko': 'Legacy 18-export contract has no source port; 6.12 MMC internal tuning is not that API.',
+        'mtk_tran_hvdcp20.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
+        'mtk_tran_tc30.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
+        'pca_rfc_ta.ko': 'No complete stock RFC adapter/TCPC wrapper implementation.',
+        'tran_auto_test.ko': 'No complete stock factory/PSY/notifier module implementation.',
+        'tran_chg.ko': 'No complete stock JEITA/thermal/current/aging policy module implementation.',
+        'tran_otg.ko': 'No complete stock OTG protection/adapter module implementation.',
+        'usb_switch.ko': 'No complete stock D+/D- mux and factory/RFC ownership implementation.',
+    }
+    return specs, missing
+
+
+def support_plan(src):
+    d = src / 'kernel_device_modules-6.12/drivers'
+    power = d / 'power/supply'
+    return {
+        'sc8548_charger': dict(sources=[power / 'sc8548_charger.c'],
+            headers=[power / n for n in ('sc8548_rfc.h', 'charger_class.h', 'charger_transsion.h')],
+            providers=['charger_class.ko'], reference_only=True),
+        'rs4_tee_sched': dict(sources=[d / 'tee/gud/rs4_tee_sched.c'], reference_only=True),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('label')
+    parser.add_argument('--lab', type=Path, default=os.environ.get('LAB'))
+    parser.add_argument('--workers', type=int, default=2)
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--gendwarfksyms', type=Path)
+    args = parser.parse_args()
+    if not args.lab or not re.fullmatch(r'[A-Za-z0-9_+-]+', args.label):
+        parser.error('new simple label and --lab or LAB required')
+    if args.workers < 1 or args.jobs < 1:
+        parser.error('workers and jobs must be positive')
+    lab = args.lab.resolve(strict=True)
+    src = Path(__file__).resolve().parents[1]
+    root = lab / 'work' / args.label
+    root.mkdir()
+    specs, missing = plan(src)
+    generated = root / 'generated'
+    generated.mkdir()
+    table = generated / 'tran_aging_stock_table.h'
+    table_metadata = runpy.run_path(str(src / 'x6833b/extract-aging-table.py'))['extract'](
+        lab / 'refs/ofox_tree_X6833B/recovery/root/lib/modules/tran_battery_aging.ko', table)
+    specs['tran_battery_aging.ko']['headers'].append(table)
+    backlog = re.findall(r'^\* ``([^`]+\.ko)``:', (src / 'x6833b/REMAINING-PORTS.rst').read_text(), re.M)
+    assert len(backlog) == 17 and set(backlog) == set(specs) | set(missing)
+    kernel = lab / 'work/x6833b-v3b/bsp'
+    baseline = {n: sha(kernel / n) for n in ('kernel.config', 'vmlinux.symvers', 'Image.gz')}
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    if args.gendwarfksyms:
+        generator = args.gendwarfksyms.resolve(strict=True)
+        if not re.fullmatch(r'[A-Za-z0-9_./+-]+', str(generator)):
+            parser.error('generator path must be Kbuild safe')
+        env['MAKEFLAGS'] = 'gendwarfksyms=' + str(generator)
+    rows = {n: {'stock_module': n, 'status': 'missing-implementation', 'reason': reason,
+                'stock_equivalence_verified': False, 'phone_staged': False}
+            for n, reason in missing.items()}
+    argv = [sys.executable, str(src / 'x6833b/build-recovery-local.py'),
+            str(lab / 'work/local-ddk/kernel'), str(kernel)]
+    support_results = {}
+
+    def build(item):
+        name, spec = item
+        output = root / name.removesuffix('.ko')
+        command = [*argv, str(output), *map(str, spec['sources']), '--jobs', str(args.jobs),
+            '--llvm-bin', str(lab / 'work/kleaf/prebuilts/clang/host/linux-x86/clang-r536225/bin'),
+            '--build-tools', str(lab / 'work/kleaf/prebuilts/kernel-build-tools/linux-x86')]
+        if spec.get('module_name'):
+            command += ['--module-name', spec['module_name']]
+        if spec.get('headers'):
+            command += ['--headers', *map(str, spec['headers'])]
+        for inc in spec.get('includes', []):
+            command += ['--include-dir', str(inc)]
+        for provider in spec.get('providers', []):
+            command += ['--provider', str(kernel / 'modules' / provider)]
+        for provider in spec.get('support_providers', []):
+            command += ['--provider', str(root / ('support-' + provider) / (provider + '.ko'))]
+        source_hashes = {str(p.relative_to(src)) if p.is_relative_to(src) else 'generated/' + p.name: sha(p)
+                         for p in [*spec['sources'], *spec.get('headers', []), *spec.get('forced_headers', [])]}
+        local_env = dict(env)
+        if spec.get('forced_headers'):
+            # Select the actual vendor SiP header before the upstream header
+            # sharing its include guard; never invent/disable a secure call.
+            paths = spec['forced_headers']
+            if any(not re.fullmatch(r'[A-Za-z0-9_./+-]+', str(p)) for p in paths):
+                raise ValueError('forced header paths must be Kbuild safe')
+            local_env['KCFLAGS'] = local_env.get('KCFLAGS', '') + ''.join(' -include ' + str(p) for p in paths)
+        proc = subprocess.run(command, env=local_env, capture_output=True, text=True)
+        log = root / (name + '.build.log')
+        log.write_text(proc.stdout + proc.stderr)
+        errors = re.findall(r'^.*(?:error:|ERROR:|ValueError:|undefined!).*$',
+                            proc.stdout + proc.stderr, re.M)
+        result = {'stock_module': name, 'status': 'built' if proc.returncode == 0 else 'build-failed',
+                  'returncode': proc.returncode, 'source_sha256': source_hashes,
+                  'command': command, 'log': str(log.relative_to(lab)), 'log_sha256': sha(log),
+                  'kcflags': local_env.get('KCFLAGS', ''),
+                  'errors': errors[:30], 'reference_only': spec.get('reference_only', False),
+                  'integration_pending': spec.get('integration_pending', []),
+                  'stock_equivalence_verified': False, 'phone_staged': False}
+        if output.is_dir():
+            result['produced_modules'] = {p.name: sha(p) for p in output.glob('*.ko')}
+        if proc.returncode == 0:
+            result['build'] = json.loads((output / 'build.json').read_text())
+        print(name + ': ' + result['status'], flush=True)
+        return name, result
+
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        for name, result in pool.map(build, [('support-' + n, s) for n, s in sorted(support_plan(src).items())]):
+            support_results[name] = result
+        for name, result in pool.map(build, sorted(specs.items())):
+            rows[name] = result
+    assert baseline == {n: sha(kernel / n) for n in baseline}
+    result = {'purpose': 'Build-first inventory of all 17 stock rows. No runtime tests, loading, staging, firmware or flash.',
+              'stock_rows': 17, 'modules': {n: rows[n] for n in backlog},
+              'support_builds': support_results,
+              'generated_numerical_table': table_metadata,
+              'built': sum(r['status'] == 'built' for r in rows.values()),
+              'build_failed': sum(r['status'] == 'build-failed' for r in rows.values()),
+              'missing_implementation': len(missing), 'baseline_sha256': baseline,
+              'runtime_tests_started': False, 'flash_package_created': False,
+              'gendwarfksyms_sha256': sha(generator) if args.gendwarfksyms else None}
+    (root / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps({k: result[k] for k in ('stock_rows', 'built', 'build_failed', 'missing_implementation')}, indent=2))
+    return 0 if result['built'] == 17 else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

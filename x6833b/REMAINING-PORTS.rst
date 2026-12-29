@@ -103,8 +103,12 @@ Source/interface work still needed
   thermal and algorithm providers. Newer Transsion tc_* policy is a reference,
   not a drop-in struct or a reason to omit safety protections.
 * ``tran_battery_aging.ko``: depends on tran_chg; preserve battery_fg_aging and
-  all stock module tables, counters and reset/calculate sysfs behavior. Do not
-  fabricate capacity/coulomb data while its provider is unresolved.
+  all stock module tables, counters and reset/calculate sysfs behavior. A new
+  actual estimator/control candidate batch-builds against matching 6.12. Its
+  pinned numerical tables are extracted into the build directory, never replaced
+  with guessed calibration. Real typed charger/gauge registration and battery-ID
+  selection remain unresolved; missing measurements return errors, not fake
+  data. See power/supply/AGING-PORTING.rst. No new kernel runtime tests yet.
 * ``tran_auto_test.ko``: retain its four exports and factory PSY/sysfs semantics,
   TCPC/adapter/charger/framework notifiers and safe supplier-reference/work
   teardown. Do not map unsupported vendor PSY properties to successful no-ops.
@@ -132,9 +136,12 @@ Source/interface work still needed
   factory-policy contracts, notifier lifetime, capability/firmware/watchdog and
   hard-reset behavior. Its stock dependency on tran_auto_test remains unresolved.
 * ``tran_expand_key.ko``: six exports implement manual-hang and PMIC long-press
-  functionality, not merely ordinary key input. Preserve timer/reboot/PMIC and
-  cloud-enable controls, provider references and lifecycle-safe cancellation;
-  test with inert RAM event providers, never reboot a real phone from a fixture.
+  functionality, not merely ordinary key input. A new guarded platform candidate
+  implements the actual gesture, PMIC duration/debounce, long-press sync/restart
+  and cloud controls, with real input and mrdump providers. Batch-v4 compiles it;
+  experimental DT, exact monitor coordination, supplier/PM/fault integration and
+  combined inert-provider tests remain gates. See misc/transsion/tran_expand_key/
+  PORTING.rst. No reboot, gesture or kernel runtime test was run for this batch.
 * ``tran_fp.ko``: preserve SPI/panel/HBM events, power/IRQ/wakeup, poll/ioctl/
   compat-ioctl and actual Trustonic fingerprint transport/device protocol.
   Newer common-v2 fingerprint source is not established stock equivalence.
