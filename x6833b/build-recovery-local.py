@@ -34,7 +34,7 @@ def source_names(sources):
 
 def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
           module_name=None, headers=(), include_dirs=(), build_tools=None, provider_roots=(),
-          gendwarfksyms=None):
+          gendwarfksyms=None, provider_overrides=()):
     names = source_names(sources)
     targets, kbuild = build_layout(names, module_name, headers)
     kbuild = include_flags(include_dirs) + kbuild
@@ -52,7 +52,7 @@ def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
     if f'"{release}"' not in uts or 'x6833b-bsp' not in release:
         raise ValueError('prepared kernel release differs from the verified bundle')
     versions = read_symvers(bundle / 'vmlinux.symvers')
-    providers = provider_closure(bundle, provider_roots, release, versions)
+    providers = provider_closure(bundle, provider_roots, release, versions, provider_overrides)
     if set(targets).intersection(m.path.stem for m in providers):
         raise ValueError('candidate must not replace a provider in its own dependency closure')
     output.mkdir(parents=True)
@@ -96,7 +96,10 @@ def build(source, prepared, bundle, output, sources, jobs, llvm_bin=None,
                'make_command': command,
                'gendwarfksyms': str(gendwarfksyms) if gendwarfksyms else None,
                'gendwarfksyms_sha256': hashlib.sha256(gendwarfksyms.read_bytes()).hexdigest() if gendwarfksyms else None,
-               'gendwarfksyms_mode': 'stable' if gendwarfksyms else 'kbuild-default',
+                'gendwarfksyms_mode': 'stable' if gendwarfksyms else 'kbuild-default',
+                'kcflags': env.get('KCFLAGS', ''),
+                'explicit_provider_overrides': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                                for p in provider_overrides},
                'provider_sha256': {m.path.name: hashlib.sha256(m.path.read_bytes()).hexdigest()
                                    for m in providers},
               'vmlinux_symvers_sha256': hashlib.sha256((bundle / 'vmlinux.symvers').read_bytes()).hexdigest()}
@@ -118,7 +121,30 @@ def generator_flags(path):
     return ['gendwarfksyms=' + str(path) + ' --stable']
 
 
-def provider_closure(bundle, roots, release, versions):
+def apply_provider_overrides(inventory, overrides, release, read_module=REPORT['read_module'],
+                             read_exports=module_export_records):
+    """Explicit disposable runtime selection; require the entire original export ABI.
+
+    Ordinary --provider retains ambiguity refusal. No files in the BSP are edited.
+    """
+    seen = set()
+    for path in overrides:
+        key = REPORT['module_name'](path.name)
+        if key in seen:
+            raise ValueError('duplicate provider override: ' + key)
+        seen.add(key)
+        replacement = read_module(path)
+        existing = inventory.get(key, [])
+        if replacement is None or replacement.release != release or not existing:
+            raise ValueError('override must replace an existing matching provider: ' + key)
+        exports = read_exports(path)
+        if any(m.vermagic != replacement.vermagic or read_exports(m.path) != exports for m in existing):
+            raise ValueError('override changes provider export ABI or vermagic: ' + key)
+        inventory[key] = [replacement]
+
+
+def provider_closure(bundle, roots, release, versions, overrides=()):
+    roots = [*roots, *overrides]
     if not roots:
         return []
     for path in roots:
@@ -126,6 +152,7 @@ def provider_closure(bundle, roots, release, versions):
             raise ValueError('provider must be an actual regular .ko file')
     directories = list(dict.fromkeys([bundle / 'modules', *(p.parent for p in roots)]))
     inventory = REPORT['inventory'](directories)
+    apply_provider_overrides(inventory, overrides, release)
     initial = [REPORT['read_module'](p) for p in roots]
     if any(m is None or m.release != release for m in initial):
         raise ValueError('provider release differs from matching bundle')
@@ -199,7 +226,9 @@ if __name__ == '__main__':
     parser.add_argument('--gendwarfksyms', type=Path,
                         help='matching generator executable, retaining Android BSP --stable mode')
     parser.add_argument('--provider', type=Path, action='append', default=[],
-                        help='actual matching provider .ko; dependencies and original CRC/GPL/namespaces are retained')
+                         help='actual matching provider .ko; dependencies and original CRC/GPL/namespaces are retained')
+    parser.add_argument('--provider-override', type=Path, action='append', default=[],
+                         help='EXPLICIT disposable-test replacement of an existing provider with identical export ABI')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
@@ -210,5 +239,6 @@ if __name__ == '__main__':
             args.module_name, [p.resolve(strict=True) for p in args.headers],
             [p.resolve(strict=True) for p in args.include_dir],
             args.build_tools.resolve(strict=True) if args.build_tools else None,
-            [p.resolve(strict=True) for p in args.provider],
-            args.gendwarfksyms.resolve(strict=True) if args.gendwarfksyms else None)
+             [p.resolve(strict=True) for p in args.provider],
+             args.gendwarfksyms.resolve(strict=True) if args.gendwarfksyms else None,
+             [p.resolve(strict=True) for p in args.provider_override])

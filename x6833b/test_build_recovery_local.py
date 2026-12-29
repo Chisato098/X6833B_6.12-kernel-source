@@ -4,6 +4,7 @@ import runpy
 import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -11,6 +12,33 @@ BUILD = runpy.run_path(str(Path(__file__).with_name('build-recovery-local.py')))
 
 
 class IncrementalRecoveryBuildTest(unittest.TestCase):
+    def test_provider_override_is_explicit_and_preserves_every_export_field(self):
+        old = SimpleNamespace(path=Path('/baseline/adapter_class.ko'), release='6.12', vermagic='6.12 SMP')
+        new = SimpleNamespace(path=Path('/candidate/adapter_class.ko'), release='6.12', vermagic='6.12 SMP')
+        export = {'operation': (0x1234, 'EXPORT_SYMBOL_GPL', 'NAMESPACE')}
+        inventory = {'adapter_class': [old, new]}
+        BUILD['apply_provider_overrides'](inventory, [new.path], '6.12', lambda p: new, lambda p: export)
+        self.assertEqual(inventory, {'adapter_class': [new]})
+        for altered in ({}, {'operation': (0x4321, 'EXPORT_SYMBOL_GPL', 'NAMESPACE')},
+                        {'operation': (0x1234, 'EXPORT_SYMBOL', 'NAMESPACE')},
+                        {'operation': (0x1234, 'EXPORT_SYMBOL_GPL', '')}):
+            with self.subTest(altered=altered), self.assertRaisesRegex(ValueError, 'export ABI'):
+                BUILD['apply_provider_overrides']({'adapter_class': [old]}, [new.path], '6.12',
+                    lambda p: new, lambda p: export if p == old.path else altered)
+
+    def test_provider_override_refuses_unknown_duplicate_release_and_magic(self):
+        path = Path('/candidate/a.ko')
+        module = SimpleNamespace(path=path, release='6.12', vermagic='6.12 SMP')
+        with self.assertRaisesRegex(ValueError, 'existing matching'):
+            BUILD['apply_provider_overrides']({}, [path], '6.12', lambda p: module)
+        with self.assertRaisesRegex(ValueError, 'existing matching'):
+            BUILD['apply_provider_overrides']({'a': [module]}, [path], '5.10', lambda p: module)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            BUILD['apply_provider_overrides']({'a': [module]}, [path, path], '6.12', lambda p: module, lambda p: {})
+        other = SimpleNamespace(path=path, release='6.12', vermagic='6.12 PREEMPT')
+        with self.assertRaisesRegex(ValueError, 'vermagic'):
+            BUILD['apply_provider_overrides']({'a': [other]}, [path], '6.12', lambda p: module, lambda p: {})
+
     def test_matching_generator_retains_android_stable_mode_as_one_make_argument(self):
         self.assertEqual(BUILD['generator_flags'](None), [])
         with tempfile.TemporaryDirectory(dir='/tmp/opencode') as temp:
