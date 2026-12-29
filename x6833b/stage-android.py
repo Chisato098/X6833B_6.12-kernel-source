@@ -51,7 +51,7 @@ mtk_battery_manager mediatek-cpufreq-hw mtk-socinfo sec-rng
 HOLD = set(map(normalize, '''
 tkv_recovery isee iommu_test mtk-scpsys-bringup clk-bringup mtk-spmi-pmic
 rt9471 sc8548_charger mtk_pep40 mtk_pep20 mtk_pep mtk_pd_charging mtk_pep50
-mtk-scp-audio shrink_slabd
+mtk-scp-audio shrink_slabd mtk_chg_det
 '''.split()))
 
 

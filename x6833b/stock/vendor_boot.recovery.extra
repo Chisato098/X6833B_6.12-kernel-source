@@ -1,0 +1,10 @@
+mediatek-cpufreq-hw.ko
+mt6375-adc.ko
+mt6375-auxadc.ko
+mt6375.ko
+mtk-dvfsrc-devfreq.ko
+mtk-swpm-perf-arm-pmu.ko
+mtk_chg_det.ko
+mtk_slbc.ko
+regulator-vibrator.ko
+vcp_status.ko

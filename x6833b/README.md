@@ -27,6 +27,11 @@ The stock module lists contain names and order only: 169 from the normal boot li
 
 ### OrangeFox R12.0 on HiOS 16.3 Stable
 
+The active [recovery-only bring-up](RECOVERY-BRINGUP.md) now stages 188 matching
+6.12 modules (182 automatic, six optional), separately from E2's original
+107-module recovery. All staged files load in RAM-only QEMU on their matching
+kernel. E3 mount helpers remain experimental; there is **no new flashable E3**.
+
 The [recovery tools](recovery/) rebuild the recovery fragment of a specific X6833B OrangeFox D `vendor_boot.img` for slot `_a`. The paired 6.12.121 `boot.img` is separate from the development BSP above. Keep both original images and a data backup off the phone. The kernel build does not run these tools.
 
 E1 validates the active `system_a` and `vendor_a` dm-linear extents against the actual UFS `super` capacity and checks the loop device number assigned by the kernel. It retains the ROM checks, OEM authentication services and 107 recovery modules. The device owner confirmed that E1 displayed internal storage and opened files. Export to the host still needs verification.

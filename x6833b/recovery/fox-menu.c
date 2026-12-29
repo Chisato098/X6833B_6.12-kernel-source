@@ -82,7 +82,11 @@ static void logical(int ctl, uint64_t capacity, const char *base, const char *la
         enum fs type = identify(fd, bytes);
         if ((!vendor || type == EROFS_FS) &&
             linear_super(ctl, name, dev, bytes / 512, capacity, ro, &after) && before == after)
+#ifdef FOX_E3_STANDARD_PATHS
+            entry(node, base, label, type);
+#else
             entry(node, vendor ? "vendor_root" : base, label, type);
+#endif
     }
     close(fd);
 }
@@ -96,8 +100,15 @@ static void alias(const char *source, unsigned id, const char *dest, const char 
     if (lstat(source, &st) || !S_ISDIR(st.st_mode) || st.st_dev != makedev(259, id) ||
         statvfs(source, &vfs) || !(vfs.f_flag & ST_RDONLY))
         return;
+#ifdef FOX_E3_STANDARD_PATHS
+    char node[64];
+    (void)dest;
+    snprintf(node, sizeof(node), "/dev/block/sdc%u", id + 16);
+    entry(node, source + 1, label, EXT4_FS);
+#else
     printf("/%s ext4 %s flags=display=\"%s (RO)\";fsflags=ro,bind;ignoreblkid;"
-           "canbewiped=0;backup=0;wipeingui=0\n", dest, source, label);
+            "canbewiped=0;backup=0;wipeingui=0\n", dest, source, label);
+#endif
 }
 
 static void tranfs(void)
@@ -115,6 +126,13 @@ static void tranfs(void)
 
 int main(int argc, char **argv)
 {
+#ifdef FOX_E3_STANDARD_PATHS
+    /* Never publish a /vendor menu entry in init's OEM service namespace. */
+    struct stat own, init;
+    if (stat("/proc/self/ns/mnt", &own) || stat("/proc/1/ns/mnt", &init) ||
+        (own.st_dev == init.st_dev && own.st_ino == init.st_ino))
+        return 1;
+#endif
     static const char *const optional[] = {
         "tr_carrier", "tr_company", "tr_mi", "tr_overlayfs", "tr_preload", "tr_product",
         "tr_region", "tr_manifest", "tr_theme", "tr_misc", "tr_system"
@@ -131,7 +149,13 @@ int main(int argc, char **argv)
     logical(ctl, bytes / 512, "vendor_dlkm", "Vendor DLKM");
     logical(ctl, bytes / 512, "odm_dlkm", "ODM DLKM");
     alias("/metadata", 1, "metadata_ro", "Metadata");
+#ifdef FOX_E3_STANDARD_PATHS
+    /* OrangeFox Get_Root_Path truncates nested /mnt/vendor/persist to /mnt.
+     * The E3 helper creates a namespace-local path alias to this root entry. */
+    alias("/persist", 2, "persist", "Persist");
+#else
     alias("/mnt/vendor/persist", 2, "persist_ro", "Persist");
+#endif
     if (!strcmp(argv[1], "with-tranfs"))
         tranfs();
     for (size_t i = 0; i < sizeof(optional) / sizeof(optional[0]); ++i)

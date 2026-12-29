@@ -418,6 +418,12 @@ define_mgk_ddk_ko(
     ],
 )
 
+# Explicit recovery candidate; physical BC1.2/PMIC/charging paths remain held.
+define_mgk_ddk_ko(
+    name = "mtk_chg_det",
+    srcs = ["mtk_chg_det.c"],
+)
+
 define_mgk_ddk_ko(
     name = "mtk_chg_type_det",
     srcs = [

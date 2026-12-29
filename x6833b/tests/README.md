@@ -35,6 +35,23 @@ unmapped page. A fault must rewind the iterator, including when the ring wraps.
 The script checks read-only counters and three reloads (`DRIVERS result=0`).
 These are copy-helper tests, not a claim of working SCP firmware or PCM audio.
 
+`chg-det-test.c` supplies real IIO, regmap, power-supply, software-node and IRQ
+domain objects backed only by RAM. Build it separately from `mtk_chg_det.ko`
+against the same prepared kernel, and supply both modules at the guest root.
+`chg-det-test.sh` checks 322 cases per insertion, three reloads: deferred probe,
+missing-IRQ unwind after notifier registration, the legacy ADC scale and errors,
+an actual threaded IRQ on a chip that requires ONESHOT, PMIC-read failure without
+a false unplug, plug/unplug transitions, notifier work, and provider removal.
+It does not run power-off charging mode, use charger hardware or establish safe
+physical charging. Both fixture and script refuse a non-QEMU DT model before
+registering synthetic providers. Neither fixture nor held driver is autoloaded.
+
+`recovery-modules-test.sh` expects the exact staged module files/metadata under
+`/lib/modules`, plus `recovery-optional.load` generated from `recovery.json`.
+It tests automatic and optional phases separately, rejects several held/test
+drivers, and checks four DMA heaps and zram LZ4. Hardware-free loading in QEMU
+does not prove successful hardware probes or the completeness of the recovery.
+
 Pure host tests require Python 3.10+, pyelftools, OpenSSL, clang and a C compiler:
 
 ```sh
