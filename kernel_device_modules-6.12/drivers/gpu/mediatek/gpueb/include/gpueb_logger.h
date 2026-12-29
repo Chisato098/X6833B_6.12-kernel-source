@@ -32,11 +32,13 @@ struct gpueb_work_struct {
 
 int gpueb_logger_init(struct platform_device *pdev,
                     phys_addr_t start, phys_addr_t limit);
+int gpueb_logger_register_device(struct platform_device *pdev);
 
 unsigned int gpueb_log_if_poll(struct file *file, poll_table *wait);
 ssize_t gpueb_log_if_read(struct file *file,
         char __user *data, size_t len, loff_t *ppos);
 int gpueb_log_if_open(struct inode *inode, struct file *file);
+int gpueb_log_if_release(struct inode *inode, struct file *file);
 
 
 extern struct device_attribute dev_attr_gpueb_mobile_log;

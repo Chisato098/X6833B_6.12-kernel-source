@@ -55,7 +55,6 @@ static int __gpueb_pdrv_probe(struct platform_device *pdev);
  * ===============================================
  */
 
-static struct workqueue_struct *gpueb_logger_workqueue;
 static void __iomem *g_gpueb_gpr_base;
 static void __iomem *g_gpueb_cfgreg_base;
 static void __iomem *g_mfg0_pwr_con;
@@ -96,37 +95,6 @@ static struct platform_driver g_gpueb_pdrv = {
 #endif
 	},
 };
-
-const struct file_operations gpueb_log_file_ops = {
-	.owner = THIS_MODULE,
-	.read = gpueb_log_if_read,
-	.open = gpueb_log_if_open,
-	.poll = gpueb_log_if_poll,
-};
-
-static struct miscdevice gpueb_device = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = "gpueb",
-	.fops = &gpueb_log_file_ops
-};
-
-static int gpueb_create_files(void)
-{
-	int ret = 0;
-
-	ret = misc_register(&gpueb_device);
-	if (unlikely(ret != 0)) {
-		gpueb_log_i(GPUEB_TAG, "misc register failed");
-		return ret;
-	}
-
-	ret = device_create_file(gpueb_device.this_device,
-			&dev_attr_gpueb_mobile_log);
-	if (unlikely(ret != 0))
-		return ret;
-
-	return 0;
-}
 
 void __iomem *gpueb_get_gpr_base(void)
 {
@@ -236,15 +204,15 @@ static int __gpueb_pdrv_probe(struct platform_device *pdev)
 	of_property_read_u32(pdev->dev.of_node, "gpueb-logger-support",
 			&gpueb_logger_support);
 	if (gpueb_logger_support == 1) {
-		gpueb_logger_workqueue = create_singlethread_workqueue("GPUEB_LOG_WQ");
-		if (gpueb_logger_init(pdev,
+		ret = gpueb_logger_init(pdev,
 				gpueb_get_reserve_mem_virt(0),
-				gpueb_get_reserve_mem_size(0)) == -1) {
+				gpueb_get_reserve_mem_size(0));
+		if (ret < 0) {
 			gpueb_log_i(GPUEB_TAG, "logger init fail");
 			goto err;
 		}
 
-		ret = gpueb_create_files();
+		ret = gpueb_logger_register_device(pdev);
 		if (unlikely(ret != 0)) {
 			gpueb_log_i(GPUEB_TAG, "create files fail");
 			goto err;
