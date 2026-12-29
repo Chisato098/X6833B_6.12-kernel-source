@@ -19,6 +19,13 @@ providers. There is no modpost-error bypass or symbol/vermagic patching.
 The actual vendor SiP header supplies GPUEB's secure-call ID before the upstream
 header sharing its include guard; no secure call is disabled or invented.
 
+The selected matching gendwarfksyms runs in Android ``--stable`` mode, retaining
+the existing kernel kABI rules. Replacing the whole Kbuild command variable
+without its mode suffix produces different export CRCs despite unchanged public
+headers. Direct calculation on the actual adapter object with the correct mode
+matches all17 baseline exports. No CRC is overwritten and no new kABI hiding
+rule is added. The builder records the generator hash/mode and full make argv.
+
 Every one of the17 names in REMAINING-PORTS.rst receives a result row. Missing
 implementations remain explicit failures, not renamed components or empty
 modules. The script exits nonzero until all17 compile. ``result.json`` records
@@ -26,11 +33,15 @@ sources, output/log hashes, provider build receipts, references and outstanding
 integration. The owner's pinned stock aging module is needed solely to extract
 its numerical calibration table into that new output directory.
 
-Batch-v4:9 compiled candidates,0 compiler/link failures,8 implementations still
-missing. Fingerprint-v2 and RS4 RFC are reference-only, not equivalent stock
-ports. Aging still lacks real charger/gauge registration. Expanded-key has no
-production DT binding or runtime validation. No compiled candidate is promoted
-to a finished port or eligible for automatic staging merely by this result.
+Batch-v7:10 compiled candidates,0 compiler/link failures,7 implementations still
+missing. The V908 RFC and PCA wrapper are now actual sources, not RS4 aliases.
+Fingerprint-v2 is still reference-only, not an equivalent stock port. Aging lacks
+real charger/gauge registration; expanded-key lacks production DT/runtime
+validation; RFC/PCA lack real factory/USB/authentication integration. This batch
+uses the explicit stable generator mode and a private operation SRCU domain in
+the support adapter class; all17 adapter export CRCs match the baseline.
+No compiled candidate is promoted to
+a finished port or eligible for automatic staging merely by these results.
 
 The baseline Image/configuration/symbol-version hashes are checked unchanged.
 The existing E3.1 image pair and rollback package remain untouched. Combined

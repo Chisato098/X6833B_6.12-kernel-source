@@ -130,11 +130,19 @@ Source/interface work still needed
   Real supplier/fault/lifetime tests do not supply the complete stock policy.
   No physical high-voltage test until provider/fault/thermal contracts pass.
 * ``rfc_ta.ko``: stock has a charger/prop_ta I2C protocol with watchdog, reset,
-  version/status/current/voltage/temperature operations. The existing RS4
-  implementation is not proven equivalent; do not reuse its wire format by name.
+  version/status/current/voltage/temperature operations. A new V908 source now
+  implements its actual CRC8 framing/register operations, checked bridge cleanup,
+  bounded readback and typed exclusive ownership. It replaces the RS4 reference
+  in the experimental batch, not in staging. The real factory/USB/protection
+  owner and authentication remain unresolved; absent ownership refuses I/O.
+  See power/supply/RFC-PORTING.rst. No physical negotiation was performed.
 * ``pca_rfc_ta.ko``: adapter/TCPC wrapper needs the real rfc_ta/prop_ta and
-  factory-policy contracts, notifier lifetime, capability/firmware/watchdog and
-  hard-reset behavior. Its stock dependency on tran_auto_test remains unresolved.
+  factory-policy contracts. A new typed wrapper implements capability/firmware/
+  measurement/watchdog/RFC-reset operations and receives real TCPC events through
+  the PD adapter notifier. Old USB-switch offsets and factory property numbers
+  are not transplanted. Full factory/USB/authentication integration, combined
+  lifetime/fault tests and the separately built adapter-class candidate remain
+  gates. See power/supply/PCA-RFC-PORTING.rst; this is not a finished stock port.
 * ``tran_expand_key.ko``: six exports implement manual-hang and PMIC long-press
   functionality, not merely ordinary key input. A new guarded platform candidate
   implements the actual gesture, PMIC duration/debounce, long-press sync/restart

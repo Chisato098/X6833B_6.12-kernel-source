@@ -64,12 +64,16 @@ def plan(src):
             providers=['mtk_disp_notify.ko', 'spi-mt65xx.ko', 'mcDrvModule.ko'],
             support_providers=['rs4_tee_sched'],
             reference_only=True),
-        'rfc_ta.ko': dict(sources=[power / 'rs4_rfc_ta.c'],
-            headers=[power / n for n in ('sc8548_rfc.h', 'adapter_class.h',
-                                        'charger_class.h', 'charger_transsion.h')],
-            includes=[v / 'include'], providers=['adapter_class.ko', 'charger_class.ko'],
-            support_providers=['sc8548_charger'],
-            reference_only=True),
+        'rfc_ta.ko': dict(sources=[power / 'rfc_ta.c'],
+            headers=[power / n for n in ('tran_rfc_bus.h', 'charger_class.h', 'charger_transsion.h')] +
+                    [power / 'prop_ta_class/prop_ta_class.h'],
+            providers=['prop_ta_class.ko', 'charger_class.ko'],
+            integration_pending=['Real exclusive bus/factory/protection owner and authentication support are required; physical communication is refused without the owner.']),
+        'pca_rfc_ta.ko': dict(sources=[power / 'pca_rfc_ta.c'],
+            headers=[power / 'adapter_class.h', power / 'prop_ta_class/prop_ta_class.h'],
+            providers=['adapter_class.ko', 'prop_ta_class.ko', 'mtk_pd_adapter.ko'],
+            runtime_support_candidates=['adapter_class'],
+            integration_pending=['Requires drained adapter-class candidate for runtime, actual RFC bus/authentication and factory reporting; no private USB-switch offsets or manufactured authentication.']),
         'tran_battery_aging.ko': dict(sources=[power / 'tran_battery_aging.c'],
             headers=[power / 'tran_battery_aging.h'],
             integration_pending=['Real charger/gauge must register the typed snapshot provider; no fake qmax/plug data.']),
@@ -83,7 +87,6 @@ def plan(src):
         'mtk-mmc-autok.ko': 'Legacy 18-export contract has no source port; 6.12 MMC internal tuning is not that API.',
         'mtk_tran_hvdcp20.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
         'mtk_tran_tc30.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
-        'pca_rfc_ta.ko': 'No complete stock RFC adapter/TCPC wrapper implementation.',
         'tran_auto_test.ko': 'No complete stock factory/PSY/notifier module implementation.',
         'tran_chg.ko': 'No complete stock JEITA/thermal/current/aging policy module implementation.',
         'tran_otg.ko': 'No complete stock OTG protection/adapter module implementation.',
@@ -94,12 +97,11 @@ def plan(src):
 
 def support_plan(src):
     d = src / 'kernel_device_modules-6.12/drivers'
-    power = d / 'power/supply'
     return {
-        'sc8548_charger': dict(sources=[power / 'sc8548_charger.c'],
-            headers=[power / n for n in ('sc8548_rfc.h', 'charger_class.h', 'charger_transsion.h')],
-            providers=['charger_class.ko'], reference_only=True),
         'rs4_tee_sched': dict(sources=[d / 'tee/gud/rs4_tee_sched.c'], reference_only=True),
+        'adapter_class': dict(sources=[d / 'power/supply/adapter_class.c'],
+            headers=[d / 'power/supply/adapter_class.h'],
+            integration_pending=['Operation draining is compile-only; do not silently substitute the baseline runtime provider.']),
     }
 
 
@@ -135,12 +137,13 @@ def main():
         generator = args.gendwarfksyms.resolve(strict=True)
         if not re.fullmatch(r'[A-Za-z0-9_./+-]+', str(generator)):
             parser.error('generator path must be Kbuild safe')
-        env['MAKEFLAGS'] = 'gendwarfksyms=' + str(generator)
     rows = {n: {'stock_module': n, 'status': 'missing-implementation', 'reason': reason,
                 'stock_equivalence_verified': False, 'phone_staged': False}
             for n, reason in missing.items()}
     argv = [sys.executable, str(src / 'x6833b/build-recovery-local.py'),
             str(lab / 'work/local-ddk/kernel'), str(kernel)]
+    if args.gendwarfksyms:
+        argv += ['--gendwarfksyms', str(generator)]
     support_results = {}
 
     def build(item):
@@ -180,6 +183,7 @@ def main():
                   'kcflags': local_env.get('KCFLAGS', ''),
                   'errors': errors[:30], 'reference_only': spec.get('reference_only', False),
                   'integration_pending': spec.get('integration_pending', []),
+                  'runtime_support_candidates': spec.get('runtime_support_candidates', []),
                   'stock_equivalence_verified': False, 'phone_staged': False}
         if output.is_dir():
             result['produced_modules'] = {p.name: sha(p) for p in output.glob('*.ko')}
@@ -200,12 +204,14 @@ def main():
               'generated_numerical_table': table_metadata,
               'built': sum(r['status'] == 'built' for r in rows.values()),
               'build_failed': sum(r['status'] == 'build-failed' for r in rows.values()),
+              'support_build_failed': sum(r['status'] == 'build-failed' for r in support_results.values()),
               'missing_implementation': len(missing), 'baseline_sha256': baseline,
               'runtime_tests_started': False, 'flash_package_created': False,
               'gendwarfksyms_sha256': sha(generator) if args.gendwarfksyms else None}
+    result['gendwarfksyms_mode'] = 'stable' if args.gendwarfksyms else 'kbuild-default'
     (root / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({k: result[k] for k in ('stock_rows', 'built', 'build_failed', 'missing_implementation')}, indent=2))
-    return 0 if result['built'] == 17 else 1
+    return 0 if result['built'] == 17 and not result['support_build_failed'] else 1
 
 
 if __name__ == '__main__':
