@@ -79,6 +79,10 @@ Source/interface work still needed
   A subsequent byte-length repair and tests with the real matching mailbox
   provider on RAM pass117 checks x3 (80 matching closure imports), including
   exact-byte and default word-copy paths rather than only a writer mock.
+  Error-aware writes now stop at the first failure, retain pending snapshots,
+  unwind failed initialization and report PM errors with retry/refresh recovery;
+  the extended supplier-fault matrix passes339 checks x3. This is still not the
+  firmware/GHPM protocol or a complete parent/common-core teardown implementation.
 * ``fair.ko``: stock has nine scheduler exports and scene/UID/key-task proc
   controls. The newer MediaTek scheduler is not the same contract. Establish
   matching task/refcount, CPU-selection and hook lifetimes before implementing

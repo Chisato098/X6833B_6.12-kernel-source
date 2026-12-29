@@ -156,6 +156,30 @@ The completed matrix passes 117 checks x3 plus the guard; provider and fixture
 have 80 matching imports in their closure. Both parent/timesync Kbuild objects
 also pass. This adds no mailbox probe, IRQ, physical mapping or firmware test.
 
+Mailbox-write failure continuation
+-----------------------------------
+
+Each four-word update now stops at the first supplier failure. Negative errors
+are preserved and positive non-success statuses become ``-EIO``. A failed or
+possibly-delivered write cannot clear the pending snapshot: the unchanged void
+update export retries from the first word with a new version. Direct updates and
+the GHPM-deferred path use the same error-aware writer.
+
+Initial write failure removes the devres action and drains all timesync state,
+returning the supplier error instead of successful probe. Suspend/resume return
+errors through the parent's PM callbacks. Failed freeze attempts an unfreeze and
+restores active refresh because a rejected suspend may receive no resume call;
+the first freeze error remains the result even if its undo also fails. Resume
+reports a failed unfreeze while retaining the pending update and refresh source.
+
+The extended RAM/provider matrix passes 339 checks per insertion x3 plus guard.
+It injects failure at every word, negative/positive statuses, undelivered and
+delivered-but-reported-failed writes, init cleanup/retry, direct/deferred updates,
+and failed suspend/resume recovery. Successful writes still run the real matching
+mailbox provider; injection is confined to the marked fixture. Parent/timesync
+objects pass with the new PM return types. This does not validate firmware's
+response to interrupted transactions or GHPM's real power/ownership protocol.
+
 Unresolved -- do not deploy this source
 ---------------------------------------
 
@@ -174,6 +198,6 @@ need repair; table bounds do not fix these lifetimes. Logger safety is tested
 separately; the earlier memory
 fixture still does not cover logger or mailbox behavior. Actual IPI ownership,
 power/firmware shutdown and physical coherency, gpufreq/secure-bus protocol,
-mailbox-write errors and timesync integration with real power/firmware, as well
+timesync integration with real power/firmware, as well
 as hw-voter/GHPM callbacks, remain gates. No complete GPUEB module
 build, actual reserved region, firmware execution or hardware probe is claimed.

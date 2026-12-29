@@ -62,14 +62,12 @@ static void __iomem *g_mfg0_pwr_con;
 #if IS_ENABLED(CONFIG_PM)
 static int gpueb_suspend(struct device *dev)
 {
-	gpueb_timesync_suspend();
-	return 0;
+	return gpueb_timesync_suspend();
 }
 
 static int gpueb_resume(struct device *dev)
 {
-	gpueb_timesync_resume();
-	return 0;
+	return gpueb_timesync_resume();
 }
 
 static const struct dev_pm_ops gpueb_dev_pm_ops = {

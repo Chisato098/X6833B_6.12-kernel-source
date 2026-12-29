@@ -85,9 +85,10 @@ static int arch_counter_get_width(void)
 	return clamp_val(ilog2(min_cycles - 1) + 1, 56, 64);
 }
 
-static void gpueb_ts_update(int suspended, u64 tick, u64 ts)
+static int gpueb_ts_update(int suspended, u64 tick, u64 ts)
 {
 	u32 header, val;
+	int ret;
 
 	gpueb_base_ver = (gpueb_base_ver + 1)%(timesync_max_ver+1);
 
@@ -100,30 +101,44 @@ static void gpueb_ts_update(int suspended, u64 tick, u64 ts)
 	/* update tick, h -> l */
 	val = (tick >> 32) & 0xFFFFFFFF;
 	val |= header;
-	gpueb_ts_write(GPUEB_TS_MBOX_TICK_H, val);
+	ret = gpueb_ts_write(GPUEB_TS_MBOX_TICK_H, val);
+	if (ret)
+		goto failed;
 
 	/* fix update sequence to promise atomicity */
 	mb();
 
 	val = tick & 0xFFFFFFFF;
-	gpueb_ts_write(GPUEB_TS_MBOX_TICK_L, val);
+	ret = gpueb_ts_write(GPUEB_TS_MBOX_TICK_L, val);
+	if (ret)
+		goto failed;
 
 	/* fix update sequence to promise atomicity */
 	mb();
 
 	/* update ts, l -> h */
 	val = ts & 0xFFFFFFFF;
-	gpueb_ts_write(GPUEB_TS_MBOX_TS_L, val);
+	ret = gpueb_ts_write(GPUEB_TS_MBOX_TS_L, val);
+	if (ret)
+		goto failed;
 
 	/* fix update sequence to promise atomicity */
 	mb();
 
 	val = (ts >> 32) & 0xFFFFFFFF;
 	val |= header;
-	gpueb_ts_write(GPUEB_TS_MBOX_TS_H, val);
+	ret = gpueb_ts_write(GPUEB_TS_MBOX_TS_H, val);
+	if (ret)
+		goto failed;
 
 	/* fix update sequence to promise atomicity */
 	mb();
+	return 0;
+failed:
+	/* The supplier also has positive non-success statuses. Do not let those
+	 * escape as successful probe/PM results, or commit the remaining words.
+	 */
+	return ret < 0 ? ret : -EIO;
 }
 
 void gpueb_timesync_update(void)
@@ -133,8 +148,10 @@ void gpueb_timesync_update(void)
 	/* This export can be called before probe or after devres cleanup. */
 	spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
 	if (timesync_ctx.enabled && need_sync) {
-		gpueb_ts_update(latest_freeze, latest_tick, latest_ts);
-		need_sync = false;
+		/* Keep the complete snapshot pending after any partial/uncertain
+		 * write. A retry starts at the first word with a new header version.
+		 */
+		need_sync = !!gpueb_ts_update(latest_freeze, latest_tick, latest_ts);
 	}
 	spin_unlock_irqrestore(&timesync_ctx.lock, irq_flags);
 }
@@ -150,17 +167,17 @@ static struct cyclecounter timesync_cc = {
 	.read	= timesync_tick_read
 };
 
-static void timesync_sync_base_internal(unsigned int flag)
+static int timesync_sync_base_internal(unsigned int flag)
 {
 	u64 tick, ts;
 	unsigned long irq_flags = 0;
-	int freeze;
+	int freeze, ret = 0;
 
 	spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
 	if (!timesync_ctx.enabled ||
 	    (timesync_suspended && !(flag & TIMESYNC_FLAG_FREEZE))) {
 		spin_unlock_irqrestore(&timesync_ctx.lock, irq_flags);
-		return;
+		return 0;
 	}
 
 	ts = timecounter_read(&timesync_counter);
@@ -177,19 +194,20 @@ static void timesync_sync_base_internal(unsigned int flag)
 	latest_freeze = freeze;
 
 	/* sync with gpueb */
-	if (!g_ghpm_support)
-		gpueb_ts_update(freeze, tick, ts);
-	else
-		/* no need to sync when gpueb power on every time */
-		need_sync = true;
+	need_sync = true;
+	if (!g_ghpm_support) {
+		ret = gpueb_ts_update(freeze, tick, ts);
+		need_sync = !!ret;
+	}
 
 	spin_unlock_irqrestore(&timesync_ctx.lock, irq_flags);
 
 	gpueb_log_i(GPUEB_TAG, "%s update base: ts=%llu, tick=0x%llx, fz=%d, ver=%d",
 		TIMESYNC_TAG, ts, tick, freeze, gpueb_base_ver);
+	return ret;
 }
 
-static void timesync_sync_base(unsigned int flag)
+static int timesync_sync_base(unsigned int flag)
 {
 	unsigned long flags;
 
@@ -198,8 +216,9 @@ static void timesync_sync_base(unsigned int flag)
 		if (timesync_ctx.enabled && !timesync_suspended)
 			queue_work(timesync_workqueue, &timesync_ctx.work);
 		spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+		return 0;
 	} else {
-		timesync_sync_base_internal(flag);
+		return timesync_sync_base_internal(flag);
 	}
 }
 
@@ -367,7 +386,12 @@ int gpueb_timesync_init(struct platform_device *pdev)
 	timesync_ctx.enabled = 1;
 	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
 
-	timesync_sync_base(TIMESYNC_FLAG_SYNC);
+	ret = timesync_sync_base(TIMESYNC_FLAG_SYNC);
+	if (ret) {
+		devm_remove_action(&pdev->dev, gpueb_timesync_release, &pdev->dev);
+		timesync_stop_locked();
+		goto out;
+	}
 	hrtimer_start(&timesync_refresh_timer, timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
 	ret = 0;
 out:
@@ -375,9 +399,10 @@ out:
 	return ret;
 }
 
-void gpueb_timesync_suspend(void)
+int gpueb_timesync_suspend(void)
 {
 	unsigned long flags;
+	int ret = 0;
 
 	mutex_lock(&timesync_lifecycle_lock);
 	if (!timesync_owner || timesync_suspended)
@@ -389,15 +414,28 @@ void gpueb_timesync_suspend(void)
 	cancel_work_sync(&timesync_ctx.work);
 
 	/* snchronize new sched_clock base to co-processors */
-	timesync_sync_base(TIMESYNC_FLAG_SYNC |
+	ret = timesync_sync_base(TIMESYNC_FLAG_SYNC |
 		TIMESYNC_FLAG_FREEZE);
+	if (ret) {
+		/* A failed device suspend is not guaranteed a resume callback.
+		 * Restore active refresh and attempt to undo a partial freeze. Keep
+		 * the original failure; an unsuccessful undo stays pending as well.
+		 */
+		spin_lock_irqsave(&timesync_ctx.lock, flags);
+		timesync_suspended = false;
+		spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+		timesync_sync_base(TIMESYNC_FLAG_SYNC | TIMESYNC_FLAG_UNFREEZE);
+		hrtimer_start(&timesync_refresh_timer, timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
+	}
 out:
 	mutex_unlock(&timesync_lifecycle_lock);
+	return ret;
 }
 
-void gpueb_timesync_resume(void)
+int gpueb_timesync_resume(void)
 {
 	unsigned long flags;
+	int ret = 0;
 
 	mutex_lock(&timesync_lifecycle_lock);
 	if (!timesync_owner || !timesync_suspended)
@@ -412,10 +450,14 @@ void gpueb_timesync_resume(void)
 	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
 
 	/* snchronize new sched_clock base to co-processors */
-	timesync_sync_base(TIMESYNC_FLAG_SYNC |
+	ret = timesync_sync_base(TIMESYNC_FLAG_SYNC |
 		TIMESYNC_FLAG_UNFREEZE);
+	/* Resume errors are reported, but do not strand the device without a
+	 * refresh source: any uncommitted snapshot is retained for retry.
+	 */
 	hrtimer_start(&timesync_refresh_timer, timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
 out:
 	mutex_unlock(&timesync_lifecycle_lock);
+	return ret;
 }
 

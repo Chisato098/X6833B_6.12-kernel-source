@@ -8,8 +8,8 @@
 
 struct platform_device;
 
-void gpueb_timesync_suspend(void);
-void gpueb_timesync_resume(void);
+int gpueb_timesync_suspend(void);
+int gpueb_timesync_resume(void);
 int gpueb_timesync_init(struct platform_device *pdev);
 void gpueb_timesync_update(void);
 

@@ -21,6 +21,10 @@ static int timer_id = 1, timer_offset = 12, slot_bytes = 4;
 static unsigned int ts_mbox = 1;
 static atomic_t writes = ATOMIC_INIT(0), bad_writes = ATOMIC_INIT(0);
 static atomic_t byte_copies = ATOMIC_INIT(0);
+static atomic_t write_calls = ATOMIC_INIT(0);
+static unsigned int write_word, fail_word;
+static int write_error;
+static bool fault_delivered;
 static DECLARE_WAIT_QUEUE_HEAD(write_wait);
 static u32 ram[32];
 static struct mtk_mbox_info info[2];
@@ -77,14 +81,20 @@ static int ram_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
 		     unsigned int slot, void *data, unsigned int len)
 {
 	static const unsigned int order[] = { 12, 13, 15, 14 };
-	unsigned int index = atomic_read(&writes);
 	int ret;
 
-	if (mbdev != &gpueb_mboxdev || mbox != 1 || slot != order[index % 4] ||
+	if (slot == order[0])
+		write_word = 0;
+	if (mbdev != &gpueb_mboxdev || mbox != 1 || write_word >= ARRAY_SIZE(order) ||
+	    slot != order[write_word] ||
 	    slot >= ARRAY_SIZE(ram) || !data || len != sizeof(u32)) {
 		atomic_inc(&bad_writes);
 		return -EINVAL;
 	}
+	write_word++;
+	atomic_inc(&write_calls);
+	if (write_word == fail_word && !fault_delivered)
+		return write_error;
 	/* Invoke the real matching provider on RAM, including its spinlock and
 	 * byte-length copy callback. No mailbox probe, IRQ or physical I/O occurs.
 	 */
@@ -94,9 +104,9 @@ static int ram_write(struct mtk_mbox_device *mbdev, unsigned int mbox,
 	if (READ_ONCE(ram[slot]) != *(u32 *)data)
 		atomic_inc(&bad_writes);
 	atomic_inc(&writes);
-	if (index % 4 == 3)
+	if (write_word == 4)
 		wake_up_all(&write_wait);
-	return MBOX_DONE;
+	return write_word == fail_word ? write_error : MBOX_DONE;
 }
 
 static struct workqueue_struct *ram_create_workqueue(const char *name)
@@ -179,6 +189,115 @@ static void rejected(struct platform_device *pdev, int error)
 	CHECK(atomic_read(&writes) == before_writes);
 	CHECK(!timesync_owner && !timesync_ctx.enabled && !timesync_workqueue);
 	valid_layout();
+}
+
+static void init_write_faults(struct platform_device *pdev)
+{
+	unsigned int position, delivered, positive;
+	int before_calls, before_writes, error;
+
+	for (position = 1; position <= 4; position++) {
+		for (delivered = 0; delivered <= 1; delivered++) {
+			for (positive = 0; positive <= 1; positive++) {
+				fail_word = position;
+				fault_delivered = delivered;
+				write_error = positive ? MBOX_PIN_BUSY : -ETIMEDOUT;
+				error = positive ? -EIO : -ETIMEDOUT;
+				before_calls = atomic_read(&write_calls);
+				before_writes = atomic_read(&writes);
+				CHECK(gpueb_timesync_init(pdev) == error);
+				CHECK(atomic_read(&write_calls) == before_calls + position);
+				CHECK(atomic_read(&writes) ==
+				      before_writes + position - !delivered);
+				CHECK(!timesync_owner && !timesync_ctx.enabled &&
+				      !timesync_workqueue && !need_sync);
+				CHECK(!hrtimer_active(&timesync_refresh_timer));
+				CHECK(!gpueb_timesync_suspend() && !gpueb_timesync_resume());
+			}
+		}
+	}
+	fail_word = 0;
+	valid_layout();
+	atomic_set(&writes, 0);
+	atomic_set(&byte_copies, 0);
+	atomic_set(&write_calls, 0);
+}
+
+static void direct_and_pm_write_faults(void)
+{
+	int before;
+
+	fail_word = 3;
+	write_error = -ETIMEDOUT;
+	fault_delivered = false;
+	before = atomic_read(&write_calls);
+	CHECK(timesync_sync_base(TIMESYNC_FLAG_SYNC) == -ETIMEDOUT);
+	CHECK(need_sync && atomic_read(&write_calls) == before + 3);
+	fail_word = 0;
+	gpueb_timesync_update();
+	CHECK(!need_sync && atomic_read(&write_calls) == before + 7);
+
+	fail_word = 2;
+	before = atomic_read(&write_calls);
+	CHECK(gpueb_timesync_suspend() == -ETIMEDOUT);
+	CHECK(!timesync_suspended && hrtimer_active(&timesync_refresh_timer));
+	CHECK(need_sync && !latest_freeze);
+	/* Stop at the error in freeze and again in its best-effort undo. */
+	CHECK(atomic_read(&write_calls) == before + 4);
+	fail_word = 0;
+	gpueb_timesync_update();
+	CHECK(!need_sync && !(ram[12] & TIMESYNC_HEADER_FREEZE) &&
+	      !(ram[14] & TIMESYNC_HEADER_FREEZE));
+
+	CHECK(!gpueb_timesync_suspend());
+	fail_word = 4;
+	write_error = MBOX_PIN_BUSY;
+	fault_delivered = true;
+	before = atomic_read(&write_calls);
+	CHECK(gpueb_timesync_resume() == -EIO);
+	CHECK(!timesync_suspended && hrtimer_active(&timesync_refresh_timer));
+	CHECK(need_sync && !latest_freeze);
+	CHECK(atomic_read(&write_calls) == before + 4);
+	fail_word = 0;
+	gpueb_timesync_update();
+	CHECK(!need_sync && atomic_read(&write_calls) == before + 8);
+}
+
+static void deferred_write_faults(void)
+{
+	unsigned int position, delivered, positive;
+	unsigned long flags;
+	int before, error, ret;
+
+	for (position = 1; position <= 4; position++) {
+		for (delivered = 0; delivered <= 1; delivered++) {
+			for (positive = 0; positive <= 1; positive++) {
+				fail_word = position;
+				fault_delivered = delivered;
+				write_error = positive ? MBOX_PIN_BUSY : -ETIMEDOUT;
+				error = positive ? -EIO : -ETIMEDOUT;
+				CHECK(!timesync_sync_base(TIMESYNC_FLAG_SYNC));
+				before = atomic_read(&write_calls);
+				gpueb_timesync_update();
+				CHECK(need_sync);
+				CHECK(atomic_read(&write_calls) == before + position);
+				/* The exported void ABI stays unchanged; the pending
+				 * snapshot, not a false success, carries the retry.
+				 */
+				spin_lock_irqsave(&timesync_ctx.lock, flags);
+				ret = gpueb_ts_update(0, latest_tick, latest_ts);
+				spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+				CHECK(ret == error);
+				fail_word = 0;
+				before = atomic_read(&write_calls);
+				gpueb_timesync_update();
+				CHECK(!need_sync && atomic_read(&write_calls) == before + 4);
+				CHECK(ram[13] == (u32)latest_tick && ram[15] == (u32)latest_ts);
+				CHECK((ram[12] & timesync_header_ver_mask) ==
+				      (ram[14] & timesync_header_ver_mask));
+			}
+		}
+	}
 }
 
 static int ram_probe(struct platform_device *pdev)
@@ -283,6 +402,7 @@ static int __init gpueb_timesync_test_init(void)
 	CHECK(!timesync_owner && !timesync_ctx.enabled && !timesync_workqueue);
 	CHECK(!atomic_read(&writes) && !hrtimer_active(&timesync_refresh_timer));
 	fail_action = false;
+	init_write_faults(unbound);
 	platform_device_put(unbound);
 	ret = platform_driver_register(&ram_driver);
 	if (ret)
@@ -317,6 +437,7 @@ static int __init gpueb_timesync_test_init(void)
 	CHECK(atomic_read(&byte_copies) == 8 && info[1].record.write_count == 12);
 	CHECK(ram[11] == 0x5a5a5a5a && ram[16] == 0xa5a5a5a5);
 	gpueb_mboxdev.memcpy_to_tiny = ram_copy;
+	direct_and_pm_write_faults();
 	CHECK(gpueb_timesync_init(pdev) == -EBUSY);
 	CHECK(hrtimer_active(&timesync_refresh_timer));
 	gpueb_timesync_suspend();
@@ -348,8 +469,10 @@ static int __init gpueb_timesync_test_init(void)
 	CHECK(need_sync && atomic_read(&writes) == before);
 	gpueb_timesync_update();
 	CHECK(!need_sync && atomic_read(&writes) == before + 4);
+	deferred_write_faults();
+	before = atomic_read(&writes);
 	gpueb_timesync_suspend();
-	CHECK(need_sync && atomic_read(&writes) == before + 4);
+	CHECK(need_sync && atomic_read(&writes) == before);
 	gpueb_timesync_update();
 	CHECK(!need_sync && (ram[12] & TIMESYNC_HEADER_FREEZE));
 	gpueb_timesync_resume();
