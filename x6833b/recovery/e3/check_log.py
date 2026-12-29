@@ -15,6 +15,14 @@ VOLUMES = {
 }
 
 
+def has_kernel_failure(output):
+    # BUG is a diagnostic token, not a substring of userspace's "I:DEBUG:".
+    # Keep matching diagnostics wherever they appear, including raw kernel
+    # lines without timestamps and module-prefixed loader errors.
+    return re.search(r'Kernel panic|\bBUG:|Oops:|WARNING: CPU|Unknown symbol|'
+                     r'disagrees about version', output) is not None
+
+
 def verify(output, fixture, layout):
     lines = output.splitlines()
     automatic, optional = fixture['automatic'], fixture['optional']
@@ -30,8 +38,18 @@ def verify(output, fixture, layout):
     positions = [lines.index(line) for line in required]
     if positions != sorted(positions):
         raise ValueError('combined test phases are out of order')
-    if re.search(r'Kernel panic|BUG:|Oops:|WARNING: CPU|Unknown symbol|'
-                 r'disagrees about version|RESIDUAL |BOOT-TEST E3 (?:combined )?FAIL', output):
+    tested = verify_mounts(output, layout)
+    return {'layout': layout, 'automatic': automatic, 'optional': optional,
+            'test_only_display_modules': 1, 'volumes': tested, 'result': 0,
+            'physical_validation': False, 'oem_authentication_tested': False,
+            'default_adb_namespace_tested': False}
+
+
+def verify_mounts(output, layout):
+    """Shared strict checks, without attributing one fixture's module count to another."""
+    lines = output.splitlines()
+    if has_kernel_failure(output) or re.search(
+            r'RESIDUAL |BOOT-TEST E3 (?:combined )?FAIL', output):
         raise ValueError('kernel, module or mount test failure')
     if re.search(r'^BOOT-TEST E3[^\n]*\b(?:result|errors)=(?!0(?:\s|$))', output, re.MULTILINE):
         raise ValueError('nonzero combined test result')
@@ -58,10 +76,23 @@ def verify(output, fixture, layout):
             raise ValueError('invalid read-only mountinfo') from error
     if sorted(mountinfo) != sorted(tested):
         raise ValueError('read-only mountinfo does not cover the tested volumes')
-    return {'layout': layout, 'automatic': automatic, 'optional': optional,
-            'test_only_display_modules': 1, 'volumes': sorted(tested), 'result': 0,
-            'physical_validation': False, 'oem_authentication_tested': False,
-            'default_adb_namespace_tested': False}
+    return sorted(tested)
+
+
+def verify_mount_candidate(output, layout):
+    lines = output.splitlines()
+    required = ['BOOT-TEST E3 private recovery namespace', 'BOOT-TEST E3 publish ready',
+                'BOOT-TEST E3 menu done', 'BOOT-TEST E3 result=0',
+                'BOOT-TEST E3-Mount hashes=107',
+                'BOOT-TEST E3-Mount status=GUI authentication=untested', 'X6833B-QEMU done']
+    if any(lines.count(line) != 1 for line in required):
+        raise ValueError('missing or duplicated E3-Mount test phase')
+    positions = [lines.index(line) for line in required]
+    if positions != sorted(positions):
+        raise ValueError('E3-Mount test phases are out of order')
+    return {'layout': layout, 'volumes': verify_mounts(output, layout),
+            'unchanged_module_records': 107, 'result': 0,
+            'physical_validation': False, 'oem_authentication_tested': False}
 
 
 if __name__ == '__main__':

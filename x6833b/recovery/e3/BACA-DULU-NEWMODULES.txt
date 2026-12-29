@@ -1,0 +1,122 @@
+CATATAN 2026-12-29: E3 ORIGINAL INI GAGAL BOOT DI HP PEMILIK.
+tkv.ko mengembalikan ENODEV, init berhenti lalu kernel panic. Jangan ulangi
+tes image original ini. Gunakan pasangan rollback atau kandidat perbaikan
+terpisah E3.1-TKVFix setelah membaca BACA-DULU-TKVFIX.txt. Petunjuk di bawah
+adalah catatan rilis original, bukan bukti bahwa E3 original dapat boot.
+
+X6833B OrangeFox E3-NewModules / Linux 6.12.121 v3b / HiOS 16.3 Stable
+UJI TERBATAS: KERNEL + SET 188 MODUL BARU, BUKAN SET LAMA 107 MODUL.
+Belum diuji di HP. Bukan release stabil atau port lengkap 209 modul stock.
+
+Pasangan WAJIB
+  boot.img + vendor_boot.img dalam ZIP ini HARUS digunakan bersama-sama.
+  Jangan campur boot/vendor_boot E3 dengan E1/E2 atau kernel lain.
+  Kernel: 6.12.121-android16-7-4k-x6833b-bsp.
+  188 modul: 182 autoload + 6 optional, 9.037 CRC impor cocok.
+  Optional tidak diload otomatis. Masih 15 stock rows HOLD + 17 unresolved;
+  tidak ada stub kosong, modul 5.10, pemalsuan vermagic atau force-load.
+  Semua file /lib/modules berasal dari staging v3b yang diverifikasi ulang,
+  tanpa fallback modul lama. E1/E2 disertakan HANYA untuk rollback.
+
+Syarat -- jika berbeda/tidak diketahui, JANGAN FLASH
+  - Infinix Note 30 X6833B MT6789, HiOS 16.3 Stable yang sama dengan tes E1/E2.
+  - Slot aktif a (_a), bootloader SUDAH unlocked, baterai minimal 50%.
+  - Backup boot DAN vendor_boot sebelum tes ke PC beserta checksum. Pastikan
+    bisa masuk fastboot lagi dengan tombol dan salin data penting KELUAR HP.
+  - Boot baru ditandatangani RSA2048 memakai key DEVELOPMENT lokal, bukan key
+    OEM atau key yang otomatis dipercaya bootloader terkunci. Hanya PUBLIC key
+    ikut ZIP. Jangan enroll key, mengubah vbmeta/AVB, atau relock bootloader.
+  - Jangan mengandalkan pengisian daya recovery ini. Driver charging/haptic
+    yang belum tervalidasi tetap HOLD dan tidak dimasukkan demi jumlah modul.
+
+Isi ZIP
+  boot.img, vendor_boot.img : pasangan BARU, masing-masing 64 MiB
+  SHA256SUMS               : checksum semua anggota ZIP selain manifest sendiri
+  candidate.json           : hash image, jumlah modul dan format signing
+  TEST-RESULTS.json         : bukti tes offline, BUKAN tes HP/autentikasi
+  boot-development.avbpubkey: public key development, bukan private key
+  rollback/                : pasangan boot lama + vendor_boot E1/E2 utuh
+  source/, audit/, tests/  : source, matriks modul dan bukti tes
+  Ekstrak di PC. ZIP ini BUKAN installer recovery.
+
+Pemeriksaan PC, tanpa menulis partisi
+  Linux: sha256sum -c SHA256SUMS
+  PowerShell:
+    Get-FileHash .\boot.img -Algorithm SHA256
+    Get-FileHash .\vendor_boot.img -Algorithm SHA256
+  Cocokkan hasil dengan SHA256SUMS. Di fastboot periksa:
+    fastboot getvar product
+    fastboot getvar current-slot
+    fastboot getvar unlocked
+    fastboot getvar partition-size:boot_a
+    fastboot getvar partition-size:vendor_boot_a
+  Pastikan X6833B, a, unlocked=yes, dan KEDUA ukuran 0x4000000 (67108864 byte).
+  Jika product hanya menyebut platform umum, konfirmasikan model dari Android
+  atau recovery lama. Hasil/error getvar yang tidak jelas BUKAN konfirmasi.
+
+Flash MANUAL setelah semua syarat, backup dan checksum terkonfirmasi
+    fastboot flash boot_a boot.img
+    fastboot flash vendor_boot_a vendor_boot.img
+    fastboot reboot recovery
+  Jika salah satu flash gagal, JANGAN reboot dengan pasangan campur. Selesaikan
+  pasangan yang cocok atau rollback KEDUANYA dahulu. Jika reboot recovery tidak
+  didukung, gunakan tombol. Jangan boot ke Android untuk tes kernel ini.
+  Jangan flash dtbo, vbmeta, super, vendor_dlkm, userdata, atau slot B.
+
+Tes BACA-SAJA
+  1. Pastikan GUI, layar, sentuhan dan ADB. Autentikasi normal di HP; periksa
+     Internal Storage seperti E1. Jangan install/wipe/format/repair/restore,
+     mengaktifkan Super RW, atau menulis file besar ke /data.
+  2. Jalankan `adb shell sh /cek` atau `sh /cek` di Terminal OrangeFox.
+     Saat GUI hidup harus namespace=GUI. Jika stage belum recovery atau ada
+     stop=..., HENTIKAN tes mount. stop=kernel/modules berarti pasangan/hash
+     gagal: rollback keduanya. Simpan hanya baris status yang aman.
+  3. Menu > Mount: Vendor, Vendor DLKM, ODM DLKM satu per satu. Periksa path
+     /vendor, /vendor_dlkm, /odm_dlkm di FILE MANAGER GUI, kemudian unmount.
+     DLKM hanya ditampilkan jika ada dan filesystem cocok.
+  4. Metadata/Persist memakai /metadata dan /persist dalam namespace GUI.
+     Alias /mnt/vendor/persist tersedia. Cukup cek status; jangan membuka atau
+     menyalin direktori kunci/mcRegistry.
+  5. Ulangi /cek setelah mount/unmount. Laporkan namespace, stage, stop, /data
+     dan baris Mount saja; jangan kirim PIN, sandi, kunci atau daftar file.
+     Setelah tes singkat, kembali ke pasangan lama yang diketahui bekerja.
+
+ADB
+  ADB biasa TETAP berada di namespace init/OEM agar mount Vendor GUI tidak
+  menutupi HAL/daemon OEM. `adb shell ls /vendor` biasa bukan isi mount GUI.
+  Untuk path yang sama dengan file manager:
+    adb shell /fox-mountns shell -c 'ls /vendor'
+  /cek otomatis memeriksa GUI. Tidak ada perubahan adbd atau policy.
+
+Rollback -- KEDUA image, bukan vendor_boot saja
+  Jika bootloop, layar/sentuhan/ADB gagal, storage tak terbaca atau autentikasi
+  gagal, masuk fastboot dengan tombol. Gunakan backup pasangan sebelum tes.
+  Atau boot lama + E1 tersertakan yang pernah dikonfirmasi pemilik membaca data:
+    fastboot flash boot_a rollback/boot-E1-E2.img
+    fastboot flash vendor_boot_a rollback/vendor_boot-E1.img
+    fastboot reboot recovery
+  Boot E1/E2 SHA-256:
+    1453369addb1d701dfb27df0476840e66f1ac2bad412d39635fc922691ccc3d0
+  Vendor_boot E1 SHA-256:
+    23cb71dc94cb318f30a2588fb5393d2803eb0c6c989e78b8b9c9dd7cb1060064
+  Vendor_boot E2 SHA-256 (menu Mount lama masih bermasalah pada HP pemilik):
+    8cdfc76453fa739d43d8a6b52b13aea7acb58d313941f46f8ad89f73ae5adeaf
+  Jangan menghapus data atau memperbaiki filesystem untuk mengatasi boot gagal.
+
+Batas teknis
+  Semua 188 modul dan kernel cocok dengan staging/CRC/signature yang diperiksa.
+  4.026 record non-modul asli identik, termasuk binary OEM, policy, fstab,
+  fox-system, fox-vendor, dan pengamanan data view. DTB/platform ramdisk identik.
+  Boot init ramdisk, OS version, dan command line dipertahankan.
+  fox-stage menambah pemeriksaan release/hash. Namespace/menu hanya diterbitkan
+  setelah pemeriksaan ROM/transport/daemon/HAL/keystore asli berhasil.
+  Boot baru mempertahankan SHA256_RSA2048, rollback=1, flags=0, memakai key
+  development berbeda. Vendor_boot mempertahankan format development E2 yang
+  sebelumnya memang NONE, rollback=0, flags=0. Tidak ada perubahan vbmeta atau
+  instruksi untuk mematikan verifikasi/signature/SELinux/authentication checks.
+  QEMU memakai layar/partisi RAM. Tes positif mount tidak menguji startup OEM.
+  Startup negatif menjalankan fox-stage kandidat asli dan harus gagal tertutup
+  tanpa menerima ROM atau menerbitkan /data. QEMU bukan bukti hardware,
+  enforcing SELinux, Trustonic, charging, atau autentikasi fisik HP.
+  Data view memakai snapshot RAM sekitar 256 MiB; perubahan hilang saat reboot.
+  Snapshot TIDAK melindungi operasi raw-partition dan semua aksi GUI.

@@ -1,9 +1,54 @@
 # Recovery-only Linux 6.12 bring-up
 
-This work takes priority over the Android vendor_dlkm port. **There is no new
-flashable E3 release.** The working E1/E2 images and their paired kernel remain
-unchanged. Do not put the expanded modules into E2: its original Image differs
-from the v3b Image that these modules require.
+## Physical E3 boot failure and targeted TKV repair (2026-12-29)
+
+**The original E3-NewModules pair failed on the owner's phone. Do not treat
+its earlier QEMU passes as physical boot validation or keep retrying it.**
+The supplied console shows 175 successful module loads, then `tkv.ko` returns
+`-ENODEV`; first-stage init exits and panics at 1.586363 seconds. This is before
+the GUI or data/authentication path. The dump's LK logs show
+`model-external-name=MT6789V/CD`, but the original TKV port required the static
+DTB's `Infinix X6833B`. The bootloader also creates the TKV reservation at
+runtime; the old QEMU fixture incorrectly supplied a driver-specific compatible
+string and preserved the pre-bootloader model. A runtime FDT was not recovered
+from the dump, so its exact compatible property is not claimed as observed.
+
+The source correction keeps TKV, requires the exact X6833B `PN=x6833b_h894`
+token for the LK-rewritten model, and accepts a plain reserved-memory node.
+It still rejects conflicting/duplicate tokens, a different explicit binding,
+managed/reusable memory, missing no-map, or any change to the fixed 32 KiB at
+0xffff7000. No boot properties are fabricated and no verification or OEM check
+is bypassed. Diagnostics now identify the failed gate without printing data.
+
+`recovery/e3/tkv_fix_candidate.py` produces a separate **E3.1-TKVFix** candidate
+from the pinned original E3 pair. It changes only `lib/modules/tkv.ko`, its
+hash manifest and the purpose label. The signed NEW 6.12 boot/kernel, other
+187 modules, DTB/platform, helpers, policy and OEM checks stay byte-identical.
+It has 188 modules (182 automatic + 6 optional), **9,038 matching CRCs**; the
+9,037 counts below describe the immutable original E3 baseline. The retained
+`stage_report_sha256` likewise identifies that parent stage; the repair object
+records the corrected TKV hash and changed records explicitly.
+
+The final stripped module independently compiles byte-identically with stable
+compiler prefix mapping. Eighteen diskless DT/bootargs regression cases compare
+original versus corrected modules with three insertions each; wrong-board and
+unsafe-reservation cases must still fail. These tests do not establish a full
+physical boot. The original E3 and E1/E2 rollback images are not overwritten.
+See `recovery/e3/BACA-DULU-TKVFIX.txt` before any controlled phone retest.
+
+The complete-pair stock-like and absent-DLKM mount runs initially hit a log
+checker false positive: `BUG:` was found inside normal userspace `I:DEBUG:`.
+`check_log.py` now requires the BUG token's word boundary. Regression tests
+retain rejection of actual BUG/Oops/panic/warning and symbol/version failures.
+The original unmodified serial logs were rechecked for exact phases, all
+182+6 modules, volume sentinels, RO mountinfo and teardown; no image changes
+were needed for this checker correction.
+
+This work takes priority over the Android vendor_dlkm port. The experimental
+**E3-NewModules phone-test candidate** pairs the expanded modules with their
+actual v3b kernel in a new `boot.img` and `vendor_boot.img`. This is not a stable
+or hardware-validated release. E1/E2 and their kernel remain unchanged for
+rollback; never mix either old image with the new pair.
 
 ## Reference and actual coverage
 
@@ -21,8 +66,8 @@ CRCs** match. Its 209 *stock rows* are classified separately:
 | Automatic candidate | 168 |
 | Optional candidate | 6 |
 | Built into the matching kernel | 3 |
-| Held, not staged | 14 |
-| Unresolved | 18 |
+| Held, not staged | 15 |
+| Unresolved | 17 |
 
 The [209-row matrix](RECOVERY-COVERAGE.md) lists the actual candidate, status,
 export-name gaps and hold/missing reasons. Matching names or equal exports do
@@ -143,7 +188,8 @@ Root-only `fox-mountns shell` inspects the GUI namespace; a normal ADB shell
 still sees init's namespace. Default ADB/file-manager visibility, GUI/OEM mount
 consistency, SELinux enforcement, the complete E1 data/crypto path, authentication
 and physical storage regressions are **not validated**. No policy is relaxed to
-make the experiment pass. Do not integrate or publish it as a fixed recovery yet.
+make the experiment pass. The candidate below is for controlled testing, not a
+claim that the physical mount/authentication issue is fixed.
 
 ## Next integration gates
 
@@ -199,3 +245,36 @@ unmount reports, and rejects partial/zero-volume success, duplicate markers,
 out-of-order phases, nonzero results, kernel warnings and symbol failures. A passing
 fixture is still **not** a production E3 startup, enforcing-SELinux test,
 default-ADB visibility test, physical storage test or OEM authentication proof.
+
+## E3-NewModules phone-test pair (experimental)
+
+`recovery/e3/phone_candidate.py` builds the **new** 188-module recovery pair,
+not a 107-module fallback. It verifies every staging hash, all 9,037 CRCs,
+signed modules and the paired kernel. All module paths come exclusively from
+that stage; optional modules remain outside autoload and HOLD is enforced.
+
+The real `fox-stage` retains every ROM, transport, OEM-service, authentication
+readiness and volatile-data-view guard. It adds release/hash checks before its
+fstab FIFO, and a one-shot `fox-mountns publish` at the existing menu call site.
+`/cek` reports the actual GUI namespace even when invoked from ordinary ADB.
+adbd and OEM services stay in init's namespace. **4,026 original non-module
+records**, all OEM binaries, policy, fstab, DTB and platform ramdisk stay identical.
+
+The boot init ramdisk/header parameters are retained, replacing only the kernel
+and its size. Boot uses SHA256_RSA2048, rollback 1 and flags 0, with an explicitly
+supplied **local development key, not an OEM-trusted key**. The already-unsigned
+E2 development vendor_boot format is preserved. No vbmeta, verification flag,
+signature check, SELinux policy or authentication is disabled. An
+**already-unlocked** X6833B on the exact HiOS build and slot A is required.
+
+```sh
+python3 x6833b/recovery/e3/phone_candidate.py E2_VENDOR_BOOT OLD_BOOT \
+    VERIFIED_V3B_STAGE E3_HELPERS NEW_PAIR --avbtool /path/to/avbtool.py \
+    --boot-key /private/local/development-rsa2048.pem
+```
+
+Private keys must never enter source or releases. The builder neither flashes
+devices nor edits E1/E2. Test both new images together; restore both old images
+together on failure. See `recovery/e3/BACA-DULU-NEWMODULES.txt` for prerequisites,
+read-only tests, limitations and rollback. The optional 107-module mount-only
+prototype was cancelled at the user's request and is **not** this release.

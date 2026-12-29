@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Experimental E3 mount isolation. No block-device writes or OEM-service changes.
+/* E3 mount isolation. No block-device writes or OEM-service changes.
  * Fixed executable entry points only; requires the existing recovery root user.
  */
 #define _GNU_SOURCE
@@ -163,6 +163,15 @@ int main(int argc, char **argv)
         execv(command[0], command);
     } else if (!strcmp(argv[1], "prepare") && argc == 2) {
         return prepare() ? 1 : 0;
+    } else if (!strcmp(argv[1], "publish") && argc == 3 &&
+               (!strcmp(argv[2], "with-tranfs") || !strcmp(argv[2], "no-tranfs"))) {
+        /* Production and disposable tests use this same one-shot operation.
+         * No menu is published unless both protected mounts were transferred.
+         */
+        if (prepare())
+            return 1;
+        char *const command[] = {"/fox-menu", argv[2], NULL};
+        execv(command[0], command);
     } else if (!strcmp(argv[1], "menu") && argc == 3 &&
                (!strcmp(argv[2], "with-tranfs") || !strcmp(argv[2], "no-tranfs"))) {
         if (enter_recovery())

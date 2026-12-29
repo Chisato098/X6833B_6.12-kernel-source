@@ -124,6 +124,41 @@ def check_versions(modules, vmlinux, read_versions=module_versions):
     return count, errors
 
 
+def module_export_records(path):
+    """Recover build metadata from a real provider, including GPL and namespaces.
+
+    This does not change any CRC or infer C layouts. Consumers must still use
+    matching source headers and pass the ordinary loader/ABI checks.
+    """
+    _, exports = module_versions(path)
+    with path.open('rb') as stream:
+        elf = ELFFile(stream)
+        symbols = elf.get_section_by_name('.symtab')
+        result = {}
+        for name, crc in exports.items():
+            records = symbols.get_symbol_by_name('__crc_' + name) or []
+            if len(records) != 1:
+                raise ValueError(f'{path.name}: ambiguous export metadata: {name}')
+            section = elf.get_section(records[0]['st_shndx']).name
+            if section not in ('__kcrctab', '__kcrctab_gpl'):
+                raise ValueError(f'{path.name}: unknown export kind: {name}')
+            namespaces = symbols.get_symbol_by_name('__kstrtabns_' + name) or []
+            if len(namespaces) != 1 or not isinstance(namespaces[0]['st_shndx'], int):
+                raise ValueError(f'{path.name}: missing export namespace: {name}')
+            symbol = namespaces[0]
+            data = elf.get_section(symbol['st_shndx']).data()
+            offset = symbol['st_value']
+            end = data.find(b'\0', offset)
+            if offset >= len(data) or end < 0:
+                raise ValueError(f'{path.name}: invalid export namespace: {name}')
+            namespace = data[offset:end].decode('ascii')
+            if any(not (c.isalnum() or c == '_') for c in namespace):
+                raise ValueError(f'{path.name}: unsafe export namespace: {name}')
+            result[name] = (crc, 'EXPORT_SYMBOL_GPL' if section.endswith('_gpl') else 'EXPORT_SYMBOL',
+                            namespace)
+    return result
+
+
 def kernel_certificate(vmlinux, system_map):
     """Read the public module certificate linked by certs/system_certificates.S."""
     symbols = {}

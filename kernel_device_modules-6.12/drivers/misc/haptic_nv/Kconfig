@@ -1,0 +1,16 @@
+#
+# HAPTIC_NV Driver
+#
+
+config HAPTIC_NV
+	tristate "Awinic haptic nv driver"
+	depends on I2C && LEDS_CLASS && INPUT
+	default n
+	help
+	  Say Y here if you have Awinic haptic nv controller
+	  chip in your system.
+	  If unsure, say N.
+	  To compile this driver as a module, choose M here: the
+	  module is aw862xx_haptic. This port is a held development candidate;
+	  board firmware, streaming/input ABI and physical motor operation need
+	  validation before inclusion in any product recovery or Android load list.

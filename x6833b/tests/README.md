@@ -62,6 +62,17 @@ Positive coverage is real OrangeFox ioctl/mmap/framebuffer access in the combine
 mount test. See `recovery/e3/combined.py`, `combined-{prepare,report}.sh` and
 `check_log.py`; their success is not a physical display/authentication test.
 
+`tkv-test.sh` is a diskless-only before/after regression test for E3's fatal
+first-stage TKV failure. Supply the original and corrected genuine 6.12 modules
+as `/tkv-before.ko` and `/tkv-after.ko`, with `pass` or `fail` in their respective
+`.expect` files. The QEMU DT uses `model=linux,dummy-virt`, while separate cases
+exercise the LK-rewritten external model, exact X6833B boot token, and plain
+reserved-memory node. Supply a synthetic 32 KiB RAM region at 0xffff7000 with
+`fixture=reserved-memory` and a hidden fingerprint record. Eighteen DT/bootargs
+cases compare three insertions per module, proc filtering, mode and unload.
+The negative cases retain rejection of unsafe memory and wrong/duplicate board
+or address arguments. Never use phone boot properties as test fixture data.
+
 Pure host tests require Python 3.10+, pyelftools, OpenSSL, clang and a C compiler:
 
 ```sh

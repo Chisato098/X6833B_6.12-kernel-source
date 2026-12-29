@@ -18,6 +18,8 @@
 #include <linux/sizes.h>
 #include <linux/string.h>
 
+#include "tkv_cmdline.h"
+
 #define TKV_BASE	0xffff7000ULL
 #define TKV_SIZE	SZ_32K
 #define TKV_FIELD_MAX	91
@@ -29,54 +31,42 @@ static int inversion;
 /* The address comes from the fixed V908/115SP08 reservation. The command
  * line may confirm it, but can never choose a different mapping.
  */
-static bool __init tkv_bootargs_match(void)
-{
-	const char *args;
-	char expected[32];
-	size_t len, n;
-	bool found = false;
-
-	if (!of_chosen || of_property_read_string(of_chosen, "bootargs", &args))
-		return false;
-	len = scnprintf(expected, sizeof(expected), "tkv=%llu", TKV_BASE);
-	while (*args) {
-		n = strcspn(args, " \t");
-		if (n >= 4 && !memcmp(args, "tkv=", 4)) {
-			if (found || n != len || memcmp(args, expected, len))
-				return false;
-			found = true;
-		}
-		args += n;
-		if (*args)
-			args++;
-	}
-	return found;
-}
-
 static bool __init tkv_reserved_region(void)
 {
 	struct device_node *np;
 	struct reserved_mem *rmem;
 	struct resource res;
-	const char *model;
+	const char *model, *args;
 	bool valid;
 
 	if (!of_machine_is_compatible("mediatek,MT6789") ||
 	    of_property_read_string(of_root, "model-external-name", &model) ||
-	    strcmp(model, "Infinix X6833B") || !tkv_bootargs_match())
+	    !of_chosen || of_property_read_string(of_chosen, "bootargs", &args) ||
+	    !tkv_identity_match(model, args)) {
+		pr_err("TKV: unsupported board identity or boot argument\n");
 		return false;
+	}
 	np = of_find_node_by_path("/reserved-memory/mblock-14-tkv-reserved");
-	if (!np)
+	if (!np) {
+		pr_err("TKV: bootloader reservation is missing\n");
 		return false;
+	}
 	rmem = of_reserved_mem_lookup(np);
+	/* LK creates a plain reserved-memory node, without a compatible string.
+	 * Still reject an explicit different binding, a managed pool, or any
+	 * change to the fixed address, size, no-map and non-reusable contract.
+	 */
 	valid = rmem && !rmem->ops && rmem->base == TKV_BASE && rmem->size == TKV_SIZE &&
 		of_device_is_available(np) &&
-		of_device_is_compatible(np, "mediatek,tkv-reserved") &&
+		(!of_find_property(np, "compatible", NULL) ||
+		 of_device_is_compatible(np, "mediatek,tkv-reserved")) &&
 		of_property_read_bool(np, "no-map") && !of_property_read_bool(np, "reusable") &&
 		of_property_count_u32_elems(np, "reg") == 4 &&
 		!of_address_to_resource(np, 0, &res) && res.start == rmem->base &&
 		resource_size(&res) == rmem->size;
 	of_node_put(np);
+	if (!valid)
+		pr_err("TKV: incompatible bootloader reservation\n");
 	return valid;
 }
 

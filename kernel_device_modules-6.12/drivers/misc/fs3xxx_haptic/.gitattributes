@@ -1,0 +1,3 @@
+# Canonical source in Git; the untouched upstream reference is retained in the lab.
+*.c text eol=lf
+*.h text eol=lf

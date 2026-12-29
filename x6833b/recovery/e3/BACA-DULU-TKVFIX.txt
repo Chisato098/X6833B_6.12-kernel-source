@@ -1,0 +1,82 @@
+X6833B OrangeFox E3.1-TKVFix / Linux 6.12.121 / basis ROM HiOS 16.3 Stable
+KANDIDAT UJI ULANG: MEMPERBAIKI KEGAGALAN TKV DI INIT, BUKAN RILIS STABIL.
+
+Mengapa E3 sebelumnya tidak boot
+  Log HP menunjukkan tkv.ko gagal dimuat: No such device. Setelah 175 modul
+  berhasil dimuat, init berhenti dan kernel panic pada detik 1,586363.
+  Pemeriksaan TKV sebelumnya mengharuskan nama model DT sebelum diubah LK.
+  Log bootloader menunjukkan nama model ditulis ulang menjadi MT6789V/CD.
+  Tes QEMU lama tidak mewakili perubahan DT oleh bootloader tersebut.
+
+Yang diperbaiki, dan batasnya
+  - TKV tetap ada dan tetap memuat snapshot area bootloader yang sama.
+  - Model LK diterima HANYA bersama token board PN=x6833b_h894 yang tepat.
+  - Node reserved-memory biasa didukung; alamat 0xffff7000, ukuran 32 KiB,
+    no-map dan non-reusable tetap wajib. Alamat lain/argumen ganda ditolak.
+  - Hanya tkv.ko, manifest hash-nya dan label tujuan CPIO berubah.
+  - Boot.img, kernel 6.12 BARU, 187 modul lainnya, DTB/platform, helper, policy,
+    fstab, pemeriksaan ROM dan autentikasi OEM IDENTIK dengan E3 original.
+  - Tetap 188 modul: 182 autoload + 6 optional; 9.038 CRC impor cocok.
+    BUKAN set lama 107 modul. Tidak menghapus TKV atau mengabaikan error init.
+  - Perbaikan diuji offline/QEMU; BELUM dikonfirmasi boot di HP. Masalah lain
+    mungkin baru terlihat setelah init dapat melewati kegagalan pertama ini.
+    GUI, sentuhan, USB, UFS, charging dan autentikasi fisik belum terjamin.
+
+Syarat -- jika berbeda/tidak diketahui, JANGAN FLASH
+  Infinix Note 30 X6833B MT6789, HiOS 16.3 yang sama, slot aktif a (_a),
+  bootloader SUDAH unlocked, baterai minimal 50%. Backup boot DAN vendor_boot
+  sebelum tes ke PC beserta checksumnya. Pastikan tombol fastboot berfungsi
+  dan data penting sudah disalin keluar HP. Jangan mengandalkan charging ini.
+  Boot tetap memakai signature/key DEVELOPMENT E3, BUKAN key OEM. Jangan relock,
+  enroll key, mengubah vbmeta, mematikan AVB/SELinux, atau mengubah autentikasi.
+
+Isi dan verifikasi
+  boot.img + vendor_boot.img : pasangan uji E3.1, masing-masing 64 MiB
+  SHA256SUMS                : checksum seluruh isi ZIP selain manifest sendiri
+  candidate.json            : hash image dan rincian perubahan TKV
+  TEST-RESULTS.json          : bukti tes offline dan batas pengujian
+  audit/                    : diagnosis yang disanitasi dan data ABI
+  source/                   : source TKV, builder dan tes
+  rollback/                 : boot lama serta vendor_boot E1/E2 yang tidak diubah
+  ZIP ini BUKAN installer recovery. Ekstrak di PC lalu periksa:
+    sha256sum -c SHA256SUMS
+  Di PowerShell gunakan Get-FileHash -Algorithm SHA256 dan cocokkan manifest.
+
+Pemeriksaan fastboot BACA-SAJA
+    fastboot getvar product
+    fastboot getvar current-slot
+    fastboot getvar unlocked
+    fastboot getvar partition-size:boot_a
+    fastboot getvar partition-size:vendor_boot_a
+  Harus X6833B, a, unlocked=yes, ukuran keduanya 0x4000000 (67108864 byte).
+  Nama platform umum saja atau pesan error getvar bukan konfirmasi model.
+
+Flash manual HANYA setelah syarat, backup dan checksum terkonfirmasi
+    fastboot flash boot_a boot.img
+    fastboot flash vendor_boot_a vendor_boot.img
+    fastboot reboot recovery
+  Boot.img memang identik dengan E3, tetapi tetap gunakan pasangan dalam ZIP
+  ini agar tidak tercampur dengan boot E1/E2/ROM lain. Jika salah satu flash
+  gagal, jangan reboot dengan pasangan campur: selesaikan pasangan atau rollback
+  KEDUANYA. Jangan boot Android memakai kandidat ini. Jangan flash dtbo, vbmeta,
+  super, vendor_dlkm, userdata atau slot B. Tidak perlu wipe/format/repair.
+
+Tes singkat BACA-SAJA
+  Jika GUI muncul, periksa layar, sentuhan dan ADB terlebih dahulu. Jalankan
+    adb shell sh /cek
+  Judul /cek masih E3-NewModules karena helper tidak diubah. sys/ROM/transport
+  harus lulus pemeriksaan ASLI sebelum data view dipublikasikan. Jangan melewati
+  stop=... atau mengganti property agar terlihat lulus. Jangan install, wipe,
+  repair, format, restore, Super RW, atau menulis file besar ke /data.
+  Jika tetap gagal boot, kembalikan pasangan lama dan simpan console-ramoops
+  terbaru. Dump RAM/EXPDB/pmsg dapat mengandung informasi pribadi; jangan unggah
+  terbuka tanpa pemeriksaan. Tidak perlu mengirim PIN, sandi, kunci atau isi data.
+
+Rollback: KEDUA image, bukan vendor_boot saja
+  Gunakan backup pasangan sebelum tes. Atau pasangan E1 dalam ZIP:
+    fastboot flash boot_a rollback/boot-E1-E2.img
+    fastboot flash vendor_boot_a rollback/vendor_boot-E1.img
+    fastboot reboot recovery
+  Vendor_boot E2 juga disertakan untuk rollback yang sesuai, tetapi menu Mount
+  E2 sebelumnya masih bermasalah di HP pemilik. Jangan memperbaiki filesystem
+  untuk mengatasi kernel/init yang gagal boot. E3 original tetap ditandai gagal.

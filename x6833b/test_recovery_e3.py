@@ -238,9 +238,18 @@ class CombinedLogTest(unittest.TestCase):
 
     def test_rejects_kernel_warnings_and_hidden_failure_lines(self):
         for text in ('WARNING: CPU: 0', 'BOOT-TEST E3 combined FAIL optional-load',
-                     'Unknown symbol test_symbol', 'BOOT-TEST E3 FAIL unmount-command'):
+                     'Unknown symbol test_symbol', 'BOOT-TEST E3 FAIL unmount-command',
+                     'BUG: unable to handle page fault', '[   2.5][ T1] kernel BUG: bad state',
+                     'Oops: 00000000', 'Kernel panic - not syncing: init died',
+                     'driver: disagrees about version of symbol module_layout'):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'failure'):
                 CHECK['verify'](self.output() + text, self.fixture, 'stock')
+
+    def test_userspace_debug_log_is_not_a_kernel_bug(self):
+        output = self.output() + 'TAIL I:DEBUG: OrangeFox: the startup script has been executed.\n'
+        self.assertEqual(CHECK['verify'](output, self.fixture, 'stock')['result'], 0)
+        self.assertFalse(CHECK['has_kernel_failure']('I:DEBUG: ordinary diagnostic'))
+        self.assertTrue(CHECK['has_kernel_failure']('I:DEBUG: BUG: actual fault'))
 
     def test_requires_kernel_mountinfo_not_only_success_messages(self):
         output = '\n'.join(n for n in self.output().splitlines() if not n.startswith('MINFO '))

@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Include only in QEMU's virt tree, never in a phone DT. Fake calibration. */
+
+/ {
+    haptic_gpio: haptic-test-gpio {
+        compatible = "opencode,haptic-test-gpio";
+        gpio-controller;
+        #gpio-cells = <2>;
+    };
+    haptic_valid: haptic-test-valid {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_gpio 0 0>;
+        aw8622x_vib_f0_pre = <1700>;
+        aw8622x_vib_lk_f0_cali = <1>;
+        aw8622x_vib_f0_cali_percen = <10>;
+        aw8622x_vib_d2s_gain = <1>;
+        aw8622x_vib_duration_time = <10 20 30>;
+    };
+    haptic-test-missing-gpio {
+        compatible = "awinic,haptic_nv";
+    };
+    haptic-test-missing-calibration {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_gpio 0 0>;
+    };
+    haptic-test-alternate {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_gpio 0 0>;
+        aw862xx_i2c_addr = <0x5b>;
+        aw8622x_vib_f0_pre = <1700>;
+        aw8622x_vib_lk_f0_cali = <1>;
+        aw8622x_vib_f0_cali_percen = <10>;
+        aw8622x_vib_d2s_gain = <1>;
+        aw8622x_vib_duration_time = <10 20 30>;
+    };
+    haptic-test-irq {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_gpio 0 0>;
+        irq-gpio = <&haptic_gpio 1 0>;
+        aw8622x_vib_f0_pre = <1700>;
+        aw8622x_vib_lk_f0_cali = <1>;
+        aw8622x_vib_f0_cali_percen = <10>;
+        aw8622x_vib_d2s_gain = <1>;
+        aw8622x_vib_duration_time = <10 20 30>;
+    };
+    haptic_missing_gpio: haptic-test-missing-provider {
+        gpio-controller;
+        #gpio-cells = <2>;
+    };
+    haptic-test-deferred-gpio {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_missing_gpio 0 0>;
+    };
+    haptic-test-invalid-duration {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_gpio 0 0>;
+        aw8622x_vib_f0_pre = <1700>;
+        aw8622x_vib_duration_time = <20 10 30>;
+    };
+    haptic-test-invalid-address {
+        compatible = "awinic,haptic_nv";
+        reset-gpio = <&haptic_gpio 0 0>;
+        aw862xx_i2c_addr = <0>;
+    };
+};

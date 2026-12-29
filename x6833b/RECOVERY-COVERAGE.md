@@ -2,11 +2,11 @@
 
 Reference: [290e6b3ebd80](https://github.com/opek098/ofox_tree_X6833B/tree/290e6b3ebd80403e755e495288735e0bd30b6d40).
 
-209 stock files / 199 stock load entries. 188 staged 6.12 files (including dependency providers), 9,037 matching imported-symbol CRCs.
+209 stock files / 199 stock load entries. Original E3 baseline: 188 staged 6.12 files (including dependency providers), 9,037 matching imported-symbol CRCs. The original E3 failed physically at TKV; the separate E3.1 TKV-only repair has 9,038 matching CRCs and still requires a phone retest. See RECOVERY-BRINGUP.md.
 
 **Offline candidates, not a complete or hardware-validated recovery.** All staged modules require the matching kernel. E1/E2 are unchanged. An export/alias difference requires review; equal names do not establish the same data layout or hardware behavior.
 
-Status counts: automatic=168, built-in=3, held=14, optional=6, unresolved=18.
+Status counts: automatic=168, built-in=3, held=15, optional=6, unresolved=17.
 
 | Stock file | 6.12 candidate | Status | Export names missing | Note |
 | --- | --- | --- | ---: | --- |
@@ -17,7 +17,7 @@ Status counts: automatic=168, built-in=3, held=14, optional=6, unresolved=18.
 | `aee_rs.ko` | `aee_rs.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `arm_dsu_pmu.ko` | `arm_dsu_pmu.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `atomic_info.ko` | `atomic_info.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
-| `aw862xx_haptic.ko` | `unresolved` | unresolved | - | GPL haptic_nv source identified, but not ported/tested against the stock binding and firmware. |
+| `aw862xx_haptic.ko` | `aw862xx_haptic.ko` | held | 0 | GPL source port is held: stock FF/streaming ABI, motor calibration, firmware and physical haptics unvalidated. |
 | `blocktag.ko` | `blocktag.ko` | automatic | 29 | Staged candidate; physical operation remains unverified. |
 | `bootprof.ko` | `bootprof.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `cfg80211.ko` | `cfg80211.ko` | automatic | 12 | Staged candidate; physical operation remains unverified. |
@@ -197,7 +197,7 @@ Status counts: automatic=168, built-in=3, held=14, optional=6, unresolved=18.
 | `teeperf.ko` | `teeperf.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `thermal_interface.ko` | `thermal_interface.ko` | automatic | 3 | Staged candidate; physical operation remains unverified. |
 | `tinysys-scmi.ko` | `tinysys-scmi.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
-| `tkv.ko` | `tkv.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
+| `tkv.ko` | `tkv.ko` | automatic | 0 | Original E3 fails after LK rewrites the model; E3.1 DT-aware repair passes synthetic regression tests, phone retest pending. |
 | `tkv_recovery.ko` | `tkv_recovery.ko` | held | 0 | Recovery/debug variant; keep the normal TKV provider. |
 | `tnek.ko` | `tnek.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `tran_auto_test.ko` | `unresolved` | unresolved | - | Factory power-supply/sysfs interfaces and charger-policy integration still need a port. |

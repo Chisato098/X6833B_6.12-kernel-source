@@ -1,0 +1,26 @@
+Imported GPL development source, not an original X6833B source release.
+
+Retained source patch:
+  commit f1d81ad33ffb16de9a7b7b420ceb98a0ea619b46
+  author Michael Bestas <mkbestas@lineageos.org>
+  date 2025-04-22
+  subject misc: Import haptic_nv
+  Change-Id I93c785f033d4b5067c4611d9688b26b67d9fe86d
+  upstream message: Based on nicole msm-5.4.254.tar.bz2, ran dos2unix on all files.
+
+Original AWINIC copyright and GPL-2.0-or-later notices are preserved. This
+directory was imported from that retained patch, not a Transsion source dump.
+The original files are represented by the above commit; the Linux 6.12 API,
+I2C/GPIO handling and lifecycle changes are separately visible in Git history.
+
+The stock recovery module is named aw862xx_haptic.ko, aliases i2c:haptic_nv and
+has no exported symbols. That metadata matches the candidate but does not
+establish equivalent chip support, firmware, DT calibration or userspace ABI.
+The imported configuration supports AW8622x only. Stock contains AW8624 and
+AW86214 code too. The imported upstream explicitly disables input FF device
+registration; the stock streaming/proc/input interfaces are NOT implemented
+or claimed equivalent here. No motor calibration or firmware is distributed.
+
+Keep this candidate HOLD and outside all product build/load lists. Build its
+explicit DDK target or the retained-output incremental builder for development.
+An explicit DDK target is not evidence of a successful full Kleaf build.

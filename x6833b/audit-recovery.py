@@ -39,10 +39,11 @@ HOLD_NOTES = {
     'mtk_scp_audio': 'SCP firmware, shared-memory and callback teardown unverified.',
     'shrink_slabd': 'Background reclaim implementation still needs runtime validation.',
     'mtk_chg_det': 'RAM IIO/provider tests only; physical PMIC/BC1.2/charging unverified.',
+    'aw862xx_haptic': 'GPL source port is held: stock FF/streaming ABI, motor calibration, firmware and physical haptics unvalidated.',
     'usb_meta': 'Factory USB mode; keep normal recovery ADB/configfs ownership.',
 }
 UNRESOLVED_NOTES = {
-    'aw862xx_haptic.ko': 'GPL haptic_nv source identified, but not ported/tested against the stock binding and firmware.',
+    'aw862xx_haptic.ko': 'GPL haptic_nv development port exists separately; no validated stock FF/streaming/chip/firmware replacement.',
     'fair.ko': 'Vendor scheduler hooks/data interfaces have no validated 6.12 implementation.',
     'fs3xxx_haptic.ko': 'FourSemi haptic binding and firmware interface have no validated 6.12 port.',
     'gpueb.ko': 'Newer mtk_gpueb source is not a validated MT6789 mailbox/reserved-memory replacement.',
