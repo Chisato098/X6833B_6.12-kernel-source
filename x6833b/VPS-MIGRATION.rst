@@ -12,7 +12,8 @@ Project state (2026-12-29)
   returns ENODEV, first-stage init exits and panics at 1.586363 seconds.
 * Targeted E3.1-TKVFix retest package: https://gofile.io/d/MqgQr6QO
   ZIP SHA256 c0cc307f320037b07f0e56738f575512f6bdcea92f172e4b42d107a9ad9e5e59.
-  This is NOT confirmed to boot on the phone. It preserves the NEW 6.12 kernel,
+  The owner reports a successful phone boot on 2026-12-29 (no new log capture).
+  This is not full hardware/authentication validation. It preserves the NEW kernel,
   188 modules (182 automatic + six optional), OEM checks and rollback images.
   Only TKV, its CPIO hash manifest and the purpose label differ from original
   E3; all 187 other modules and the signed boot/kernel are byte-identical.
@@ -39,18 +40,36 @@ x6833b-lab/tool, which supplies LAB, SRC, tool paths and Python packages.
 
 * stock-contracts-all-v1 indexes all 209 pinned stock modules, 14,600 functions
   and 455,656 relocations, with 32 remaining-module disassemblies. Indexing is
-  NOT completed semantic review or a port. Dedicated indexer tests are pending.
-* SPMI composite builds in recovery-spmi-v3 with real existing providers and
-  334 matching closure CRCs. DT alias, global debug state and lifecycle review
+  NOT completed semantic review or a port. Dedicated synthetic ELF/inventory
+  and provider CRC/GPL/namespace regression tests now pass (132 host tests total).
+* SPMI request/controller fixes build in recovery-spmi-guards-v4 with real
+  existing providers and 335 matching closure CRCs, 4453 RAM-MMIO checks x3.
+  DT alias, global debug/routing state and lifecycle review
   remain; it is NOT staged and the inspected recovery DT has no SPMI host.
-* META baseline compiles with 72 matching imports. Its no-factory probe/remove
-  and early work/error lifetime defects were identified but are not fixed yet.
+* META lifecycle/stock-alias/log corrections compile with 75 matching imports. QEMU
+  callback tests cover inactive/failed/active dummy-USB probe/remove and work
+  teardown/log ABI (1668 checks). Bootstrap and real controller/ADB ownership are still
+  unresolved; the driver is explicitly held from autoload.
 * AWINIC haptic_nv is a held GPL development port, not the full stock FF/stream
-  interface. FS3001 source is an unresolved initial API adaptation, not a
-  deployable driver. Do not promote either by filename or compile success.
+  interface. FS3001's RAM-loader repair builds with 88 matching imports and
+  passes 1576 real-I2C-core/RAM checks x3. Streaming/real-firmware/full lifecycle
+  gates remain. It is unresolved, not deployable.
+  Do not promote either by filename or compile success.
 * Pinned GPL references are retained separately. The Xiaomi emerald recursive
   repository index was TRUNCATED; its 26 selected files were individually
   Git-blob verified. Do not describe that repository index as complete.
+* Additional selected references: seven closer-generation SPMI/META/binding
+  files at that Xiaomi revision and 65 Transsion charging .c/.h files at pinned
+  revision 701c96fc85841ce37b66dade93104088e3b037e5. All selected Git blobs and
+  SHA256s verified; these are references, not completed ports. The explicit
+  17-row task/gate list is x6833b/REMAINING-PORTS.rst.
+* Third continuation: actual stock-sequence HVDCP20/TC30 voltage component
+  (NOT two complete algorithms), genuine charger_class closure 51 matching
+  imports; separate RAM supplier/fault/cancellation/SRCU-unregister fixture.
+  GPUEB actual reserved-memory parser/getter repair passes 5083 RAM checks x3
+  over 32 DT/fault cases, plus guard refusal; layout ASan/UBSan host test added.
+  See power/supply/FASTCHARGE-PORTING.rst and gpueb/PORTING.rst for open gates.
+  These new sources/tests are also newer than the deferred migration backup.
 
 Lightweight backup and restore rules
 -----------------------------------

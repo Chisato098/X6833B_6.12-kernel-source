@@ -87,7 +87,9 @@ class AndroidStageTest(unittest.TestCase):
         self.assertIn('dev_gc.ko', lists['vendor_dlkm.insmod'])
 
     def test_unvalidated_candidates_cannot_enter_automatic_staging(self):
-        for name in ('mtk-scp-audio', 'shrink_slabd', 'mtk_chg_det', 'aw862xx_haptic'):
+        for name in ('mtk-scp-audio', 'shrink_slabd', 'mtk_chg_det', 'aw862xx_haptic',
+                     'usb_meta', 'fs3xxx_haptic', 'spmi-mtk-pmif', 'tran_fastcharge_voltage',
+                     'mtk_gpueb', 'gpueb', 'meta'):
             with self.subTest(module=name):
                 key = STAGE['normalize'](name)
                 self.assertIn(key, STAGE['HOLD'])

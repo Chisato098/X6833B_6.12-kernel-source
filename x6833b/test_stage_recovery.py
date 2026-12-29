@@ -43,6 +43,24 @@ class RecoveryStageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'held recovery module'):
                 RECOVERY['plan'](mods, {'consumer.ko': 'consumer.ko'}, ['consumer.ko'], [])
 
+    def test_factory_usb_and_foursemi_cannot_be_roots_or_dependency_providers(self):
+        for name in ('usb_meta', 'fs3xxx_haptic', 'spmi-mtk-pmif', 'tran_fastcharge_voltage',
+                     'mtk_gpueb', 'gpueb', 'meta'):
+            with self.subTest(name=name):
+                key = RECOVERY['normalize'](name)
+                mods = {'storage': module('storage'), key: module(name)}
+                android = dict(RECOVERY['ANDROID'], EARLY=['storage'])
+                report = dict(RECOVERY['REPORT'], STORAGE_ROOTS=['storage'])
+                rows = {name + '.ko': name + '.ko'}
+                with patch.dict(RECOVERY['plan'].__globals__, ANDROID=android, REPORT=report):
+                    self.assertEqual(RECOVERY['plan'](mods, rows, [name + '.ko'], []),
+                                     (['storage'], []))
+                    self.assertEqual(RECOVERY['plan'](mods, rows, [], [name + '.ko']),
+                                     (['storage'], []))
+                    mods['consumer'] = module('consumer', (key,))
+                    with self.assertRaisesRegex(ValueError, 'held recovery module'):
+                        RECOVERY['plan'](mods, {'consumer.ko': 'consumer.ko'}, ['consumer.ko'], [])
+
     def test_a_held_soft_pre_dependency_is_also_rejected(self):
         mods = {'storage': module('storage'), 'mtk_chg_det': module('mtk_chg_det'),
                 'consumer': Module(Path('consumer.ko'), 'test', (), (), (),

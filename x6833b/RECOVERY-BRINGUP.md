@@ -1,5 +1,73 @@
 # Recovery-only Linux 6.12 bring-up
 
+## Owner-reported E3.1 boot (2026-12-29)
+
+The owner now reports that **E3.1-TKVFix boots on the phone**. No new diagnostic
+capture accompanies this report. It confirms the owner's boot result only,
+not complete hardware operation, storage/decryption or OEM authentication.
+Keep the published pair unchanged as the booting baseline while remaining
+ports are developed separately; held/unresolved modules stay out of autoload.
+
+### Remaining-port continuation
+
+The isolated USB META lifecycle/stock-alias/log repair compiles with 75 matching imports.
+The guarded fixture compiles the actual driver callbacks and uses the kernel's
+unmodified `dummy_hcd` software provider: **112 normal-boot and 222 assertions
+per factory mode, each repeated across three fixture reloads (1,668 total)**.
+Tests cover supplier deferral/reference balance, late missing-UDC unwind,
+successful dummy-host configuration, disable/re-enable, duplicate function lists,
+invalid enable writes, singleton ownership and active/pending work teardown.
+They also execute the monitor, cross its three-second deadline after unload,
+and prove fixture refusal without the QEMU DT marker. The standalone candidate
+is separately loaded/unloaded, but physical USB/ADB ownership is not validated.
+
+FS3001's isolated composite now compiles with 126 matching imports, including
+the actual proc/mmap streaming implementation. The loader uses the real I2C
+core/RAM-only adapter for
+**1,576 assertions per insertion, three reloads**: chunking, every-byte readback,
+all header lengths, malformed checksums/ranges, register/transfer/short-readback
+faults, recovery after error and shutdown refusal. The parser also passes
+ASan/UBSan bounds tests. Actual full probe/error/remove and proc/mmap/I2C
+transport are exercised with real framework APIs and only inert RAM suppliers,
+including competing producer refusal and retained mappings after removal. This
+is not complete stock FF/RTP/calibration, real firmware/motor or suspend
+validation. No firmware or waveform is synthesized for these tests; no physical
+device probe is claimed. See the driver's `STREAMING.rst` and `PORTING.rst`.
+
+SPMI copies match configuration into controller-private storage and validates
+slave IDs, mapped paths and 1..4-byte requests. It builds with 335 matching
+closure imports and passes **4,453 RAM-MMIO assertions per insertion, three
+reloads**. Global debug/routing, timers, IRQ/domain teardown and stock bindings
+remain unresolved; these request tests do not validate them.
+
+All three drivers are explicitly excluded from automatic staging, including
+dependency closure. No stock row changes status. See each driver's `PORTING.rst`
+and [the explicit 17-port backlog](REMAINING-PORTS.rst).
+
+The host suite now has **133 passing tests**, including real synthetic ELF
+CRC/GPL/namespace/provider-closure checks, read-only stock-contract indexing,
+the ASan/UBSan factory-token parser and additional staging refusal tests.
+The published E3.1 ZIP, both images, matching v3b kernel and all 209 stock input
+modules remain hash-identical. No new phone package or upload is made.
+
+The next implementation batch adds an isolated, genuine charger-class voltage
+transaction component for HVDCP20/TC30: **4,574 assertions per insertion, three
+reloads**, testing stock operation order, provider routing, errors, cancellation,
+recovery/refcounts and real SRCU provider unregister. It is not either complete
+stock algorithm: JEITA/PCB/bypass/current/USB ownership and full state/publication
+behavior still need actual providers/implementation. It never disables OVP or
+changes charging limits. See `drivers/power/supply/FASTCHARGE-PORTING.rst`.
+
+GPUEB's actual OF reserved-memory parser/getters now pass **5,083 assertions per
+insertion, three reloads**, over 32 DT/fault cases. Bounds/ID/name/whole-range
+validation occurs before allocation/mapping/publication; the layout validator
+also passes ASan/UBSan. Physical reservation ownership, full probe-error/remove,
+IPI/logger/timesync and firmware remain unresolved. See GPUEB's `PORTING.rst`.
+Each new fixture also passes unmarked-DT refusal. The **28,971 new assertions**
+do not turn either supporting component into a completed stock-module port.
+New helper/GPUEB names are explicitly HOLD-guarded. All 17 stock rows remain
+unresolved, and E3.1's staged/package artifacts are unchanged.
+
 ## Physical E3 boot failure and targeted TKV repair (2026-12-29)
 
 **The original E3-NewModules pair failed on the owner's phone. Do not treat

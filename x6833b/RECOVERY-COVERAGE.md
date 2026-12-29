@@ -2,7 +2,7 @@
 
 Reference: [290e6b3ebd80](https://github.com/opek098/ofox_tree_X6833B/tree/290e6b3ebd80403e755e495288735e0bd30b6d40).
 
-209 stock files / 199 stock load entries. Original E3 baseline: 188 staged 6.12 files (including dependency providers), 9,037 matching imported-symbol CRCs. The original E3 failed physically at TKV; the separate E3.1 TKV-only repair has 9,038 matching CRCs and still requires a phone retest. See RECOVERY-BRINGUP.md.
+209 stock files / 199 stock load entries. Original E3 baseline: 188 staged 6.12 files (including dependency providers), 9,037 matching imported-symbol CRCs. The original E3 failed physically at TKV; the separate E3.1 TKV-only repair has 9,038 matching CRCs and the owner reports a successful phone boot (2026-12-29). This is not complete hardware validation. See RECOVERY-BRINGUP.md.
 
 **Offline candidates, not a complete or hardware-validated recovery.** All staged modules require the matching kernel. E1/E2 are unchanged. An export/alias difference requires review; equal names do not establish the same data layout or hardware behavior.
 
@@ -51,8 +51,8 @@ Status counts: automatic=168, built-in=3, held=15, optional=6, unresolved=17.
 | `extcon-mtk-usb.ko` | `extcon-mtk-usb.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `extdev_io_class.ko` | `extdev_io_class.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `fair.ko` | `unresolved` | unresolved | - | Vendor scheduler hooks/data interfaces have no validated 6.12 implementation. |
-| `fs3xxx_haptic.ko` | `unresolved` | unresolved | - | FourSemi haptic binding and firmware interface have no validated 6.12 port. |
-| `gpueb.ko` | `unresolved` | unresolved | - | Newer mtk_gpueb source is not a validated MT6789 mailbox/reserved-memory replacement. |
+| `fs3xxx_haptic.ko` | `unresolved` | unresolved | - | 126 matching imports; actual RAM loader, full probe/lifecycle and proc/mmap/I2C streaming have guarded RAM tests. Complete stock FF/RTP/calibration, real firmware, suspend and motor behavior remain unvalidated; not staged. |
+| `gpueb.ko` | `unresolved` | unresolved | - | Actual OF memory parser/getters pass 5,083 RAM/fault checks x3; reservation ownership, complete probe/IPI/logger/firmware remain unvalidated. |
 | `i2c-mt65xx.ko` | `i2c-mt65xx.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `ili7807s_fhdp_dsi_vdo_txd_boe_120hz_x6833b.ko` | `panel-x6833b.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `industrialio-triggered-buffer.ko` | `industrialio-triggered-buffer.ko` | automatic | 2 | Staged candidate; physical operation remains unverified. |
@@ -73,7 +73,7 @@ Status counts: automatic=168, built-in=3, held=15, optional=6, unresolved=17.
 | `mcDrvModule.ko` | `mcDrvModule.ko` | automatic | 2 | Staged candidate; physical operation remains unverified. |
 | `mediatek-cpufreq-hw.ko` | `mediatek-cpufreq-hw.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `mediatek-drm.ko` | `mediatek-drm.ko` | automatic | 13 | Staged candidate; physical operation remains unverified. |
-| `meta.ko` | `unresolved` | unresolved | - | usb_meta exists, but its DT alias differs (usb-meta vs usb_meta) and factory USB lifecycle needs review. |
+| `meta.ko` | `unresolved` | unresolved | - | usb_meta lifecycle/stock alias/log ABI pass 1,668 dummy-USB assertions; bootstrap, physical factory USB/ADB ownership and host I/O remain unreviewed. |
 | `mkp.ko` | `mkp.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `mmprofile.ko` | `mmprofile.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `mmqos-common.ko` | `mmqos-common.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
@@ -149,8 +149,8 @@ Status counts: automatic=168, built-in=3, held=15, optional=6, unresolved=17.
 | `mtk_slbc.ko` | `mtk_slbc.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `mtk_sync.ko` | `mtk_sync.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `mtk_tinysys_ipi.ko` | `mtk_tinysys_ipi.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
-| `mtk_tran_hvdcp20.ko` | `unresolved` | unresolved | - | Stock charger-class/algorithm fast-charge interface has no validated 6.12 port. |
-| `mtk_tran_tc30.ko` | `unresolved` | unresolved | - | Stock charger-class/algorithm fast-charge interface has no validated 6.12 port. |
+| `mtk_tran_hvdcp20.ko` | `unresolved` | unresolved | - | Shared stock-sequence voltage component has RAM supplier/fault/lifetime tests; full algorithm/PCB/bypass/USB owner/physical charging remain unported. |
+| `mtk_tran_tc30.ko` | `unresolved` | unresolved | - | Shared stock-sequence voltage component has RAM supplier/fault/lifetime tests; full algorithm/PCB/bypass/USB owner/physical charging remain unported. |
 | `mtk_wdt.ko` | `mtk_wdt.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `musb_boost.ko` | `musb_boost.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `musb_hdrc.ko` | `musb_hdrc.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
@@ -188,7 +188,7 @@ Status counts: automatic=168, built-in=3, held=15, optional=6, unresolved=17.
 | `sec-rng.ko` | `sec-rng.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `sec.ko` | `sec.ko` | automatic | 2 | Staged candidate; physical operation remains unverified. |
 | `spi-mt65xx.ko` | `spi-mt65xx.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
-| `spmi-mtk-pmif.ko` | `unresolved` | unresolved | - | 6.12 source exists but was not built/validated; no SPMI host in the inspected recovery DT. |
+| `spmi-mtk-pmif.ko` | `unresolved` | unresolved | - | 335 matching closure imports; private controller state/request checks pass 4,453 RAM-MMIO assertions x3. DT/debug/routing/IRQ teardown unvalidated; no inspected SPMI host. |
 | `syscon-reboot-mode.ko` | `syscon-reboot-mode.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `system_heap.ko` | `system_heap.ko` | automatic | 1 | Staged candidate; physical operation remains unverified. |
 | `tcpc_class.ko` | `tcpc_class.ko` | automatic | 36 | Staged candidate; physical operation remains unverified. |
@@ -197,7 +197,7 @@ Status counts: automatic=168, built-in=3, held=15, optional=6, unresolved=17.
 | `teeperf.ko` | `teeperf.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `thermal_interface.ko` | `thermal_interface.ko` | automatic | 3 | Staged candidate; physical operation remains unverified. |
 | `tinysys-scmi.ko` | `tinysys-scmi.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
-| `tkv.ko` | `tkv.ko` | automatic | 0 | Original E3 fails after LK rewrites the model; E3.1 DT-aware repair passes synthetic regression tests, phone retest pending. |
+| `tkv.ko` | `tkv.ko` | automatic | 0 | Original E3 fails after LK rewrites the model; E3.1 DT-aware repair passes synthetic regressions and the owner reports a successful phone boot. |
 | `tkv_recovery.ko` | `tkv_recovery.ko` | held | 0 | Recovery/debug variant; keep the normal TKV provider. |
 | `tnek.ko` | `tnek.ko` | automatic | 0 | Staged candidate; physical operation remains unverified. |
 | `tran_auto_test.ko` | `unresolved` | unresolved | - | Factory power-supply/sysfs interfaces and charger-policy integration still need a port. |

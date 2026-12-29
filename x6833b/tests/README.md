@@ -73,6 +73,97 @@ cases compare three insertions per module, proc filtering, mode and unload.
 The negative cases retain rejection of unsafe memory and wrong/duplicate board
 or address arguments. Never use phone boot properties as test fixture data.
 
+`fastcharge-voltage-test.c` compiles the actual developing voltage component
+and calls the real hardened charger class with RAM-only charger operations.
+It tests HVDCP20/TC30 requests, four provider topologies, supplier/policy errors,
+cancellation, reset faults, reference balancing and actual SRCU provider
+unregister. Supply the genuine matching `charger_class.ko`, the fixture and
+the isolated `tran_fastcharge_voltage.ko`; use `fastcharge-voltage-test.sh`.
+The fixture requires the `linux,dummy-virt` model AND a
+`/fastcharge-voltage-fixture` DT marker before creating providers. The negative
+script proves refusal without that marker. These tests are not full stock
+charging algorithms, actual USB ownership/OVP/thermal policy or hardware tests.
+
+`gpueb-memory-test.c` compiles the actual GPUEB reserved-memory parser/getters.
+Real OF properties exercise both table spellings, ID/count/name/range errors,
+allocation/mapping faults and repeat initialization. Only mapping/allocation
+are redirected to faultable RAM helpers. The fixture requires the dummy QEMU
+model and `/gpueb-memory-fixture` node with explicit expected-error test cases.
+Its clear function is fixture-only, not safe product teardown of live firmware
+clients. Run `gpueb-memory-test.sh`, or the negative script without its marker.
+It does not load GPUEB IPI/logger/firmware or prove physical reservation ownership.
+
+`gpueb-logger-test.c` compiles the actual logger/misc/sysfs implementation with
+RAM shared memory and explicit scripted IPI outcomes. It refuses any non-dummy
+machine or missing `/gpueb-logger-fixture` marker. The static native-TLS arm64
+`gpueb-logger-io.c` client uses real read/poll/sysfs/fork/mprotect and devres
+removal: exact/wrapped data, bad shared geometry/cursors, complete/partial copy
+faults, enable/disable/error transport, async readiness, stale-file generations,
+publication failures and removal while an IPI sleeps. Run the positive and guard
+scripts with the matching fixture/client. Neither fixture nor this logger work
+is a complete GPUEB module, physical IPI/firmware or reserved-memory proof.
+
+`usb-meta-test.c` compiles the actual META driver with registration suppressed.
+With `transport=1`, `meta-port-test.sh` additionally uses the original signed
+matching `cdc-acm.ko`, `dummy_hcd.ko` and the static arm64 `meta-io.c` client.
+It transfers exact binary payloads through both selected TTY ports and real USB
+SCSI READ10/WRITE10 against a RAM-backed file, including re-enumeration. The
+prior-owner composite must remain bound when META is refused. Use NDK r26 static
+libc with `-fno-emulated-tls`; the client's aligned native TLS counter satisfies
+Bionic's 64-byte arm64 TLS requirement. The client checks both the dummy DT model
+and marker, and refuses a non-dummy SCSI provider or non-RAM backing filesystem.
+These are not physical controller, suspend or OEM/factory authentication tests.
+
+`fs3001-lifecycle-test.c` compiles the exact candidate source snapshots and calls
+the real FS3001 probe/unwind/remove with RAM-only I2C/GPIO/IRQ suppliers. The
+input/FF, LED, sysfs, wakeup, CPU-latency QoS and workqueue APIs are not replaced.
+It covers early deferral, qualification/reset/programming failures, IRQ-map
+failure, complete probes with/without IRQ, safe alternate I2C ownership, blocking
+LED callbacks, per-device sysfs, nested QoS and pending timer/work removal. A
+FF upload stores independent effects without waiting for the current effect timer.
+Run `fs3001-lifecycle-test.sh`; the negative script must refuse an unmarked DT.
+Both require `linux,dummy-virt` plus `/fs3001-lifecycle-fixture` before registering
+any suppliers. The independent `fs3001-ram-test.c` retains loader/readback/fault
+regressions. Neither test supplies real firmware or establishes motor,
+calibration or safe physical device operation.
+
+`fs3001-stream-io.c` and `fs3001-stream-test.sh` extend the marked lifecycle
+fixture with `transport=1`. Build the client as static arm64 with native TLS
+(`-fno-emulated-tls`, alignment >=64), and compile the fixture against the exact
+isolated candidate snapshot including `fs3001_stream.c`. Exercise real
+`/proc/tiktap_buf` open/write/mmap, stock doorbell lengths, malformed shared
+fields, exact I2C payloads, short/failing transfers, FIFO timeout, cancellation,
+sysfs/LED/FF/IRQ producer exclusion, forked/split mappings and removal with live
+VMAs. The fixture's reload path uses the real validated RAM loader with only
+address-test bytes. Its suppliers and client refuse an unmarked/non-dummy DT.
+The fixture, client and isolated candidate must never enter a phone stage.
+These are transport/lifetime tests, not complete stock firmware, FF/RTP,
+calibration, suspend or physical haptic validation.
+
+`fs3001-ff-io.c` and `fs3001-ff-test.sh` run the actual evdev ABI against the
+marked lifecycle fixture with `transport=1 ff_tests=1`. They cover independent
+effect IDs/owners, copy-in/out faults, failed-upload rollback, active updates,
+RTP firmware lookup/exact I2C, stop and cross-mode cancellation, timer generations,
+programming faults, close/flush during streaming, slot reuse and live-fd removal.
+Use a static arm64 client with native TLS alignment>=64. Only a64-byte address-test
+fixture is supplied to the guest firmware loader, never real or generated phone
+firmware. `fs3001-rtp-test.sh` also exercises actual FIFO/F0/diagnostic helpers and
+measurement/cleanup failures using the same RAM-only suppliers. None belongs in
+phone staging or establishes physical motor behavior.
+
+The FF client also exercises actual `haptic_audio` sysfs command handling, including
+NOP/zero-play stop, queued play/gain/stop, invalid and overflowing fields, producer
+exclusion, asynchronous I2C failure, streaming takeover and active-timer removal.
+The lifecycle fixture checks the64-entry queue boundary using the real allocator
+and list code. `test_fs3001.py` sanitizer-tests the shared bounded decimal parser.
+
+The bootf0 continuation additionally probes the actual stock mode0/1/2 selection
+and rejects invalid DT mode/trim inputs. Its RTP fixture consumes actual OF
+properties for decimal/octal/hex/zero/byte-limit values, absent keys, duplicates,
+overflow, signs and malformed property extents. The shared command-line parser is
+ASan/UBSan tested over every byte value and every supported property length.
+These tests do not provide a bootloader-measured trim or physical calibration.
+
 Pure host tests require Python 3.10+, pyelftools, OpenSSL, clang and a C compiler:
 
 ```sh
