@@ -83,10 +83,17 @@ Source/interface work still needed
   unwind failed initialization and report PM errors with retry/refresh recovery;
   the extended supplier-fault matrix passes339 checks x3. This is still not the
   firmware/GHPM protocol or a complete parent/common-core teardown implementation.
-* ``fair.ko``: stock has nine scheduler exports and scene/UID/key-task proc
-  controls. The newer MediaTek scheduler is not the same contract. Establish
-  matching task/refcount, CPU-selection and hook lifetimes before implementing
-  this vendor policy; do not substitute empty scheduler hooks.
+* ``fair.ko``: a new actual 6.12 implementation now provides all nine stock
+  exports, scene/UID/key-task proc controls, reference-owned thread discovery,
+  CPU-selection checks, real FIFO/affinity changes and owned-state restoration.
+  The genuine restricted discovery hook runs in three fresh eight-CPU QEMU
+  boots, with131 user-client checks each;43 matching candidate imports. It does
+  not force-unregister restricted hooks or transplant 5.10 task offsets. Source
+  is drivers/misc/transsion/tran_sched under kernel_device_modules-6.12; see its
+  PORTING.rst for evidence and deliberate safety differences. Init/operation
+  faults, concurrent role/cpuset/hotplug behavior, SurfaceFlinger and Android
+  permissions still need coverage. Its exported CPU-selection callback has no
+  in-tree consumer and is NOT claimed active placement. Staging remains guarded.
 * ``mtk-mmc-autok.ko``: stock has 18 AutoK exports. The new MMC driver's internal
   tuning is not the old msdc_host layout or an implementation of those APIs.
   Review each consumer/mode (SDR104/HS200/HS400/DVFS) and the 6.12 tuning path;
