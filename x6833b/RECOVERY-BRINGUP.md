@@ -95,6 +95,13 @@ candidate's provider order; the Markdown is only a readable summary.
   filesystem hashes stay unchanged. These mount tests deliberately use E2's
   original kernel/107-module baseline. They are **separate from** the 188-module
   v3b loading test, not a combined E3 boot or a physical authentication test.
+- A newer, **combined QEMU-only** fixture now pairs the exact 188-module stage
+  with its v3b Image and the E3 helpers. Stock-like, mixed EROFS/ext4 and absent-DLKM
+  layouts pass **6/8/4 volumes**. Preflight checks every staged hash, all 182
+  automatic drivers, zero optional autoloads, four heaps and zram LZ4. The real OrangeFox
+  mount/unmount test then runs before the six optional drivers are loaded
+  explicitly. The final set is 188 staged modules plus one test-only RAM display.
+  This does not run the production ROM/crypto/OEM authentication path.
 
 The driver preserves the stock voltage-conversion interface and error checking,
 holds supplier references, unregisters notifiers, stops IRQ/work before devres
@@ -152,3 +159,43 @@ make the experiment pass. Do not integrate or publish it as a fixed recovery yet
 4. Require read-only hardware diagnostics before declaring the user's mount
    issue fixed. Keep E1/E2 rollback; no install/repair/wipe/format/restore or RW
    diagnosis. The current userdata view has only 256 MiB of volatile RAM changes.
+
+## Combined fixture, not a phone image
+
+```sh
+python3 x6833b/recovery/e3/combined.py E2_RECOVERY.cpio VERIFIED_STAGE E3_HELPERS NEW_FIXTURE
+```
+
+The builder requires the pinned, unmodified E2 CPIO (SHA-256
+`f7df5f1818904157bae4463fc4b2af1c5bbbc137b53023f7d9470705022cc2aa`). It
+rechecks stage hashes, module versions/dependencies/signatures, HOLD exclusions,
+automatic/optional separation and the paired Image/release. It replaces only
+`lib/modules` files, `fox-menu` and the recovery service executable, and adds the
+namespace helper plus test manifests. **4,028 original non-module entries remain
+byte-identical**, including OEM binaries, storage/ROM checks, fstab and policy.
+It emits a plain `recovery.cpio`, decompressed matching `Image` and `fixture.json`;
+there is no boot header, DTB, AVB change or flashable output. Independent rebuilds
+of all three files are byte-identical.
+
+`combined-prepare.sh` runs only with a QEMU model and no physical disk, before the
+synthetic display/partition setup. `combined-report.sh` calls the real ORS test,
+checks the exact loaded module set, and explicitly loads optional modules only
+after the GUI test. Supply the independently built `tests/fox-testfb.c` fixture
+to the disposable guest, **never to recovery staging**. The display driver also
+refuses a non-QEMU model before allocating/registering anything; a negative
+QEMU run with a deliberately wrong model returns `-ENODEV` with no device/module
+left behind.
+
+Validate the complete serial report independently, not just its last line:
+
+```sh
+python3 x6833b/recovery/e3/check_log.py SERIAL_LOG NEW_FIXTURE/fixture.json stock
+# use mixed or absent for those synthetic layouts
+```
+
+The checker requires exact phases/counts, the layout's exact set of volume
+sentinels, read-only kernel mountinfo (`norecovery` for ext4) and successful
+unmount reports, and rejects partial/zero-volume success, duplicate markers,
+out-of-order phases, nonzero results, kernel warnings and symbol failures. A passing
+fixture is still **not** a production E3 startup, enforcing-SELinux test,
+default-ADB visibility test, physical storage test or OEM authentication proof.

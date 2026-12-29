@@ -1,5 +1,7 @@
 #!/system/bin/sh
 # Exercise the REAL OrangeFox Mount/ORS parser, not a shell mount substitute.
+[ "$(tr -d '\000' </proc/device-tree/model)" = linux,dummy-virt ] || exit 1
+[ -c /dev/fox_testfb ] && [ ! -b /dev/block/sdc ] || exit 1
 echo 'BOOT-TEST E3 testing standard-path menu'
 echo 2 >/proc/sys/kernel/printk
 failures=0
@@ -50,3 +52,4 @@ done
 sha256sum /dev/block/sdc17 /dev/block/sdc18 /dev/block/sdc64 >/tmp/aux-after
 cmp -s /tmp/aux-before /tmp/aux-after || failed 'auxiliary-hash-changed'
 echo "BOOT-TEST E3 result=$failures"
+[ "$failures" = 0 ]

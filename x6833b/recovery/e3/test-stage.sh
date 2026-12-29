@@ -2,6 +2,7 @@
 # QEMU-only synthetic partitions. Never run this stage script on a phone.
 exec >/dev/console 2>&1
 set -eux
+[ "$(tr -d '\000' </proc/device-tree/model)" = linux,dummy-virt ]
 [ -c /dev/fox_testfb ] && [ ! -b /dev/block/sdc ] && [ ! -e /dev/block/sdc65 ]
 cmp -s /fox-closed.fstab /odm/etc/fstab.mt6789
 for f in 17 18; do blockdev --setro /dev/block/sdc$f; done

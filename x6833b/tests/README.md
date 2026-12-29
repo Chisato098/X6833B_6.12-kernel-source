@@ -52,6 +52,16 @@ It tests automatic and optional phases separately, rejects several held/test
 drivers, and checks four DMA heaps and zram LZ4. Hardware-free loading in QEMU
 does not prove successful hardware probes or the completeness of the recovery.
 
+`fox-testfb.c` is the RAM-only display fixture for the combined E3 QEMU test.
+Build it independently with `build-recovery-local.py` against the exact paired
+kernel; it must not enter module staging or production targets. It checks the
+DT model before allocation/registration. `fox-testfb-negative.sh` needs the
+deliberately wrong model `opencode,display-guard-negative` in a diskless QEMU
+guest and verifies `-ENODEV`, no misc device and no loaded fixture module.
+Positive coverage is real OrangeFox ioctl/mmap/framebuffer access in the combined
+mount test. See `recovery/e3/combined.py`, `combined-{prepare,report}.sh` and
+`check_log.py`; their success is not a physical display/authentication test.
+
 Pure host tests require Python 3.10+, pyelftools, OpenSSL, clang and a C compiler:
 
 ```sh
