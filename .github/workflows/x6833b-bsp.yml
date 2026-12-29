@@ -30,6 +30,7 @@ on:
       - x6833b/test_collect_inputs.py
       - x6833b/stock/**
       - vendor/mediatek/kernel_modules/met_drv_v3/**
+      - x6833b/dlkm/**
   workflow_dispatch:
 
 permissions:
@@ -76,6 +77,7 @@ jobs:
           cp x6833b/board-modules.rev "$RUNNER_TEMP/x6833b-report/"
           x6833b/check-dt.sh "$RUNNER_TEMP/x6833b-report/device-tree"
           /usr/bin/python3 -B -m unittest discover -s x6833b -p 'test_*.py'
+          /usr/bin/python3 -B -m unittest discover -s x6833b/dlkm -p 'test_*.py'
           grep -Fx "$(grep '^CONFIG_LOCALVERSION=' arch/arm64/configs/x6833b_kleaf.fragment)" \
             kernel_device_modules-6.12/kernel/configs/x6833b_mt6789_overlay.config
           python3 x6833b/report-bsp.py --check-inventory | tee "$RUNNER_TEMP/x6833b-report/stock-inventory.txt"
@@ -120,6 +122,9 @@ jobs:
           python3 -B x6833b/make-dlkm.py "$RUNNER_TEMP/x6833b-bsp/android-stage" \
             "$RUNNER_TEMP/x6833b-bsp/vendor_dlkm.offline.ext4" \
             --tools "$RUNNER_TEMP/kleaf/prebuilts/kernel-build-tools/linux-x86/bin"
+          python3 -B x6833b/dlkm/ci_stage.py "$RUNNER_TEMP/x6833b-bsp" \
+            "$RUNNER_TEMP/dlkm-ci" \
+            --tools "$RUNNER_TEMP/kleaf/prebuilts/kernel-build-tools/linux-x86/bin"
           tar --zstd -cf "$RUNNER_TEMP/x6833b-bsp.tar.zst" -C "$RUNNER_TEMP" x6833b-bsp
           (cd "$RUNNER_TEMP" && sha256sum x6833b-bsp.tar.zst > x6833b-bsp.tar.zst.sha256)
 
@@ -137,6 +142,23 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Run source-only 6+2 CPU module integration in QEMU
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/x6833b-report"
+          python3 -B x6833b/dlkm/fixture.py "$report/virt-dlkm-eas.dtb" --e31 --eas
+          status=0
+          python3 -B x6833b/dlkm/smoke.py "$RUNNER_TEMP/dlkm-ci" "$report/qemu-dlkm-eas.log" \
+            --target "$RUNNER_TEMP/dlkm-ci/target" --dtb "$report/virt-dlkm-eas.dtb" \
+            --eas-fixture "$report/virt-dlkm-eas.ram" --e31-fixture --direct --development \
+            --timeout 720 || status=$?
+          # Two unavailable SPM firmware/resource drivers must return -ENODEV.
+          # Keep the real failing status and require the exact complete inventory.
+          test "$status" -eq 1
+          python3 -B x6833b/dlkm/ci_check.py "$report/qemu-dlkm-eas.json" \
+            "$report/qemu-dlkm-contract.json"
 
       - name: Keep public build inputs for diagnosing validation failures
         if: ${{ failure() && steps.validate.outcome == 'failure' }}
