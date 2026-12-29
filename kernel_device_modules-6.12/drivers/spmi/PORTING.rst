@@ -8,6 +8,11 @@ build input. Do not select one merely because the module filenames match.
 Completed request/controller corrections
 ----------------------------------------
 
+* Guard optional AEE calls at preprocessing time, consistently with the AEE
+  header. A C ``if (IS_ENABLED(...))`` still requires the undeclared macro to
+  parse when AEE is disabled. The full composite now batch-builds against the
+  unchanged matching 6.12 configuration (63 imported CRCs including its
+  providers); this compile fix does not validate IRQ teardown or stock hardware.
 * Copy immutable match configuration into each controller's own allocation.
   Do not overwrite the controller's private data pointer with a shared static
   object containing MMIO mappings, locks and runtime state.
