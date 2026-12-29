@@ -21,6 +21,32 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def candidate_dependencies(specs, name, active=()):
+    if name in active:
+        raise ValueError('cyclic candidate dependencies: ' + ' -> '.join((*active, name)))
+    if name not in specs:
+        raise ValueError('missing candidate dependency: ' + name)
+    result = set()
+    for dependency in specs[name].get('candidate_providers', []):
+        result.add(dependency)
+        result.update(candidate_dependencies(specs, dependency, (*active, name)))
+    return result
+
+
+def build_layers(specs):
+    # Validate the entire graph before starting tools or creating outputs.
+    closures = {name: candidate_dependencies(specs, name) for name in specs}
+    done, pending, layers = set(), set(specs), []
+    while pending:
+        ready = sorted(name for name in pending if closures[name] <= done)
+        if not ready:
+            raise ValueError('unresolvable candidate dependency graph')
+        layers.append(ready)
+        done.update(ready)
+        pending.difference_update(ready)
+    return layers
+
+
 def plan(src):
     v = src / 'kernel_device_modules-6.12'
     d = v / 'drivers'
@@ -77,6 +103,16 @@ def plan(src):
         'tran_battery_aging.ko': dict(sources=[power / 'tran_battery_aging.c'],
             headers=[power / 'tran_battery_aging.h'],
             integration_pending=['Real charger/gauge must register the typed snapshot provider; no fake qmax/plug data.']),
+        'tran_chg.ko': dict(sources=[power / 'tran_chg.c'],
+            headers=[power / n for n in ('tran_chg.h', 'tran_charge_account.h', 'tran_battery_aging.h', 'charger_class.h', 'charger_transsion.h')],
+            providers=['charger_class.ko'], candidate_providers=['tran_battery_aging.ko'],
+            integration_pending=['Requires calibrated JEITA/PCB properties, real thermal/gauge providers and owned persistent plug counter; no production DT changes.']),
+        'tran_auto_test.ko': dict(sources=[power / 'tran_auto_test.c'],
+            headers=[power / n for n in ('tran_chg.h', 'tran_auto_test.h', 'charger_class.h', 'adapter_class.h')],
+            providers=['charger_class.ko', 'adapter_class.ko', 'mtk_pd_adapter.ko'],
+            candidate_providers=['tran_chg.ko'],
+            runtime_support_candidates=['adapter_class'],
+            integration_pending=['Unsupported vendor-only measurements return errors, not fabricated data; factory/sysfs/PD integration needs combined tests.']),
         'tran_expand_key.ko': dict(sources=[keys / 'tran_expand_key.c'],
             headers=[keys / 'tran_expand_key.h', d / 'misc/transsion/tranlog/tranlog.h'],
             includes=[v / 'include', d / 'misc/mediatek/include'],
@@ -87,8 +123,6 @@ def plan(src):
         'mtk-mmc-autok.ko': 'Legacy 18-export contract has no source port; 6.12 MMC internal tuning is not that API.',
         'mtk_tran_hvdcp20.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
         'mtk_tran_tc30.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
-        'tran_auto_test.ko': 'No complete stock factory/PSY/notifier module implementation.',
-        'tran_chg.ko': 'No complete stock JEITA/thermal/current/aging policy module implementation.',
         'tran_otg.ko': 'No complete stock OTG protection/adapter module implementation.',
         'usb_switch.ko': 'No complete stock D+/D- mux and factory/RFC ownership implementation.',
     }
@@ -119,9 +153,10 @@ def main():
         parser.error('workers and jobs must be positive')
     lab = args.lab.resolve(strict=True)
     src = Path(__file__).resolve().parents[1]
+    specs, missing = plan(src)
+    layers = build_layers(specs)
     root = lab / 'work' / args.label
     root.mkdir()
-    specs, missing = plan(src)
     generated = root / 'generated'
     generated.mkdir()
     table = generated / 'tran_aging_stock_table.h'
@@ -162,6 +197,11 @@ def main():
             command += ['--provider', str(kernel / 'modules' / provider)]
         for provider in spec.get('support_providers', []):
             command += ['--provider', str(root / ('support-' + provider) / (provider + '.ko'))]
+        dependencies = candidate_dependencies(specs, name) if name in specs else set()
+        for provider in sorted(dependencies):
+            dependency = specs[provider]
+            target = dependency.get('module_name', dependency['sources'][0].stem)
+            command += ['--provider', str(root / provider.removesuffix('.ko') / (target + '.ko'))]
         source_hashes = {str(p.relative_to(src)) if p.is_relative_to(src) else 'generated/' + p.name: sha(p)
                          for p in [*spec['sources'], *spec.get('headers', []), *spec.get('forced_headers', [])]}
         local_env = dict(env)
@@ -184,6 +224,7 @@ def main():
                   'errors': errors[:30], 'reference_only': spec.get('reference_only', False),
                   'integration_pending': spec.get('integration_pending', []),
                   'runtime_support_candidates': spec.get('runtime_support_candidates', []),
+                  'candidate_dependencies': sorted(dependencies),
                   'stock_equivalence_verified': False, 'phone_staged': False}
         if output.is_dir():
             result['produced_modules'] = {p.name: sha(p) for p in output.glob('*.ko')}
@@ -195,15 +236,30 @@ def main():
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         for name, result in pool.map(build, [('support-' + n, s) for n, s in sorted(support_plan(src).items())]):
             support_results[name] = result
-        for name, result in pool.map(build, sorted(specs.items())):
-            rows[name] = result
+        for layer in layers:
+            ready = []
+            for name in layer:
+                failed = sorted(dep for dep in candidate_dependencies(specs, name)
+                                if rows[dep]['status'] != 'built')
+                failed += sorted('support-' + dep for dep in specs[name].get('support_providers', [])
+                                 if support_results['support-' + dep]['status'] != 'built')
+                if failed:
+                    rows[name] = {'stock_module': name, 'status': 'dependency-failed',
+                                  'reason': 'Failed dependencies: ' + ', '.join(failed),
+                                  'stock_equivalence_verified': False, 'phone_staged': False}
+                    print(name + ': dependency-failed', flush=True)
+                else:
+                    ready.append((name, specs[name]))
+            for name, result in pool.map(build, ready):
+                rows[name] = result
     assert baseline == {n: sha(kernel / n) for n in baseline}
     result = {'purpose': 'Build-first inventory of all 17 stock rows. No runtime tests, loading, staging, firmware or flash.',
               'stock_rows': 17, 'modules': {n: rows[n] for n in backlog},
               'support_builds': support_results,
               'generated_numerical_table': table_metadata,
               'built': sum(r['status'] == 'built' for r in rows.values()),
-              'build_failed': sum(r['status'] == 'build-failed' for r in rows.values()),
+               'build_failed': sum(r['status'] == 'build-failed' for r in rows.values()),
+               'dependency_failed': sum(r['status'] == 'dependency-failed' for r in rows.values()),
               'support_build_failed': sum(r['status'] == 'build-failed' for r in support_results.values()),
               'missing_implementation': len(missing), 'baseline_sha256': baseline,
               'runtime_tests_started': False, 'flash_package_created': False,

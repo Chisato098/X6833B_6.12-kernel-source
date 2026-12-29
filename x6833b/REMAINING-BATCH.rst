@@ -8,7 +8,7 @@ kernel, change protection settings, create a flash package or upload a release.
 
 Run through the lab tool wrapper with a NEW output label, for example::
 
-  ./tool python3 "$SRC/x6833b/build-remaining-batch.py" recovery-remaining17-build-v5 \
+  ./tool python3 "$SRC/x6833b/build-remaining-batch.py" recovery-remaining17-build-v10 \
     --workers 2 --jobs 2 --gendwarfksyms \
     "$LAB/work/matching-host-tools-v2/gendwarfksyms"
 
@@ -33,15 +33,24 @@ sources, output/log hashes, provider build receipts, references and outstanding
 integration. The owner's pinned stock aging module is needed solely to extract
 its numerical calibration table into that new output directory.
 
-Batch-v7:10 compiled candidates,0 compiler/link failures,7 implementations still
-missing. The V908 RFC and PCA wrapper are now actual sources, not RS4 aliases.
-Fingerprint-v2 is still reference-only, not an equivalent stock port. Aging lacks
-real charger/gauge registration; expanded-key lacks production DT/runtime
-validation; RFC/PCA lack real factory/USB/authentication integration. This batch
+The new charge/factory candidates add two implementations to the earlier
+batch-v7 inventory of10. Fingerprint-v2 is still reference-only, not an
+equivalent stock port. Aging now has a typed experimental charge/gauge source,
+not validated physical battery-ID/counter integration; expanded-key lacks
+production DT/runtime validation; RFC/PCA lack real factory/USB/authentication
+integration. This batch
 uses the explicit stable generator mode and a private operation SRCU domain in
 the support adapter class; all17 adapter export CRCs match the baseline.
-No compiled candidate is promoted to
-a finished port or eligible for automatic staging merely by these results.
+No compiled candidate is promoted to a finished port or eligible for automatic
+staging merely by these results. The five explicitly missing implementations
+are MMC AutoK, HVDCP20, TC30, OTG and USB switch. The HVDCP20/TC30 voltage
+transaction components are not relabelled as complete algorithm modules.
+
+The candidate-provider graph is checked for missing nodes/cycles BEFORE any
+build. Its topological layers include all transitive candidate providers;
+failed providers block consumers explicitly rather than searching old outputs.
+This extends the prior BSP/support-provider CRC checks; no stale dependency is
+silently substituted. Host graph/arithmetic tests are not kernel runtime tests.
 
 The baseline Image/configuration/symbol-version hashes are checked unchanged.
 The existing E3.1 image pair and rollback package remain untouched. Combined

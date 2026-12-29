@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+from pathlib import Path
+import runpy
+import unittest
+
+
+BATCH = runpy.run_path(str(Path(__file__).with_name('build-remaining-batch.py')))
+
+
+class RemainingBatchTest(unittest.TestCase):
+    def test_dependency_layers_precede_consumers_and_include_transitive_providers(self):
+        specs = {'factory': {'candidate_providers': ['policy']},
+                 'policy': {'candidate_providers': ['aging']}, 'aging': {}, 'independent': {}}
+        self.assertEqual(BATCH['build_layers'](specs),
+                         [['aging', 'independent'], ['policy'], ['factory']])
+        self.assertEqual(BATCH['candidate_dependencies'](specs, 'factory'), {'policy', 'aging'})
+
+    def test_diamond_contains_no_duplicate_providers(self):
+        specs = {'a': {'candidate_providers': ['b', 'c']}, 'b': {'candidate_providers': ['d']},
+                 'c': {'candidate_providers': ['d']}, 'd': {}}
+        self.assertEqual(BATCH['candidate_dependencies'](specs, 'a'), {'b', 'c', 'd'})
+        self.assertEqual(BATCH['build_layers'](specs), [['d'], ['b', 'c'], ['a']])
+
+    def test_cycles_and_unknown_providers_are_rejected_before_any_build(self):
+        for specs in ({'a': {'candidate_providers': ['a']}},
+                      {'a': {'candidate_providers': ['b']}, 'b': {'candidate_providers': ['a']}},
+                      {'a': {'candidate_providers': ['missing']}}):
+            with self.subTest(specs=specs), self.assertRaises(ValueError):
+                BATCH['build_layers'](specs)
+
+    def test_actual_plan_keeps_all_17_rows_and_no_missing_row_is_a_dummy(self):
+        src = Path(__file__).resolve().parents[1]
+        specs, missing = BATCH['plan'](src)
+        self.assertEqual(len(specs) + len(missing), 17)
+        self.assertFalse(set(specs) & set(missing))
+        self.assertEqual(sum(map(len, BATCH['build_layers'](specs))), len(specs))
+        self.assertTrue(specs['tran_fp.ko']['reference_only'])
+        for name, spec in specs.items():
+            with self.subTest(name=name):
+                self.assertTrue(all(p.is_file() for p in spec['sources']))

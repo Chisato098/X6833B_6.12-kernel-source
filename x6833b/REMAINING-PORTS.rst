@@ -101,17 +101,29 @@ Source/interface work still needed
 * ``tran_chg.ko``: implement all nine stock policy/data exports, JEITA/PCB
   thermal/current/topoff limits and aging/coulomb accounting with real charger,
   thermal and algorithm providers. Newer Transsion tc_* policy is a reference,
-  not a drop-in struct or a reason to omit safety protections.
+  not a drop-in struct or a reason to omit safety protections. A new guarded
+  candidate now batch-builds with the real aging/charger providers. It implements
+  bounded policy requests, PCB clamping, real gauge/counter accounting and
+  capacity/factory controls, not the old private struct layout. Actual main
+  charger/algorithm call-site integration, complete stock thermal/bypass/topoff
+  behavior and combined runtime evidence remain required. See power/supply/
+  TRAN-CHARGE-PORTING.rst; compilation does not promote the row.
 * ``tran_battery_aging.ko``: depends on tran_chg; preserve battery_fg_aging and
   all stock module tables, counters and reset/calculate sysfs behavior. A new
   actual estimator/control candidate batch-builds against matching 6.12. Its
   pinned numerical tables are extracted into the build directory, never replaced
-  with guessed calibration. Real typed charger/gauge registration and battery-ID
-  selection remain unresolved; missing measurements return errors, not fake
-  data. See power/supply/AGING-PORTING.rst. No new kernel runtime tests yet.
+  with guessed calibration. The experimental tran_chg now registers a typed
+  source; real gauge/counter equivalence and battery-ID selection remain
+  unresolved. Missing measurements return errors, not fake data. See power/supply/
+  AGING-PORTING.rst. No new kernel runtime tests yet.
 * ``tran_auto_test.ko``: retain its four exports and factory PSY/sysfs semantics,
   TCPC/adapter/charger/framework notifiers and safe supplier-reference/work
   teardown. Do not map unsupported vendor PSY properties to successful no-ops.
+  A guarded 52-field candidate now batch-builds with its typed charge dependency;
+  available values come from real suppliers and unsupported fields fail.
+  Publication/withdrawal and per-device control routing are implemented, but
+  the full field/unit/enum contract, actual factory function/USB consumers and
+  combined notifier/removal tests remain open. See TRAN-FACTORY-PORTING.rst.
 * ``tran_otg.ko``: preserve all six exports, voltage/temperature/current limits,
   e-marker/adapter behavior, timers and emergency VBUS-off decisions. Requires
   actual charger/adapter callback contracts and failure/unplug tests.
