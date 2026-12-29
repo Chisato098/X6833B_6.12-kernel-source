@@ -3794,11 +3794,23 @@ static bool msdc_init_dll(struct msdc_host *host)
 	return false;
 }
 
+#ifdef X6833B_AUTOK_CANDIDATE
+#include "mtk-mmc-autok-provider.h"
+#endif
+
 static int msdc_execute_tuning(struct mmc_host *mmc, u32 opcode)
 {
 	struct msdc_host *host = mmc_priv(mmc);
 	int ret = 0;
 	u32 tune_reg = host->dev_comp->pad_tune_reg;
+
+#ifdef X6833B_AUTOK_CANDIDATE
+	if (msdc_uses_external_autok(host)) {
+		struct tran_autok_result result;
+
+		return autok_execute_tuning(mmc, opcode, &result);
+	}
+#endif
 
 	dev_info(host->dev,"[%s]start,opcode=%d,vcore=%d",
 		__func__, opcode,
@@ -3912,6 +3924,14 @@ static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card
 	int i, ret;
 	char tune_result_str64[65];
 	unsigned int score = 0;
+
+#ifdef X6833B_AUTOK_CANDIDATE
+	if (msdc_uses_external_autok(host)) {
+		struct tran_autok_result result;
+
+		return hs400_execute_tuning(mmc, card, &result);
+	}
+#endif
 
 	dev_info(host->dev,"[%s]start,opcode=%d,vcore=%d",
 		__func__, MMC_SEND_EXT_CSD,
@@ -4974,6 +4994,11 @@ skip_hwcq:
 	bitmap_zero(host->err_bag.err_bitmap, ERR_BIT_SIZE);
 	INIT_KFIFO(host->err_info_bag_ring);
 
+#ifdef X6833B_AUTOK_CANDIDATE
+	ret = msdc_register_external_autok(host);
+	if (ret)
+		goto end;
+#endif
 	ret = mmc_add_host(mmc);
 
 	if (ret)
@@ -4995,6 +5020,10 @@ skip_hwcq:
 	dev_info(&pdev->dev, "[%s %d]ret=%d\n", __func__, __LINE__, ret);
 	return 0;
 end:
+#ifdef X6833B_AUTOK_CANDIDATE
+	if (msdc_uses_external_autok(host))
+		tran_autok_unregister(mmc);
+#endif
 	pm_runtime_disable(host->dev);
 	cpu_latency_qos_remove_request(&host->pm_qos_req);
 release:
@@ -5030,6 +5059,10 @@ static void msdc_drv_remove(struct platform_device *pdev)
 	mmc = platform_get_drvdata(pdev);
 	host = mmc_priv(mmc);
 
+#ifdef X6833B_AUTOK_CANDIDATE
+	if (msdc_uses_external_autok(host))
+		tran_autok_unregister(mmc);
+#endif
 	pm_runtime_get_sync(host->dev);
 
 	cpuhp_state_remove_instance_nocalls(host->cpuhp_state, &host->cpuhp_node);
