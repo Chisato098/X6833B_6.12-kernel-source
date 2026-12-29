@@ -8,6 +8,8 @@
 #include <linux/suspend.h>
 #include <linux/timex.h>
 #include <linux/types.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
 #include <asm/arch_timer.h>
 #include <asm/timex.h>
 #include <linux/soc/mediatek/mtk-mbox.h>
@@ -56,7 +58,12 @@ struct timesync_context_t {
 };
 
 static struct workqueue_struct *timesync_workqueue;
-static struct timesync_context_t timesync_ctx;
+static struct timesync_context_t timesync_ctx = {
+	.lock = __SPIN_LOCK_UNLOCKED(timesync_ctx.lock),
+};
+static DEFINE_MUTEX(timesync_lifecycle_lock);
+static struct device *timesync_owner;
+static bool timesync_suspended;
 static struct timecounter timesync_counter;
 static struct hrtimer timesync_refresh_timer;
 static u8 gpueb_base_ver;
@@ -122,12 +129,13 @@ void gpueb_timesync_update(void)
 {
 	unsigned long irq_flags = 0;
 
-	if (need_sync) {
-		spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
+	/* This export can be called before probe or after devres cleanup. */
+	spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
+	if (timesync_ctx.enabled && need_sync) {
 		gpueb_ts_update(latest_freeze, latest_tick, latest_ts);
 		need_sync = false;
-		spin_unlock_irqrestore(&timesync_ctx.lock, irq_flags);
 	}
+	spin_unlock_irqrestore(&timesync_ctx.lock, irq_flags);
 }
 EXPORT_SYMBOL(gpueb_timesync_update);
 
@@ -136,7 +144,8 @@ static u64 timesync_tick_read(const struct cyclecounter *cc)
 	return arch_timer_read_counter();
 }
 
-static struct cyclecounter timesync_cc __ro_after_init = {
+/* Reprobe/resume may update this object after module read-only setup. */
+static struct cyclecounter timesync_cc = {
 	.read	= timesync_tick_read
 };
 
@@ -144,9 +153,14 @@ static void timesync_sync_base_internal(unsigned int flag)
 {
 	u64 tick, ts;
 	unsigned long irq_flags = 0;
-	int freeze, unfreeze;
+	int freeze;
 
 	spin_lock_irqsave(&timesync_ctx.lock, irq_flags);
+	if (!timesync_ctx.enabled ||
+	    (timesync_suspended && !(flag & TIMESYNC_FLAG_FREEZE))) {
+		spin_unlock_irqrestore(&timesync_ctx.lock, irq_flags);
+		return;
+	}
 
 	ts = timecounter_read(&timesync_counter);
 	tick = timesync_counter.cycle_last;
@@ -155,7 +169,6 @@ static void timesync_sync_base_internal(unsigned int flag)
 	timesync_ctx.base_ts = ts;
 
 	freeze = (flag & TIMESYNC_FLAG_FREEZE) ? 1 : 0;
-	unfreeze = (flag & TIMESYNC_FLAG_UNFREEZE) ? 1 : 0;
 
 	/* store latest values, sync with gpueb when pwr on */
 	latest_ts = ts;
@@ -177,22 +190,31 @@ static void timesync_sync_base_internal(unsigned int flag)
 
 static void timesync_sync_base(unsigned int flag)
 {
-	if (!timesync_ctx.enabled)
-		return;
+	unsigned long flags;
 
-	if (flag & TIMESYNC_FLAG_ASYNC)
-		queue_work(timesync_workqueue, &(timesync_ctx.work));
-	else
+	if (flag & TIMESYNC_FLAG_ASYNC) {
+		spin_lock_irqsave(&timesync_ctx.lock, flags);
+		if (timesync_ctx.enabled && !timesync_suspended)
+			queue_work(timesync_workqueue, &timesync_ctx.work);
+		spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+	} else {
 		timesync_sync_base_internal(flag);
+	}
 }
 
 static enum hrtimer_restart timesync_refresh(struct hrtimer *hrt)
 {
-	hrtimer_forward_now(hrt, timesync_ctx.wrap_kt);
-	/* snchronize new sched_clock base to co-processors */
-	timesync_sync_base(TIMESYNC_FLAG_ASYNC);
+	unsigned long flags;
+	enum hrtimer_restart restart = HRTIMER_NORESTART;
 
-	return HRTIMER_RESTART;
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
+	if (timesync_ctx.enabled && !timesync_suspended) {
+		hrtimer_forward_now(hrt, timesync_ctx.wrap_kt);
+		queue_work(timesync_workqueue, &timesync_ctx.work);
+		restart = HRTIMER_RESTART;
+	}
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+	return restart;
 }
 
 static void timesync_ws(struct work_struct *ws)
@@ -200,23 +222,98 @@ static void timesync_ws(struct work_struct *ws)
 	timesync_sync_base(TIMESYNC_FLAG_SYNC);
 }
 
-unsigned int gpueb_timesync_init(void)
+static int timesync_layout(unsigned int *mbox, unsigned int *offset)
 {
-	g_gpueb_ts_mbox = gpueb_get_ts_mbox();
-	gpueb_log_i(GPUEB_TAG, "g_gpueb_ts_mbox = %d", g_gpueb_ts_mbox);
-	g_gpueb_ts_mbox_offset_base = gpueb_get_send_PIN_offset_by_name("IPI_ID_TIMER");
-	gpueb_log_i(GPUEB_TAG, "g_gpueb_ts_mbox_offset_base = %d", g_gpueb_ts_mbox_offset_base);
+	struct mtk_mbox_pin_send *pin;
+	struct mtk_mbox_info *info;
+	unsigned int i, ts = gpueb_get_ts_mbox();
+	int id = gpueb_get_send_PIN_ID_by_name("IPI_ID_TIMER");
+	int off = gpueb_get_send_PIN_offset_by_name("IPI_ID_TIMER");
+
+	if (id < 0)
+		return id;
+	if (off < 0)
+		return off;
+	if (get_gpueb_slot_size() != MBOX_SLOT_SIZE || !gpueb_mbox_info ||
+	    !gpueb_mbox_pin_send || ts >= gpueb_mboxdev.count)
+		return -EINVAL;
+	for (i = 0; i < gpueb_mboxdev.send_count; i++) {
+		pin = &gpueb_mbox_pin_send[i];
+		if (pin->chan_id != id)
+			continue;
+		info = &gpueb_mbox_info[ts];
+		/* The update protocol writes four words; a pin must own all four.
+		 * Use the actual probed mailbox extent, not only the DT slot count.
+		 */
+		if (pin->mbox != ts || pin->offset != off || pin->msg_size < 4 ||
+		    off > info->slot || pin->msg_size > info->slot - off)
+			return -ERANGE;
+		if (!info->enable || IS_ERR_OR_NULL(info->base))
+			return -ENODEV;
+		*mbox = ts;
+		*offset = off;
+		return 0;
+	}
+	return -ENOENT;
+}
+
+/* Called under the lifecycle mutex. Disable atomic exporters first, then drain
+ * producers without holding the spinlock they need. Devres invokes this before
+ * the parent's older mailbox mappings can be reclaimed.
+ */
+static void timesync_stop_locked(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
+	timesync_ctx.enabled = 0;
+	need_sync = false;
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
+	hrtimer_cancel(&timesync_refresh_timer);
+	cancel_work_sync(&timesync_ctx.work);
+	destroy_workqueue(timesync_workqueue);
+	timesync_workqueue = NULL;
+	timesync_owner = NULL;
+	timesync_suspended = false;
+}
+
+static void gpueb_timesync_release(void *data)
+{
+	mutex_lock(&timesync_lifecycle_lock);
+	if (timesync_owner == data)
+		timesync_stop_locked();
+	mutex_unlock(&timesync_lifecycle_lock);
+}
+
+int gpueb_timesync_init(struct platform_device *pdev)
+{
+	unsigned long flags;
+	unsigned int mbox, offset;
+	int ret;
+
+	if (!pdev)
+		return -EINVAL;
+	mutex_lock(&timesync_lifecycle_lock);
+	if (timesync_owner) {
+		ret = -EBUSY;
+		goto out;
+	}
+	ret = timesync_layout(&mbox, &offset);
+	if (ret)
+		goto out;
+	if (!arch_timer_get_cntfrq()) {
+		ret = -EINVAL;
+		goto out;
+	}
 
 	timesync_workqueue = create_workqueue("gpueb_ts_wq");
 	if (!timesync_workqueue) {
 		gpueb_log_i(GPUEB_TAG, "workqueue create failed");
-		timesync_ctx.enabled = 0;
-		return -1;
+		ret = -ENOMEM;
+		goto out;
 	}
 
 	INIT_WORK(&(timesync_ctx.work), timesync_ws);
-
-	spin_lock_init(&timesync_ctx.lock);
 
 	if (arch_timer_get_cntfrq() == 1000000000) {
 		/* Counter frequency: 1,000,000,000 (1GHz)
@@ -249,47 +346,75 @@ unsigned int gpueb_timesync_init(void)
 	hrtimer_init(&timesync_refresh_timer,
 				CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	timesync_refresh_timer.function = timesync_refresh;
-	hrtimer_start(&timesync_refresh_timer, timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
+	timesync_owner = &pdev->dev;
+	ret = devm_add_action(&pdev->dev, gpueb_timesync_release, &pdev->dev);
+	if (ret) {
+		timesync_stop_locked();
+		goto out;
+	}
 
 	gpueb_log_i(GPUEB_TAG, "%s ts: cycle_last %lld, time_base:%lld, wrap:%lld, mask:0x%llx, max_ver:%d",
 		TIMESYNC_TAG, timesync_counter.cycle_last,
 		timesync_counter.nsec, timesync_ctx.wrap_kt, timesync_cc.mask, timesync_max_ver);
 
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
+	g_gpueb_ts_mbox = mbox;
+	g_gpueb_ts_mbox_offset_base = offset;
+	gpueb_base_ver = 0;
+	need_sync = false;
+	timesync_suspended = false;
 	timesync_ctx.enabled = 1;
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
 
 	timesync_sync_base(TIMESYNC_FLAG_SYNC);
-
-	return 0;
+	hrtimer_start(&timesync_refresh_timer, timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
+	ret = 0;
+out:
+	mutex_unlock(&timesync_lifecycle_lock);
+	return ret;
 }
 
 void gpueb_timesync_suspend(void)
 {
-	if (!timesync_ctx.enabled)
-		return;
+	unsigned long flags;
 
+	mutex_lock(&timesync_lifecycle_lock);
+	if (!timesync_owner || timesync_suspended)
+		goto out;
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
+	timesync_suspended = true;
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
 	hrtimer_cancel(&timesync_refresh_timer);
+	cancel_work_sync(&timesync_ctx.work);
 
 	/* snchronize new sched_clock base to co-processors */
 	timesync_sync_base(TIMESYNC_FLAG_SYNC |
 		TIMESYNC_FLAG_FREEZE);
+out:
+	mutex_unlock(&timesync_lifecycle_lock);
 }
 
 void gpueb_timesync_resume(void)
 {
-	if (!timesync_ctx.enabled)
-		return;
+	unsigned long flags;
 
+	mutex_lock(&timesync_lifecycle_lock);
+	if (!timesync_owner || !timesync_suspended)
+		goto out;
 	/* re-init timecounter because sched_clock will be stopped during
 	 * suspend but arch timer counter is not, so we need to update
 	 *  start time after resume
 	 */
+	spin_lock_irqsave(&timesync_ctx.lock, flags);
 	timecounter_init(&timesync_counter, &timesync_cc, sched_clock());
-
-	hrtimer_start(&timesync_refresh_timer,
-		timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
+	timesync_suspended = false;
+	spin_unlock_irqrestore(&timesync_ctx.lock, flags);
 
 	/* snchronize new sched_clock base to co-processors */
 	timesync_sync_base(TIMESYNC_FLAG_SYNC |
 		TIMESYNC_FLAG_UNFREEZE);
+	hrtimer_start(&timesync_refresh_timer, timesync_ctx.wrap_kt, HRTIMER_MODE_REL);
+out:
+	mutex_unlock(&timesync_lifecycle_lock);
 }
 

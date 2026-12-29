@@ -120,6 +120,33 @@ completed matrix passes 16991 checks per insertion, three reloads and the guard;
 the fixture has 37 matching imports. After a server restart, exact-source and
 raw-log readback recovered this completed result without rerunning the matrix.
 
+Timesync layout and callback lifetime
+--------------------------------------
+
+``gpueb_timesync_init(pdev)`` now checks the actual timer pin, its mailbox and
+four-word extent against the probed mailbox mapping before creating workers or
+writing a word. Invalid/missing names, slot sizes, offsets, mailbox indices,
+disabled/unmapped mailboxes and allocation/action failures are returned as
+errors. An existing owner rejects another initialization.
+
+A statically initialized spinlock protects the atomic update export even before
+probe and after release. Device-managed cleanup disables publication, cancels the
+timer, drains work and destroys the queue before older parent devres mappings can
+be reclaimed. Suspend drains queued updates before publishing freeze; resume
+reinitializes the timecounter and restarts updates. The mutable cyclecounter is
+not placed in read-only-after-init storage, since reprobe/resume must modify it.
+
+The marked ``gpueb-timesync-test.c`` uses actual timer/work/devres APIs and RAM
+mailbox writes. It passes 106 checks per insertion, three reloads, plus an
+unmarked-DT refusal; the fixture has 46 matching imports. It covers invalid layout,
+allocation failures, real deferred refresh, freeze/resume, unbind/rebind and an
+atomic updater racing teardown. Parent and timesync also compile as Kbuild
+objects with symbol-version generation retained. On the migrated host this
+object check uses ``KCFLAGS=-gz=zlib``: its system libdw cannot read Zstd-compressed
+DWARF. This changes debug compression only, not the kernel configuration, CFI or
+symbol-version enforcement. It is NOT a full GPUEB link, mailbox-write fault
+test, firmware protocol test or proof of parent/common-core removal safety.
+
 Unresolved -- do not deploy this source
 ---------------------------------------
 
@@ -138,5 +165,6 @@ need repair; table bounds do not fix these lifetimes. Logger safety is tested
 separately; the earlier memory
 fixture still does not cover logger or mailbox behavior. Actual IPI ownership,
 power/firmware shutdown and physical coherency, gpufreq/secure-bus protocol,
-timesync/hw-voter/GHPM callbacks all remain gates. No complete GPUEB module
+mailbox-write errors and timesync integration with real power/firmware, as well
+as hw-voter/GHPM callbacks, remain gates. No complete GPUEB module
 build, actual reserved region, firmware execution or hardware probe is claimed.

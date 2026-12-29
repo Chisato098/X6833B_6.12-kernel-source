@@ -70,8 +70,12 @@ Source/interface work still needed
   validates requests and attempts power release after failed send/ACK; RAM-only
   supplier traces cover both options, contexts and error combinations. Full probe-error/remove,
   mailbox resource/IRQ/protocol ownership, genuine IPI and
-  firmware/power ownership, timesync/raw-pointer clients and firmware
+  firmware/power ownership, raw-pointer clients and firmware
   remain unresolved. Preserve GPU secure-bus protections. See GPUEB PORTING.rst.
+  Timesync now validates the timer pin's actual mapped extent and owns its
+  timer/work through devres; guarded layout/suspend/resume/unbind tests pass
+  106 checks x3. Parent/timesync object checks pass without disabling DWARF or
+  symbol versions. This is not full GPUEB link/probe or physical I/O evidence.
 * ``fair.ko``: stock has nine scheduler exports and scene/UID/key-task proc
   controls. The newer MediaTek scheduler is not the same contract. Establish
   matching task/refcount, CPU-selection and hook lifetimes before implementing

@@ -224,7 +224,7 @@ static int __gpueb_pdrv_probe(struct platform_device *pdev)
 	/* init gpufreq debug */
 	gpueb_debug_init(pdev);
 
-	ret = gpueb_timesync_init();
+	ret = gpueb_timesync_init(pdev);
 	if (ret) {
 		gpueb_log_e(GPUEB_TAG, "GPUEB timesync init fail, ret=%d", ret);
 		goto err;
