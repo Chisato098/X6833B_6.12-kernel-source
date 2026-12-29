@@ -8,7 +8,7 @@ kernel, change protection settings, create a flash package or upload a release.
 
 Run through the lab tool wrapper with a NEW output label, for example::
 
-  ./tool python3 "$SRC/x6833b/build-remaining-batch.py" recovery-remaining17-build-v10 \
+  ./tool python3 "$SRC/x6833b/build-remaining-batch.py" recovery-remaining17-build-v16 \
     --workers 2 --jobs 2 --gendwarfksyms \
     "$LAB/work/matching-host-tools-v2/gendwarfksyms"
 
@@ -33,18 +33,14 @@ sources, output/log hashes, provider build receipts, references and outstanding
 integration. The owner's pinned stock aging module is needed solely to extract
 its numerical calibration table into that new output directory.
 
-The new charge/factory candidates add two implementations to the earlier
-batch-v7 inventory of10. Fingerprint-v2 is still reference-only, not an
-equivalent stock port. Aging now has a typed experimental charge/gauge source,
-not validated physical battery-ID/counter integration; expanded-key lacks
-production DT/runtime validation; RFC/PCA lack real factory/USB/authentication
-integration. This batch
-uses the explicit stable generator mode and a private operation SRCU domain in
-the support adapter class; all17 adapter export CRCs match the baseline.
-No compiled candidate is promoted to a finished port or eligible for automatic
-staging merely by these results. The five explicitly missing implementations
-are MMC AutoK, HVDCP20, TC30, OTG and USB switch. The HVDCP20/TC30 voltage
-transaction components are not relabelled as complete algorithm modules.
+Current batch-v16 compiles all17 candidate rows, with zero build/dependency
+failures and no missing-source row. Four support builds also pass. Five new
+implementations provide typed MMC AutoK, separate HVDCP20/TC30 algorithms,
+OTG and exclusive USB/RFC connector ownership. The algorithms register real
+settings/state/monitor/reset operations, not two renamed voltage helpers.
+Fingerprint-v2 is STILL reference-only, not an equivalent stock port.
+Compilation has not closed stock-policy, supplier, calibration or lifetime
+gates documented in REMAINING-PORTS.rst and the individual porting notes.
 
 The candidate-provider graph is checked for missing nodes/cycles BEFORE any
 build. Its topological layers include all transitive candidate providers;
@@ -52,6 +48,37 @@ failed providers block consumers explicitly rather than searching old outputs.
 This extends the prior BSP/support-provider CRC checks; no stale dependency is
 silently substituted. Host graph/arithmetic tests are not kernel runtime tests.
 
-The baseline Image/configuration/symbol-version hashes are checked unchanged.
-The existing E3.1 image pair and rollback package remain untouched. Combined
-runtime/integration tests and any flash package are later, separate gates.
+Combined tests (not physical validation)
+----------------------------------------
+
+After the full batch, build the guarded fixtures and the actual experimental
+MMC-driver bridge, then run them together in a diskless guest::
+
+  ./tool python3 "$SRC/x6833b/tests/remaining17-build-tests.py" \
+    work/recovery-remaining17-fixtures-v2 work/recovery-remaining17-build-v16
+  ./tool python3 "$SRC/x6833b/tests/remaining17-run.py" \
+    recovery-remaining17-combined-v4 work/recovery-remaining17-build-v16 \
+    work/recovery-remaining17-fixtures-v2/autok/remaining17-autok-test.ko \
+    --class-fixture work/recovery-remaining17-fixtures-v2/classes/remaining17-class-test.ko \
+    --mmc-provider work/recovery-remaining17-fixtures-v2/mmc-provider/mtk-mmc.ko
+
+Use fresh labels/outputs on a subsequent run. Current combined-v4 passes with
+all17 candidates present in a37-module closure, including the experimental
+MMC bridge and1857 matching imported-symbol CRCs. Actual AutoK API/RAM-provider
+tests pass333 checks on each of three reloads; actual adapter/algorithm callback
+and unregister tests pass117 on each reload. Both fixtures refuse unmarked DT.
+The phone's actual mux, battery, GPIO, MMC/card or chargers are not exercised.
+
+The builder's ordinary --provider still rejects ambiguous replacements.
+--provider-override is an EXPLICIT disposable-test option requiring every
+original exported name/CRC/GPL/namespace and vermagic to match; it records the
+replacement hash and never edits the baseline. The two changed class providers
+each retain all17 baseline export CRCs. Only the test closure selects them.
+
+The real main charger/controller guardian, full charging/bypass policy,
+coordinated MMC DVFS owner, remaining driver lifecycle/physical tests and the
+reference-only fingerprint contract still prevent a finished17-port release.
+All17 unresolved/15held staging rows remain guarded. The baseline Image,
+configuration and symbol-version hashes, E3.1 image pair, rollback and phone
+staging remain unchanged. No flash package or GoFile upload follows from these
+build/load/RAM tests; readiness is a separate gate, not an ignored failure.

@@ -11,6 +11,15 @@ create. Each needs matching source contracts, safe initialization/failure/
 teardown, matching 6.12 provider CRCs and appropriate runtime evidence. A
 compile, symbol-name match or metadata index is never enough for autoload.
 
+Current build-first checkpoint: batch-v16 compiles all17 candidates plus four
+support modules, without build/dependency failures. Combined-v4 loads all17 in
+a37-module closure (1857 matching imports), including the actual experimental
+MMC driver. AutoK passes333 RAM-provider checks x3 and class lifetime tests117
+x3; both fixtures refuse unmarked DT. This is not full probed/physical behavior
+or17 stock-equivalent ports. Fingerprint remains reference-only, and the real
+charger/controller guardian and several policy/lifecycle contracts are absent.
+No row is promoted, no phone stage is changed, and no flash package is ready.
+
 Current implemented continuation
 --------------------------------
 
@@ -94,10 +103,14 @@ Source/interface work still needed
   faults, concurrent role/cpuset/hotplug behavior, SurfaceFlinger and Android
   permissions still need coverage. Its exported CPU-selection callback has no
   in-tree consumer and is NOT claimed active placement. Staging remains guarded.
-* ``mtk-mmc-autok.ko``: stock has 18 AutoK exports. The new MMC driver's internal
-  tuning is not the old msdc_host layout or an implementation of those APIs.
-  Review each consumer/mode (SDR104/HS200/HS400/DVFS) and the 6.12 tuning path;
-  do not force old structs/CRCs into the new storage stack.
+* ``mtk-mmc-autok.ko``: a new typed implementation retains the18 export names,
+  implements bounded SDR104/HS200/HS400 scans, atomic rollback/quarantine and
+  vcore intersections. It does not retain the old msdc_host/result ABI. The real
+  experimental MMC bridge builds/loads with owned host/PM/CQE/retune handling;
+  initial tuning does not assume mmc->card is already published.333 exported-API
+  RAM checks x3 pass, not the bridge's physical IO. A real coordinated DVFS owner,
+  physical eye margins and complete provider-fault/mode policy remain gates.
+  See drivers/mmc/host/AUTOK-PORTING.rst; no storage image is replaced.
 * ``tran_chg.ko``: implement all nine stock policy/data exports, JEITA/PCB
   thermal/current/topoff limits and aging/coulomb accounting with real charger,
   thermal and algorithm providers. Newer Transsion tc_* policy is a reference,
@@ -126,20 +139,30 @@ Source/interface work still needed
   combined notifier/removal tests remain open. See TRAN-FACTORY-PORTING.rst.
 * ``tran_otg.ko``: preserve all six exports, voltage/temperature/current limits,
   e-marker/adapter behavior, timers and emergency VBUS-off decisions. Requires
-  actual charger/adapter callback contracts and failure/unplug tests.
+  actual charger/adapter callback contracts and failure/unplug tests. A new
+  experimental source implements these controls using owned suppliers and the
+  shared connector lease, not independent sourcing permission. It compiles and
+  loads, and refuses absent suppliers; full probed/error/PM/physical validation
+  and the real controller guardian remain gates. See OTG-USB-PORTING.rst.
 * ``usb_switch.ko``: D+/D- mux, RF charging detection/reset, PSY notifier and
   delayed-work policy depend on tran_auto_test and the charger/RFC stack.
-  Keep normal USB/ADB and protection ownership intact on every failure.
+  Keep normal USB/ADB and protection ownership intact on every failure. A new
+  source implements generation-tagged exclusive leases, RFC callbacks, real
+  mux/reset controls and withdrawal. It still cannot grant permission without
+  the actual main-controller guardian. Successful loading/absent-device refusal
+  does not establish pin routing or successful physical protocol behavior.
 * ``mtk_tran_hvdcp20.ko``: compare the pinned GPL tc_hvdcp20 algorithm/HAL with
   the stock 58-function policy, ramp/reset/timer and charger-setting behavior.
-  A real charger-class voltage transaction component now implements its stock
-  DP/DM order, VBUS checks, cancellation and error recovery. It registers no
-  algorithm and replaces neither the missing JEITA/PCB/bypass/USB owner nor
-  complete settings/state/timer behavior. See power/supply/FASTCHARGE-PORTING.rst.
+  A real algorithm now uses the existing voltage component with class operations,
+  settings/state/monitor/reset, checked current/CV/MIVR, typed charge/factory
+  policy and a shared connector lease. It compiles/loads but lacks full stock
+  policy/probed fault/PM and physical evidence; no real OVP/bypass/controller
+  guardian is invented. See power/supply/FASTCHARGE-PORTING.rst.
 * ``mtk_tran_tc30.ko``: compare the corresponding GPL tc_tc30 algorithm/HAL
-  against the stock 53-function policy. The same component implements its stock
-  GPIO/7.5V request/reset through actual charger ops, not guessed property IDs.
-  Real supplier/fault/lifetime tests do not supply the complete stock policy.
+  against the stock53-function policy. A separate real algorithm now provides
+  settings/state/monitor/reset around the stock GPIO/7.5V voltage transaction,
+  using actual charger ops rather than guessed property IDs. It has the same
+  real guardian, full policy and probed fault/lifecycle gates as HVDCP20.
   No physical high-voltage test until provider/fault/thermal contracts pass.
 * ``rfc_ta.ko``: stock has a charger/prop_ta I2C protocol with watchdog, reset,
   version/status/current/voltage/temperature operations. A new V908 source now

@@ -31,10 +31,24 @@ class RemainingBatchTest(unittest.TestCase):
     def test_actual_plan_keeps_all_17_rows_and_no_missing_row_is_a_dummy(self):
         src = Path(__file__).resolve().parents[1]
         specs, missing = BATCH['plan'](src)
-        self.assertEqual(len(specs) + len(missing), 17)
+        self.assertEqual(len(specs), 17)
+        self.assertFalse(missing)
         self.assertFalse(set(specs) & set(missing))
         self.assertEqual(sum(map(len, BATCH['build_layers'](specs))), len(specs))
         self.assertTrue(specs['tran_fp.ko']['reference_only'])
         for name, spec in specs.items():
             with self.subTest(name=name):
                 self.assertTrue(all(p.is_file() for p in spec['sources']))
+
+    def test_otg_and_algorithms_share_the_real_usb_owner_dependency(self):
+        specs, _ = BATCH['plan'](Path(__file__).resolve().parents[1])
+        for name in ('tran_otg.ko', 'mtk_tran_hvdcp20.ko', 'mtk_tran_tc30.ko'):
+            with self.subTest(name=name):
+                self.assertIn('usb_switch.ko', BATCH['candidate_dependencies'](specs, name))
+        for name in ('mtk_tran_hvdcp20.ko', 'mtk_tran_tc30.ko'):
+            with self.subTest(name=name):
+                spec = specs[name]
+                self.assertEqual(len(spec['sources']), 2)
+                self.assertIn('tran_fastcharge_algorithm.c', [p.name for p in spec['sources']])
+                self.assertIn('mtk_charger_algorithm_class', spec['runtime_support_candidates'])
+                self.assertFalse(spec.get('reference_only', False))

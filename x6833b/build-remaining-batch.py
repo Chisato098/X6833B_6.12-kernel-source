@@ -58,6 +58,7 @@ def plan(src):
     keys = d / 'misc/transsion/tran_expand_key'
     spmi = d / 'spmi'
     meta = d / 'misc/mediatek/usb/usb_meta'
+    mmc = d / 'mmc/host'
     specs = {
         'fair.ko': dict(sources=[sched / 'fair.c'], headers=list(sched.glob('*.h'))),
         'meta.ko': dict(module_name='meta', sources=[meta / 'usb_meta.c'],
@@ -118,14 +119,30 @@ def plan(src):
             includes=[v / 'include', d / 'misc/mediatek/include'],
             providers=['transsion_tranlog.ko', 'mrdump.ko'],
             integration_pending=['Experimental DT and PMIC/input/monitor ownership need combined tests; never exercise reboot on physical hardware as a fixture.']),
+        'tran_otg.ko': dict(sources=[power / 'tran_otg.c'],
+            headers=[power / n for n in ('tran_otg.h', 'tran_chg.h', 'tran_usb_owner.h', 'charger_class.h', 'charger_transsion.h', 'adapter_class.h')],
+            providers=['charger_class.ko', 'adapter_class.ko', 'mtk_pd_adapter.ko'],
+            candidate_providers=['tran_chg.ko', 'usb_switch.ko'], runtime_support_candidates=['adapter_class'],
+            integration_pending=['Real source-role/pinctrl/IIO/calibrated limits and connector arbitration need combined tests; no physical source test.']),
+        'usb_switch.ko': dict(sources=[power / 'usb_switch.c'],
+            headers=[power / n for n in ('tran_usb_owner.h', 'tran_rfc_bus.h', 'charger_class.h', 'charger_transsion.h')],
+            providers=['charger_class.ko'], candidate_providers=['rfc_ta.ko'],
+            integration_pending=['Requires actual main-controller OVP/bypass/protection guard, verified pin routing and combined ownership/fault tests; no implicit guardian permission.']),
+        'mtk-mmc-autok.ko': dict(sources=[mmc / 'mtk-mmc-autok.c'],
+            headers=[mmc / 'mtk-mmc-autok.h'], includes=[src / 'drivers/mmc/host'],
+            integration_pending=['New typed 18-export implementation, not a legacy private struct overlay; actual MMC bridge, DVFS owner, eye-margin and fault integration still require validation.']),
     }
-    missing = {
-        'mtk-mmc-autok.ko': 'Legacy 18-export contract has no source port; 6.12 MMC internal tuning is not that API.',
-        'mtk_tran_hvdcp20.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
-        'mtk_tran_tc30.ko': 'Voltage transaction component exists, but not the complete stock algorithm/policy module.',
-        'tran_otg.ko': 'No complete stock OTG protection/adapter module implementation.',
-        'usb_switch.ko': 'No complete stock D+/D- mux and factory/RFC ownership implementation.',
-    }
+    for protocol in ('hvdcp20', 'tc30'):
+        name = 'mtk_tran_' + protocol
+        specs[name + '.ko'] = dict(module_name=name,
+            sources=[power / (name + '_driver.c'), power / 'tran_fastcharge_algorithm.c'],
+            headers=[power / n for n in ('tran_fastcharge_algorithm.h', 'tran_fastcharge_voltage.h',
+                'tran_usb_owner.h', 'tran_chg.h', 'tran_auto_test.h', 'charger_class.h', 'mtk_charger_algorithm_class.h')],
+            providers=['charger_class.ko', 'mtk_charger_algorithm_class.ko'],
+            support_providers=['tran_fastcharge_voltage'], candidate_providers=['usb_switch.ko', 'tran_auto_test.ko'],
+            runtime_support_candidates=['mtk_charger_algorithm_class', 'adapter_class'],
+            integration_pending=['Actual state/settings/monitor/reset algorithm; real OVP/bypass guardian, stock-policy completeness, class lifetime and combined physical-provider validation remain gates.'])
+    missing = {}
     return specs, missing
 
 
@@ -136,6 +153,12 @@ def support_plan(src):
         'adapter_class': dict(sources=[d / 'power/supply/adapter_class.c'],
             headers=[d / 'power/supply/adapter_class.h'],
             integration_pending=['Operation draining is compile-only; do not silently substitute the baseline runtime provider.']),
+        'tran_fastcharge_voltage': dict(sources=[d / 'power/supply/tran_fastcharge_voltage.c'],
+            headers=[d / 'power/supply' / n for n in ('tran_fastcharge_voltage.h', 'charger_class.h', 'charger_transsion.h')],
+            providers=['charger_class.ko']),
+        'mtk_charger_algorithm_class': dict(sources=[d / 'power/supply/mtk_charger_algorithm_class.c'],
+            headers=[d / 'power/supply/mtk_charger_algorithm_class.h'],
+            integration_pending=['Private callback SRCU lifetime fix; runtime removal/fault evidence required, no silent BSP replacement.']),
     }
 
 
