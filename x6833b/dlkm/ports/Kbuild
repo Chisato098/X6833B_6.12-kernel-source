@@ -40,6 +40,11 @@ ccflags-y += -I$(src) -I$(DEVICE_MODULES_PATH)/drivers/misc/transsion/tranlog \
 ifeq ($(X6833B_PORTS),gc-test)
 ccflags-y += -DX6833B_GC_TEST=1
 endif
+else ifeq ($(X6833B_PORTS),board-test)
+obj-m := tran-sched-probe.o scp-audio-iter-test.o fs3001-lifecycle-test.o
+CFLAGS_tran-sched-probe.o += -I$(DEVICE_MODULES_PATH)/drivers/misc/transsion/tran_sched
+CFLAGS_scp-audio-iter-test.o += -I$(DEVICE_MODULES_PATH)/sound/soc/mediatek/audio_scp
+CFLAGS_fs3001-lifecycle-test.o += -I$(DEVICE_MODULES_PATH)/drivers/misc/fs3xxx_haptic
 else
 $(error Unknown X6833B_PORTS group)
 endif

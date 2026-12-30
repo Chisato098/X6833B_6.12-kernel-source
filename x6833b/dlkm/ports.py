@@ -17,11 +17,16 @@ FPS_PROVIDERS = ('cpufreq_sugov_ext powerhal_cpu_ctrl mtk_cm_mgr_legacy_v1 sched
 PERF_MODES = ('pnp', 'perf', 'perf-test')
 GC_MODES = ('gc', 'gc-test')
 GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
+BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test'}
 
 
 def prepare(src, out, mode):
     vendor = src / 'kernel_device_modules-6.12'
     files = {'Kbuild': HERE / 'ports/Kbuild'}
+    if mode == 'board-test':
+        for n in sorted(BOARD_TESTS):
+            files[n + '.c'] = HERE.parent / 'tests' / (n + '.c')
+        return files, ['fair'], BOARD_TESTS
     if mode in GC_MODES:
         storage = vendor / 'drivers/misc/transsion/storage'
         for n in ('dev_gc.c', 'defrag_gc_ko.c', 'x6833b_gc.h'):
@@ -90,6 +95,12 @@ def functions(path):
 
 
 def verify(bundle, out, mode):
+    if mode == 'board-test':
+        for n in BOARD_TESTS:
+            m = REPORT['read_module'](out / (n + '.ko'))
+            if m.depends != (('fair',) if n == 'tran-sched-probe' else ()):
+                raise ValueError('unexpected test provider for ' + n)
+        return {'fixtures': sorted(BOARD_TESTS)}
     if mode in GC_MODES:
         dev, coord = (out / name for name in ('dev_gc.ko', 'defrag_gc_ko.ko'))
         if module_export_records(dev) or \

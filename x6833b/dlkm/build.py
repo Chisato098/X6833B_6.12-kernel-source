@@ -208,7 +208,7 @@ if __name__ == '__main__':
     mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
                       help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')
     mode.add_argument('--ports', choices=('fps-base', 'fps', 'fps-test', 'pnp', 'perf', 'perf-test',
-                                          'gc', 'gc-test'),
+                                          'gc', 'gc-test', 'board-test'),
                       help='isolated vendor_dlkm ports')
     parser.add_argument('--gendwarfksyms', type=Path, help='path to stable gendwarfksyms executable')
     build(parser.parse_args())

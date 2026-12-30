@@ -23,6 +23,7 @@
 					 __LINE__, #c, errno); exit(1); } } while (0)
 #define ERROR(expr, err) do { errno = 0; CHECK((expr) == -1 && errno == (err)); } while (0)
 #define LOOK "/sys/module/look_around/parameters/"
+#define SLAB "/sys/module/shrink_slabd/parameters/"
 #define SCHED "/proc/trans_scheduler/"
 #define CLOUD_ID "1003000015"
 
@@ -92,6 +93,55 @@ static void cloud_test(void)
 	expect(LOOK "enabled", "N\n");
 	CHECK(close(fd) == 0);
 	puts("CLOUD:PASS");
+}
+
+static void slab_test(void)
+{
+	int fd = device("/dev/tranlog_cloudctl");
+
+	expect(SLAB "enabled", "Y\n");
+	cloud(fd, "1003000016", "kswapd_shrink+false;");
+	expect(SLAB "enabled", "Y\n");
+	cloud(fd, "1003000014", "kswapd_shrink+false;");
+	expect(SLAB "enabled", "N\n");
+	cloud(fd, "1003000014", "kswapd_around+true;");
+	expect(SLAB "enabled", "N\n");
+	expect(LOOK "enabled", "N\n");
+	cloud(fd, "1003000014", "kswapd_shrink+true;");
+	expect(SLAB "enabled", "Y\n");
+	cloud(fd, "1003000014", "kswapd_shrink+0;");
+	expect(SLAB "enabled", "N\n");
+	CHECK(!close(fd));
+}
+
+/* Trigger the real kswapd on the 3 GiB lab machine. Raise its watermark
+ * temporarily so a bounded allocation suffices, without approaching OOM.
+ */
+static void pressure(void)
+{
+	const char *ctl = "/proc/sys/vm/min_free_kbytes";
+	const size_t limit = 1152UL << 20;
+	char old[32], queued[32];
+	unsigned char *pages;
+	size_t i;
+
+	CHECK(!access("/proc/device-tree/tran-sched-fixture", F_OK));
+	CHECK(sysconf(_SC_PAGESIZE) == 4096 && sysconf(_SC_PHYS_PAGES) > 670000);
+	pages = mmap(NULL, limit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(pages != MAP_FAILED);
+	get_text(ctl, old, sizeof(old));
+	write_text(ctl, "1520000", 0);
+	for (i = 0; i < limit; i += 4096) {
+		__atomic_store_n(pages + i, (unsigned char)(i >> 12), __ATOMIC_RELAXED);
+		if (!(i % (8 << 20))) {
+			get_text(SLAB "queued", queued, sizeof(queued));
+			if (strtoull(queued, NULL, 10))
+				break;
+		}
+	}
+	write_text(ctl, old, 0);
+	CHECK(!munmap(pages, limit));
+	printf("PRESSURE: %zu MiB\n", i >> 20);
 }
 
 /* Fault real, read-only pages on a loop-mounted filesystem in a guest memcg.
@@ -322,6 +372,10 @@ int main(int argc, char **argv)
 		CHECK(!close(fd));
 	} else if (!strcmp(argv[1], "reclaim"))
 		reclaim();
+	else if (!strcmp(argv[1], "slab"))
+		slab_test();
+	else if (!strcmp(argv[1], "pressure"))
+		pressure();
 	else if (!strcmp(argv[1], "sched"))
 		scheduler();
 	else
