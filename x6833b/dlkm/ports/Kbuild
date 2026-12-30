@@ -33,6 +33,13 @@ ifeq ($(X6833B_PORTS),perf-test)
 obj-m += perf_test.o
 ccflags-y += -DX6833B_PERF_TEST=1
 endif
+else ifneq ($(filter gc gc-test,$(X6833B_PORTS)),)
+obj-m := dev_gc.o defrag_gc_ko.o
+ccflags-y += -I$(src) -I$(DEVICE_MODULES_PATH)/drivers/misc/transsion/tranlog \
+	-I$(DEVICE_MODULES_PATH)/drivers/gpu/drm/mediatek/mediatek_v2
+ifeq ($(X6833B_PORTS),gc-test)
+ccflags-y += -DX6833B_GC_TEST=1
+endif
 else
 $(error Unknown X6833B_PORTS group)
 endif

@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
 from build import digest
@@ -136,7 +137,35 @@ def closure(stage, drm, bundle, trial, board, roots):
     return {'lib/modules/' + mods[k].path.name: mods[k].path for k in keys}, count
 
 
-def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None):
+def storage_guest(pair, fixture, busybox, log, board, files, mkfs):
+    manual = ('dev_gc.ko', 'defrag_gc_ko.ko')
+    script = 'set -eu\n' + ''.join('insmod /' + path + '\n' for path in files
+                                    if Path(path).name not in manual)
+    ram = board['ports'] == 'gc-test'
+    script += f'ram={int(ram)}\n' + (ports.HERE / 'ports/gc_guest.sh').read_text()
+    with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        base = Path(tmp).resolve()
+        sample = base / 'gc.f2fs'
+        with sample.open('xb') as out:
+            out.truncate(128 << 20)
+        subprocess.run([mkfs, '-q', '-t', '0', sample], check=True)
+        client = base / 'gc_client'
+        subprocess.run(['aarch64-linux-gnu-gcc', '-Os', '-static', '-Wall', '-Wextra', '-Werror',
+                        ports.HERE / 'ports/gc_client.c', '-o', client], check=True)
+        text = guest.run(pair / 'Image', fixture / 'lab.dtb', busybox, script,
+                         {**files, sample.name: sample, client.name: client}, log,
+                         registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin', timeout=400)
+    for name in manual:
+        require(text.count(board['split_btf'][name] + '  /sys/kernel/btf/' + name[:-3] + '\n') == 3,
+                'wrong live BTF: ' + name)
+    require('GC-FAIL:' not in text and text.count('GC-PASS\n') == 1 and
+            re.findall(r'^GC-RELOAD:(\d+)$', text, re.M) == ['1', '2', '3'] and
+            re.findall(r'^GC-RAM:(\d+)$', text, re.M) == (['1', '2', '3'] if ram else []) and
+            re.findall(r'^GC-DATA:(\w+) 16777216$', text, re.M) == ['create', 'verify'] and
+            re.search(r'^GC-TRIM:[1-9]\d*$', text, re.M), 'incomplete storage run')
+
+
+def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None, mkfs='mkfs.f2fs'):
     board = json.loads((trial / 'build.json').read_text())
     mode = board['ports']
     require(board['image'] == digest(pair / 'Image') == IMAGE_SHA and
@@ -145,6 +174,11 @@ def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None):
     roots = {'fps-base': ['mtk_fpsgo_v3'], 'fps': ['fpsgo'], 'fps-test': ['fpsgo', 'fps_test'],
              'pnp': ['fpsgo', 'pnpmgr'], 'perf': ['fpsgo', 'pnpmgr', 'tran_fre'],
              'perf-test': ['fpsgo', 'fps_test', 'pnpmgr', 'tran_fre', 'perf_test']}
+    if mode in ports.GC_MODES:
+        files, versions = closure(stage, drm, bundle, trial, board, ['defrag_gc_ko'])
+        storage_guest(pair, fixture, busybox, log, board, files, mkfs)
+        print(f'{mode}: {len(files)} modules, {versions} versions, 3 reloads, 16 MiB F2FS verified')
+        return
     require(mode in roots, 'unrecognized test')
     files, versions = closure(stage, drm, bundle, trial, board, roots[mode])
     manual = {'fpsgo.ko', 'fps_test.ko'} if mode in ('fps-test', 'perf-test') else set()
@@ -203,4 +237,5 @@ if __name__ == '__main__':
     for name in ('pair', 'bundle', 'stage', 'drm', 'trial', 'fixture', 'busybox', 'log'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--llvm', type=Path)
+    parser.add_argument('--mkfs', default='mkfs.f2fs')
     execute(**vars(parser.parse_args()))

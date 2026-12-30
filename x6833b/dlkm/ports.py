@@ -15,11 +15,21 @@ BASE_COMMIT = '4e0b7dac91178604e0f1a10dd123c2d7f1b13cd9'
 FPS_PROVIDERS = ('cpufreq_sugov_ext powerhal_cpu_ctrl mtk_cm_mgr_legacy_v1 scheduler '
                  'mtk-dvfsrc mtk_perf_ioctl mediatek-drm ged').split()
 PERF_MODES = ('pnp', 'perf', 'perf-test')
+GC_MODES = ('gc', 'gc-test')
+GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
 
 
 def prepare(src, out, mode):
     vendor = src / 'kernel_device_modules-6.12'
     files = {'Kbuild': HERE / 'ports/Kbuild'}
+    if mode in GC_MODES:
+        storage = vendor / 'drivers/misc/transsion/storage'
+        for n in ('dev_gc.c', 'defrag_gc_ko.c', 'x6833b_gc.h'):
+            files[n] = storage / n
+        if mode == 'gc-test':
+            for n in ('gc_ram.h', 'gc_events.h'):
+                files[n] = HERE / 'ports' / n
+        return files, GC_PROVIDERS, {'dev_gc', 'defrag_gc_ko'}
     if mode not in ('fps-base', 'fps', 'fps-test', *PERF_MODES):
         raise ValueError('unknown port group')
     root = vendor / PERF
@@ -80,6 +90,21 @@ def functions(path):
 
 
 def verify(bundle, out, mode):
+    if mode in GC_MODES:
+        dev, coord = (out / name for name in ('dev_gc.ko', 'defrag_gc_ko.ko'))
+        if set(module_export_records(dev)) != {'x6833b_gc_' + n for n in ('start', 'stop', 'status')} or \
+                module_export_records(coord) or REPORT['read_module'](dev).depends or \
+                set(REPORT['read_module'](coord).depends) != {'dev_gc', *GC_PROVIDERS}:
+            raise ValueError('unexpected storage ABI')
+        imports = set(module_versions(dev)[0])
+        hw = {'ufshcd_query_attr_retry', 'ufshcd_read_desc_param', 'scsi_device_lookup',
+              'platform_bus_type', 'bus_register_notifier'}
+        if mode == 'gc' and (not hw <= imports or b'gc-ram' in dev.read_bytes() or
+                             b'parmtype=event:' in coord.read_bytes()):
+            raise ValueError('missing hardware binding or test code in production')
+        if mode == 'gc-test' and (hw & imports or b'gc-ram' not in dev.read_bytes()):
+            raise ValueError('RAM supplier must not access the platform bus or UFS')
+        return {'storage': mode, 'providers': GC_PROVIDERS, 'imports': len(imports)}
     before, after = (bundle / 'modules' / CORE, out / CORE)
     if digest(before) != ORIGINAL:
         raise ValueError('unexpected FPSGO reference')
