@@ -17,6 +17,7 @@ if [ "$failures" = 0 ]; then
     while read -r name; do
         [ -d "/sys/module/$name" ] || { echo "REMAINING17 FAIL absent=$name"; failures=$((failures+1)); }
     done </remaining17.names
+    if [ ! -f /remaining17-skip-core-tests ]; then
     for pass in 1 2 3; do
         if insmod /remaining17-autok-test.ko; then
             cases=$(cat /sys/module/remaining17_autok_test/parameters/cases)
@@ -43,6 +44,30 @@ if [ "$failures" = 0 ]; then
             fi
         done
     fi
+    fi
+fi
+if [ -f /stock-fingerprint-fixture.ko ] && [ "$failures" = 0 ]; then
+    if insmod /stock-fingerprint-fixture.ko; then
+        /stock-fingerprint-io || { failures=$((failures+1)); dmesg | tail -n 100; }
+        echo 0 >/sys/module/stock_fingerprint_fixture/parameters/scenario || failures=$((failures+1))
+        rmmod stock_fingerprint_fixture || failures=$((failures+1))
+    else
+        echo 'REMAINING17 FAIL fingerprint-fixture'
+        failures=$((failures+1))
+    fi
+fi
+if [ -f /remaining17-ovp-fixture.ko ] && [ "$failures" = 0 ]; then
+    if insmod /remaining17-ovp-fixture.ko; then
+        dmesg | grep 'REMAINING17-OVP cases=' | tail -n 1 | sed 's/.*REMAINING17-OVP/REMAINING17 ovp/'
+        rmmod remaining17_ovp_fixture || failures=$((failures+1))
+    else
+        echo 'REMAINING17 FAIL ovp-fixture'
+        failures=$((failures+1))
+        dmesg | tail -n 100
+    fi
 fi
 echo "REMAINING17 candidates=17 closure-loaded=$loaded"
+# printk=3 suppresses nonfatal warnings on the console. Always capture the
+# complete kernel ring so host validation cannot mistake a hidden WARN for PASS.
+dmesg
 echo "DRIVERS result=$failures"

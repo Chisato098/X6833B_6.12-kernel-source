@@ -51,7 +51,7 @@ def plan(src):
     v = src / 'kernel_device_modules-6.12'
     d = v / 'drivers'
     power = d / 'power/supply'
-    fp = d / 'input/fingerprint/tran_common_v2'
+    fp = d / 'input/fingerprint/tran_stock'
     gp = d / 'gpu/mediatek/gpueb'
     haptic = d / 'misc/fs3xxx_haptic'
     sched = d / 'misc/transsion/tran_sched'
@@ -80,17 +80,10 @@ def plan(src):
             includes=[v / 'include', d / 'misc/mediatek/include/mt-plat'],
             forced_headers=[v / 'include/linux/soc/mediatek/mtk_sip_svc.h'],
             providers=['mtk-mbox.ko', 'mtk_tinysys_ipi.ko']),
-        'tran_fp.ko': dict(module_name='tran_fp_v2',
-            sources=[fp / 'tran_fp_main.c', fp / 'tran_fp_ext.c',
-                     fp / 'mtk/transsion/transsion_fp_cust.c'],
-            headers=[*fp.glob('*.h'), *(fp / 'mtk/transsion').glob('*.h')],
-            includes=[v / 'include', d / 'spi', d / 'misc/mediatek/include',
-                d / 'misc/mediatek/include/mt-plat', src / 'drivers/regulator',
-                d / 'gpu/drm/mediatek/mediatek_v2',
-                d / 'tee/gud/510/MobiCoreDriver/public'],
-            providers=['mtk_disp_notify.ko', 'spi-mt65xx.ko', 'mcDrvModule.ko'],
-            support_providers=['rs4_tee_sched'],
-            reference_only=True),
+        'tran_fp.ko': dict(sources=[fp / 'tran_fp.c'],
+             headers=[*sorted(fp.glob('*.h')), d / 'gpu/drm/mediatek/mediatek_v2/mtk_disp_notify.h'],
+             providers=['mtk_disp_notify.ko'],
+             integration_pending=['Actual V908 identification/control candidate, not a reference shim; fitted sensor/wiring, complete Silead secure-client layout, HAL/TEE handoff and physical PM/event behavior are not validated.']),
         'rfc_ta.ko': dict(sources=[power / 'rfc_ta.c'],
             headers=[power / n for n in ('tran_rfc_bus.h', 'charger_class.h', 'charger_transsion.h')] +
                     [power / 'prop_ta_class/prop_ta_class.h'],
@@ -149,7 +142,6 @@ def plan(src):
 def support_plan(src):
     d = src / 'kernel_device_modules-6.12/drivers'
     return {
-        'rs4_tee_sched': dict(sources=[d / 'tee/gud/rs4_tee_sched.c'], reference_only=True),
         'adapter_class': dict(sources=[d / 'power/supply/adapter_class.c'],
             headers=[d / 'power/supply/adapter_class.h'],
             integration_pending=['Operation draining is compile-only; do not silently substitute the baseline runtime provider.']),

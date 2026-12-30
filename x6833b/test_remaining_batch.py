@@ -35,10 +35,21 @@ class RemainingBatchTest(unittest.TestCase):
         self.assertFalse(missing)
         self.assertFalse(set(specs) & set(missing))
         self.assertEqual(sum(map(len, BATCH['build_layers'](specs))), len(specs))
-        self.assertTrue(specs['tran_fp.ko']['reference_only'])
+        self.assertFalse(specs['tran_fp.ko'].get('reference_only', False))
         for name, spec in specs.items():
             with self.subTest(name=name):
                 self.assertTrue(all(p.is_file() for p in spec['sources']))
+
+    def test_fingerprint_uses_stock_contract_candidate_without_reference_scheduler(self):
+        src = Path(__file__).resolve().parents[1]
+        specs, _ = BATCH['plan'](src)
+        fp = specs['tran_fp.ko']
+        self.assertEqual([p.name for p in fp['sources']], ['tran_fp.c'])
+        self.assertEqual(fp['sources'][0].parent.name, 'tran_stock')
+        self.assertEqual(fp['providers'], ['mtk_disp_notify.ko'])
+        self.assertNotIn('rs4_tee_sched', BATCH['support_plan'](src))
+        self.assertNotIn('support_providers', fp)
+        self.assertTrue(fp['integration_pending'])
 
     def test_otg_and_algorithms_share_the_real_usb_owner_dependency(self):
         specs, _ = BATCH['plan'](Path(__file__).resolve().parents[1])

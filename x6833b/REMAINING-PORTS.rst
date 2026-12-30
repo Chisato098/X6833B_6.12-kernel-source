@@ -11,13 +11,15 @@ create. Each needs matching source contracts, safe initialization/failure/
 teardown, matching 6.12 provider CRCs and appropriate runtime evidence. A
 compile, symbol-name match or metadata index is never enough for autoload.
 
-Current build-first checkpoint: batch-v16 compiles all17 candidates plus four
-support modules, without build/dependency failures. Combined-v4 loads all17 in
-a37-module closure (1857 matching imports), including the actual experimental
-MMC driver. AutoK passes333 RAM-provider checks x3 and class lifetime tests117
-x3; both fixtures refuse unmarked DT. This is not full probed/physical behavior
-or17 stock-equivalent ports. Fingerprint remains reference-only, and the real
-charger/controller guardian and several policy/lifecycle contracts are absent.
+Current build-first checkpoint: batch-v18 compiles all17 candidates plus three
+support modules, without build/dependency failures or reference-only rows.
+Fingerprint is now an actual V908 control/identification candidate, not the
+common-v2 reference or its scheduler shim. Grouped RAM tests pass2132 fingerprint
+and31 actual main-charger OVP checks with all17 candidates, the real MMC bridge
+and framework present. These are not17 completed stock-equivalent ports. Earlier
+unchanged AutoK/class tests passed333/117 checks x3 and are not repeated by the
+focused fingerprint/OVP run. The real connector guardian and several policy/
+lifecycle contracts are still absent; physical HAL/TEE and DVFS remain unvalidated.
 No row is promoted, no phone stage is changed, and no flash package is ready.
 
 Current implemented continuation
@@ -150,7 +152,10 @@ Source/interface work still needed
   source implements generation-tagged exclusive leases, RFC callbacks, real
   mux/reset controls and withdrawal. It still cannot grant permission without
   the actual main-controller guardian. Successful loading/absent-device refusal
-  does not establish pin routing or successful physical protocol behavior.
+   does not establish pin routing or successful physical protocol behavior.
+   The actual main framework's checked OVP repair now refuses unknown PMICs and
+   propagates hardware/readback errors. That is NOT a guardian; MT6366 ownership
+   is still unsupported. See power/supply/CHARGER-OVP-PORTING.rst.
 * ``mtk_tran_hvdcp20.ko``: compare the pinned GPL tc_hvdcp20 algorithm/HAL with
   the stock 58-function policy, ramp/reset/timer and charger-setting behavior.
   A real algorithm now uses the existing voltage component with class operations,
@@ -186,8 +191,14 @@ Source/interface work still needed
   combined inert-provider tests remain gates. See misc/transsion/tran_expand_key/
   PORTING.rst. No reboot, gesture or kernel runtime test was run for this batch.
 * ``tran_fp.ko``: preserve SPI/panel/HBM events, power/IRQ/wakeup, poll/ioctl/
-  compat-ioctl and actual Trustonic fingerprint transport/device protocol.
-  Newer common-v2 fingerprint source is not established stock equivalence.
+   compat-ioctl and actual Trustonic fingerprint transport/device protocol.
+   The batch now selects tran_stock's actual V908 identification/control port,
+   with owned suppliers and grouped real-driver ioctl/poll/input/netlink/error/
+   withdrawal tests. It no longer uses common-v2 or rs4_tee_sched. Exact ioctl
+   encoding and Goodix vendor-key mapping come from supplied stock instructions.
+   Fitted sensor/wiring, complete Silead init/wait, stock HAL/TEE/panel/HBM and
+   physical PM/lifecycle remain gates; unsupported paths return errors. See
+   input/fingerprint/tran_stock/STOCK-PORTING.rst. This is not a finished port.
   No security/authentication check may be bypassed or fabricated to claim a port.
 
 Working rules
