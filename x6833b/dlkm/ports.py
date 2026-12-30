@@ -14,7 +14,7 @@ RULES = '340c451c77f8195878dcbca54131ea496fc36ab99f2dec8207a5100848279d2c'
 BASE_COMMIT = '4e0b7dac91178604e0f1a10dd123c2d7f1b13cd9'
 FPS_PROVIDERS = ('cpufreq_sugov_ext powerhal_cpu_ctrl mtk_cm_mgr_legacy_v1 scheduler '
                  'mtk-dvfsrc mtk_perf_ioctl mediatek-drm ged').split()
-PERF_MODES = ('pnp',)
+PERF_MODES = ('pnp', 'perf', 'perf-test')
 
 
 def prepare(src, out, mode):
@@ -50,9 +50,15 @@ def prepare(src, out, mode):
     if mode in PERF_MODES:
         files['pnpmgr.c'] = vendor / 'drivers/misc/transsion/pnpmgr/pnpmgr.c'
         names.add('pnpmgr')
-    if mode == 'fps-test':
+    if mode in ('perf', 'perf-test'):
+        files['tran_fre.c'] = vendor / 'drivers/misc/transsion/tran_fre/tran_fre.c'
+        names.add('tran_fre')
+    if mode in ('fps-test', 'perf-test'):
         files['fps_test.c'] = HERE / 'ports/fps_test.c'
         names.add('fps_test')
+    if mode == 'perf-test':
+        files['perf_test.c'] = HERE / 'ports/perf_test.c'
+        names.add('perf_test')
     return files, FPS_PROVIDERS, names
 
 
@@ -94,6 +100,10 @@ def verify(bundle, out, mode):
             extras.update(('x6833b_fbt_setting', 'x6833b_fstb_setting',
                            'x6833b_forecast_register', 'x6833b_forecast_unregister'))
             companions.append('pnpmgr')
+        if mode in ('perf', 'perf-test'):
+            companions.append('tran_fre')
+        if mode == 'perf-test':
+            extras.update(('x6833b_test_frame', 'x6833b_test_target'))
         if new.keys() - original.keys() != extras:
             raise ValueError('unexpected FPSGO extension')
         for name in companions:

@@ -2,7 +2,7 @@
 DEVICE_MODULES_PATH := $(srctree)/kernel_device_modules-6.12
 MTK_PLATFORM := mt6789
 
-ifneq ($(filter fps-base fps fps-test pnp,$(X6833B_PORTS)),)
+ifneq ($(filter fps-base fps fps-test pnp perf perf-test,$(X6833B_PORTS)),)
 include $(src)/ddk.mk
 obj-m := mtk_fpsgo_v3.o
 # entry_level_legacy.config: CM manager v1, no gearless or group tracking.
@@ -18,12 +18,20 @@ ifneq ($(X6833B_PORTS),fps-base)
 obj-m += fpsgo.o
 ccflags-y += -DX6833B_FPSGO=1
 endif
-ifeq ($(X6833B_PORTS),pnp)
+ifneq ($(filter pnp perf perf-test,$(X6833B_PORTS)),)
 obj-m += pnpmgr.o
 ccflags-y += -DX6833B_PERF=1
 endif
-ifeq ($(X6833B_PORTS),fps-test)
+ifneq ($(filter perf perf-test,$(X6833B_PORTS)),)
+obj-m += tran_fre.o
+CFLAGS_tran_fre.o += -I$(srctree)/drivers/thermal
+endif
+ifneq ($(filter fps-test perf-test,$(X6833B_PORTS)),)
 obj-m += fps_test.o
+endif
+ifeq ($(X6833B_PORTS),perf-test)
+obj-m += perf_test.o
+ccflags-y += -DX6833B_PERF_TEST=1
 endif
 else
 $(error Unknown X6833B_PORTS group)

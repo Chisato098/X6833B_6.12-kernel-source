@@ -74,6 +74,32 @@ rmmod pnpmgr
 echo PNP-RELOAD:OK
 '''
 
+FORECAST_TEST = '''
+for pass in 1 2 3; do
+    insmod tran_fre.ko
+    sha256sum /sys/kernel/btf/tran_fre
+    test "$(cat "$f/forecast_resuce_en")" = 0
+    echo 1 >"$f/forecast_resuce_en"
+    test "$(cat "$f/forecast_resuce_en")" = 1
+    echo test.app,render,3,1 >"$f/forecast_resuce_list"
+    grep -q 'test.app,render,3,1' "$f/forecast_resuce_list"
+    echo 2,3,65,0 >"$f/fre_db_cmd"
+    grep -q 'tout_percent:65' "$f/fre_db_cmd"
+    echo 1,2,1,0 >"$f/fre_db_status"
+    grep -q 'sample_cnt:0' "$f/fre_db_status"
+    if test -e perf_test.ko; then
+        insmod perf_test.ko
+        rmmod perf_test
+    fi
+    echo 1,1,0,0 >"$f/fre_db_status"
+    grep -q 'app_cb:7' "$f/fre_db_status"
+    rmmod tran_fre
+    test ! -e /sys/module/tran_fre
+    if cat "$f/fre_db_cmd" >/dev/null 2>&1; then exit 13; fi
+done
+echo FRE-RELOAD:OK
+'''
+
 
 def check_frames(text, btf):
     rows = re.findall(r'FPS-CHECK:(live|absent) (\d+)', text)
@@ -117,22 +143,28 @@ def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None):
             board['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             board['contract'] == ports.verify(bundle, trial, mode), 'wrong target or port')
     roots = {'fps-base': ['mtk_fpsgo_v3'], 'fps': ['fpsgo'], 'fps-test': ['fpsgo', 'fps_test'],
-             'pnp': ['fpsgo', 'pnpmgr']}
+             'pnp': ['fpsgo', 'pnpmgr'], 'perf': ['fpsgo', 'pnpmgr', 'tran_fre'],
+             'perf-test': ['fpsgo', 'fps_test', 'pnpmgr', 'tran_fre', 'perf_test']}
     require(mode in roots, 'unrecognized test')
     files, versions = closure(stage, drm, bundle, trial, board, roots[mode])
-    manual = {'fpsgo.ko', 'fps_test.ko'} if mode == 'fps-test' else set()
+    manual = {'fpsgo.ko', 'fps_test.ko'} if mode in ('fps-test', 'perf-test') else set()
     if mode in ports.PERF_MODES:
         require(llvm, 'supply --llvm for the two PNP clients')
-        manual.add('pnpmgr.ko')
+        manual.update(('pnpmgr.ko', 'tran_fre.ko', 'perf_test.ko'))
     module_count = len(files)
     script = 'set -eu\n' + ''.join('insmod /' + path + '\n' for path in files if Path(path).name not in manual)
     script += 'sha256sum /sys/kernel/btf/mtk_fpsgo_v3\n' + FPS_SYSFS
-    if mode == 'fps-test':
+    if mode in ('fps-test', 'perf-test'):
         script += FPS_TEST
+        if mode == 'perf-test':
+            script += 'insmod fpsgo.ko\n'
     if mode == 'fps' or mode in ports.PERF_MODES:
         script += 'sha256sum /sys/kernel/btf/fpsgo\n'
     if mode in ports.PERF_MODES:
-        script += PNP_TEST + PNP_EXIT
+        script += PNP_TEST
+        if mode != 'pnp':
+            script += FORECAST_TEST
+        script += PNP_EXIT
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         if mode in ports.PERF_MODES:
             src = ports.HERE / 'ports/pnp_client.c'
@@ -142,8 +174,9 @@ def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None):
     require(text.count('FPS-SYSFS:OK\n') == 1 and
             board['split_btf'][ports.CORE] + '  /sys/kernel/btf/mtk_fpsgo_v3\n' in text,
             'missing sysfs or live BTF result')
-    if mode == 'fps-test':
-        check_frames(text, board['split_btf']['fpsgo.ko'])
+    if mode in ('fps-test', 'perf-test'):
+        frames, marker, _ = text.partition('FPS-LIFETIME:OK\n')
+        check_frames(frames + marker, board['split_btf']['fpsgo.ko'])
     if mode == 'fps' or mode in ports.PERF_MODES:
         require(board['split_btf']['fpsgo.ko'] + '  /sys/kernel/btf/fpsgo\n' in text, 'wrong FPSGO')
     if mode in ports.PERF_MODES:
@@ -154,6 +187,14 @@ def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None):
                 board['split_btf']['pnpmgr.ko'] + '  /sys/kernel/btf/pnpmgr\n' in text,
                 'PNP checks incomplete')
         print('PNP checks for each service ABI:', rows[0][1])
+        if mode != 'pnp':
+            require(text.count(board['split_btf']['tran_fre.ko'] + '  /sys/kernel/btf/tran_fre\n') == 3
+                    and text.count('FRE-RELOAD:OK\n') == 1, 'missing forecast unload or BTF')
+        if mode == 'perf-test':
+            checks = re.findall(r'PERF-PASS:(\d+)', text)
+            require(len(checks) == 3 and len(set(checks)) == 1 and int(checks[0]) > 200 and
+                    'PERF-FAIL:' not in text, 'missing FBT, FSTB or forecast results')
+            print('Policy checks per cycle:', checks[0])
     print(f'{mode}: {module_count} modules, {versions} symbol versions, live BTF and sysfs passed')
 
 

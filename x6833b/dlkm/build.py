@@ -207,7 +207,7 @@ if __name__ == '__main__':
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
     mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
                       help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')
-    mode.add_argument('--ports', choices=('fps-base', 'fps', 'fps-test', 'pnp'),
+    mode.add_argument('--ports', choices=('fps-base', 'fps', 'fps-test', 'pnp', 'perf', 'perf-test'),
                       help='isolated vendor_dlkm ports')
     parser.add_argument('--gendwarfksyms', type=Path, help='path to stable gendwarfksyms executable')
     build(parser.parse_args())
