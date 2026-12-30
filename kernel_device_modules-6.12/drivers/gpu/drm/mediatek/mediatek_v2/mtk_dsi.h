@@ -227,6 +227,8 @@ int mtk_dsi_get_virtual_width(struct mtk_dsi *dsi,
 int mtk_dsi_get_virtual_heigh(struct mtk_dsi *dsi,
 	struct drm_crtc *crtc);
 unsigned int mtk_dsi_default_rate(struct mtk_dsi *dsi);
+unsigned int mtk_dsi_mode_change_index(struct mtk_dsi *dsi, struct mtk_drm_crtc *mtk_crtc,
+				       struct drm_crtc_state *old_state);
 struct mtk_panel_ext *mtk_dsi_get_panel_ext(struct mtk_ddp_comp *comp);
 void mtk_disp_mutex_trigger(struct mtk_disp_mutex *mutex, void *handle);
 void mtk_output_bdg_enable(struct mtk_dsi *dsi, int force_lcm_update);

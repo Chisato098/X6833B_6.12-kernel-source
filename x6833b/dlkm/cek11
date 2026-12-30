@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Optional OrangeFox terminal command: sh /cek11. Only print fixed labels and counts.
 export PATH=/system/bin LC_ALL=C
+set -o pipefail
 if [ "$(getprop ro.bootmode)" != recovery ] || [ "$(getprop ro.boot.hardware)" != mt6789 ] ||
    [ "$(getprop ro.boot.slot_suffix)" != _a ] || [ ! -x /system/bin/recovery ]; then
     echo 'STOP: perlu OrangeFox X6833B slot a'
@@ -33,7 +34,8 @@ regular() {
 }
 policy=/vendor_root/etc/selinux/vendor_file_contexts
 if regular "$policy"; then
-    awk '$1=="/sys/devices/platform/soc/soc:mtk_leds/leds/lcd-backlight/brightness" {old++}
+    awk '$NF!="u:object_r:sysfs_backlight_file:s0" {next}
+         $1=="/sys/devices/platform/soc/soc:mtk_leds/leds/lcd-backlight/brightness" {old++}
          $1=="/sys/devices/platform/soc/soc:mtk-leds/leds/lcd-backlight/brightness" {new++}
          END {print "ROM: mtk_leds=" old+0 " mtk-leds=" new+0}' "$policy"
 else
@@ -42,19 +44,32 @@ fi
 
 # A reset may leave no old console. Never substitute recovery's current dmesg.
 logs=0
-for f in /sys/fs/pstore/console-ramoops-0 /sys/fs/pstore/dmesg-ramoops-0 /proc/last_kmsg; do
+for f in /sys/fs/pstore/console-ramoops-0 /sys/fs/pstore/dmesg-ramoops-0 \
+         /sys/fs/pstore/pmsg-ramoops-0 /proc/last_kmsg; do
     regular "$f" || continue
-    logs=$((logs+1))
-    head -c 4194304 "$f" 2>/dev/null | strings | awk -v src="${f##*/}" '
+    summary=$(head -c 4194304 "$f" 2>/dev/null | strings | awk -v src="${f##*/}" '
         /X6833B HRT: legacy bytes=/ {ok++}
         /X6833B legacy cmd=.* status=-22/ {invalid++}
         /X6833B legacy cmd=.* status=-95/ {unsupported++}
         /gles invalid|check_disp_info fail|layering_rule_start error|X6833B HRT: unknown cmd/ {hrt++}
-        /hwcomposer|graphics.composer/ && /received signal (6|11)( |$)/ {hwc++}
+        /hwcomposer|graphics[.]composer/ && /received signal (6|11)( |$)/ {hwc++}
+        /surfaceflinger/ && /received signal (6|9|11)( |$)/ {sf++}
+        /mtk_drm_crtc_mode_check[+][+] from [012] to [012]/ {
+            if (match($0, /from [012] to [012]/)) {
+                a=substr($0,RSTART+5,1); b=substr($0,RSTART+10,1)
+                if (a!=b) mode=a ">" b
+            }
+        }
+        /\[DISP\]/ && /cmdq timeout|underflow!|underrun!|failed to flush dsi_dy_fps/ {dsi++}
+        /sys[.]boot_completed=1|boot_progress_enable_screen/ {boot++}
         /avc: *denied/ && /mtk_hal_light/ && /brightness/ {light++}
         /Kernel panic|Internal error: Oops/ {panic++}
-        END {print src ": HRT=" ok+0 " err=" hrt+0 " -22=" invalid+0 " -95=" unsupported+0
-             print "HWC=" hwc+0 " BL-denied=" light+0 " panic=" panic+0}'
+        END {if (!NR) exit 1
+             print src ": HRT=" ok+0 " err=" hrt+0 " -22=" invalid+0 " -95=" unsupported+0
+             print "HWC=" hwc+0 " SF=" sf+0 " BL-denied=" light+0 " panic=" panic+0
+             print "mode=" (mode ? mode : "?") " disp-err=" dsi+0 " boot-tag=" boot+0}') || continue
+    echo "$summary"
+    logs=$((logs+1))
 done
 if [ "$logs" = 0 ]; then echo 'Konsol sebelumnya: kosong'; fi
 

@@ -69,21 +69,27 @@ class DrmTest(unittest.TestCase):
     def test_hrt_replay_requires_two_controls_and_matching_frames(self):
         btf = 'b' * 64
         good = btf + '  /sys/kernel/btf/x6833b_hrt_test\n'
+        for src in (120, 90, 60):
+            for dst, vfp in ((120, 54), (90, 899), (60, 2588)):
+                good += f'DSI_MODES:{src}->{dst} flags={int(src != dst)} vfp={vfp}\n'
         index = 1
         for bits in (32, 64):
             good += ('gles invalid, disp:3, head:0, tail:0\ncheck_disp_info fail\n'
                      'layering_rule_start error:-14\n')
-            for case in range(5):
-                n = 3 if case == 4 else 1
-                good += (f'HRT_PAIR:bits={bits} case={case} layers={n} indices={index},{index+1} '
-                         f'weights={n*400},{n*400}\n')
+            for case, (n, mode) in enumerate(zip((1, 1, 1, 1, 3, 4, 5, 8, 12, 20, 3, 2),
+                                                 (0, 0, 0, 0, 0, 2, 1, 0, 2, 2, 1, 0))):
+                weight = (400, 400, 400, 400, 1200, 1600, 1200, 2400, 1200, 400, 1200, 800)[case]
+                good += (f'HRT_PAIR:bits={bits} case={case} layers={n} mode={mode} indices={index},{index+1} '
+                         f'weights={weight},{weight}\n')
                 index += 2
             good += f'HRT_MATCH:bits={bits}\n'
-        good += 'HRT_BLOBS:frames=20 verified=1\nHRT_UNLOADED\n'
+        good += 'HRT_BLOBS:frames=48 verified=1\nHRT_UNLOADED\n'
         drm_guest.validate_replay(good, btf)
         for key, value in [('bits=64', 'bits=32'), ('case=3', 'case=0'), ('indices=5,6', 'indices=0,0'),
                            ('400,400', '400,0'), ('1200,1200', '400,400'), ('error:-14', 'error:-22'),
-                           ('disp:3', 'disp:2'), ('frames=20', 'frames=19'), ('verified=1', 'verified=0'),
+                           ('disp:3', 'disp:2'), ('frames=48', 'frames=47'), ('verified=1', 'verified=0'),
+                           ('120->60', '120->90'), ('vfp=899', 'vfp=54'), ('flags=1', 'flags=0'),
+                           ('layers=20', 'layers=19'), ('mode=2', 'mode=1'), ('2400,2400', '400,400'),
                            ('HRT_UNLOADED', ''), (btf, 'c' * 64), ('HRT_MATCH', 'Inv ovl:99\nHRT_MATCH')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 drm_guest.validate_replay(good.replace(key, value, 1), btf)

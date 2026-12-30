@@ -9,6 +9,7 @@
 #include <drm/drm_ioctl.h>
 #include <drm/drm_property.h>
 #include "mtk_drm_drv.h"
+#include "mtk_dsi.h"
 #include "mtk_layering_rule.h"
 #include "platform/mtk_drm_6789.h"
 #include "x6833b_drm.h"
@@ -19,9 +20,57 @@ static struct mtk_drm_private board;
 static struct mtk_drm_crtc primary;
 static struct mtk_crtc_state state;
 static struct mtk_drm_helper options[MTK_DRM_OPT_NUM];
-static struct drm_display_mode mode = {
-	.hdisplay = 1080, .vdisplay = 2460, .htotal = 1200, .vtotal = 2500, .clock = 180000,
+/* Compare these bytes to panel-x6833b.ko before running the fixture. */
+static struct drm_display_mode hx_modes[] = {
+	{ .clock = 379491, .hdisplay = 1080, .hsync_start = 1162, .hsync_end = 1166,
+	  .htotal = 1248, .vdisplay = 2460, .vsync_start = 2514, .vsync_end = 2516,
+	  .vtotal = 2534 },
+	{ .clock = 379529, .hdisplay = 1080, .hsync_start = 1162, .hsync_end = 1166,
+	  .htotal = 1248, .vdisplay = 2460, .vsync_start = 3359, .vsync_end = 3361,
+	  .vtotal = 3379 },
+	{ .clock = 379491, .hdisplay = 1080, .hsync_start = 1162, .hsync_end = 1166,
+	  .htotal = 1248, .vdisplay = 2460, .vsync_start = 5048, .vsync_end = 5050,
+	  .vtotal = 5068 },
 };
+
+static int select_mode(struct drm_panel *panel, struct drm_connector *conn, unsigned int mode)
+{
+	/* The three X6833B modes use the same MIPI link parameters. */
+	return mode < ARRAY_SIZE(hx_modes) ? 0 : -EINVAL;
+}
+
+/* Check the real DSI change decision only. Do not issue a CMDQ packet. */
+static int check_modes(void)
+{
+	static struct mtk_crtc_state old;
+	static struct mtk_panel_params params = { .data_rate = 1120 };
+	static struct mtk_panel_funcs callbacks = { .ext_param_set = select_mode };
+	static struct mtk_panel_ext ext = { .params = &params, .funcs = &callbacks };
+	static struct mtk_dsi dsi = {
+		.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST,
+	};
+	unsigned int i, j;
+
+	primary.panel_ext = &ext;
+	primary.res_switch = RES_SWITCH_NO_USE;
+	options[MTK_DRM_OPT_DYN_MIPI_CHANGE].val = 1;
+	for (i = 0; i < ARRAY_SIZE(hx_modes); i++) {
+		old.prop_val[CRTC_PROP_DISP_MODE_IDX] = i;
+		for (j = 0; j < ARRAY_SIZE(hx_modes); j++) {
+			state.prop_val[CRTC_PROP_DISP_MODE_IDX] = j;
+			if (mtk_dsi_mode_change_index(&dsi, &primary, &old.base) ||
+			    primary.mode_change_index != (i == j ? 0 : MODE_DSI_VFP))
+				return -EINVAL;
+			pr_notice("DSI_MODES:%d->%d flags=%u vfp=%d\n",
+				  drm_mode_vrefresh(&hx_modes[i]), drm_mode_vrefresh(&hx_modes[j]),
+				  primary.mode_change_index,
+				  hx_modes[j].vsync_start - hx_modes[j].vdisplay);
+		}
+	}
+	state.prop_val[CRTC_PROP_DISP_MODE_IDX] = 0;
+	primary.panel_ext = NULL;
+	return 0;
+}
 
 /* The only hardware queries for this fixture are the MT6789 resizer limits.
  * Use the driver's fallback HRT bound (MMQOS off) and no MML or DSI engine.
@@ -152,11 +201,14 @@ static int __init start_replay(void)
 	primary.base.dev = display;
 	primary.base.state = &state.base;
 	state.base.crtc = &primary.base;
-	state.base.adjusted_mode = mode;
-	state.base.mode = mode;
+	state.base.adjusted_mode = hx_modes[0];
+	state.base.mode = hx_modes[0];
 	primary.path_data = board.data->main_path_data;
-	primary.avail_modes_num = 1;
-	primary.avail_modes = &mode;
+	primary.avail_modes_num = ARRAY_SIZE(hx_modes);
+	primary.avail_modes = hx_modes;
+	ret = check_modes();
+	if (ret)
+		goto put;
 	mutex_init(&primary.mml_cfg_dc_lock);
 	INIT_LIST_HEAD(&primary.lyeblob_head);
 	list_add(&primary.base.head, &display->mode_config.crtc_list);

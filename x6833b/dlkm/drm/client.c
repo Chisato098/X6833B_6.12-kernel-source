@@ -11,6 +11,7 @@ static void check(int ok, int line)
 }
 
 #define CHECK(expr) check(!!(expr), __LINE__)
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define BITS ((int)sizeof(void *) * 8)
 #define LAYERS (BITS == 64 ? 0xc0a86445U : 0xc0886445U)
 #define PANELS (BITS == 64 ? 0xc020649aU : 0xc014649aU)
@@ -279,17 +280,27 @@ _Static_assert(sizeof(struct bsp_request) == (BITS == 64 ? 368 : 168), "BSP requ
 
 static void replay(int fd)
 {
-	unsigned int cmd = BITS == 64 ? 0xc1706445 : 0xc0a86445;
-	unsigned int index = BITS == 64 ? 10 : 0;
-	/* The BSP checks the incoming overlay before reassigning it. Use a
-	 * valid ID outside the expected range of this one/three-layer fixture.
+	/* Mode indices 0/1/2 are 120/90/60 Hz on the NT36672E. Include
+	 * multi-layer frames with and without a pre-composited GLES range.
 	 */
+	static const struct {
+		int layers, mode_idx, head, tail;
+	} frames[] = {
+		{ 1, 0, -1, -1 }, { 1, 0, -1, -1 }, { 1, 0, -1, -1 },
+		{ 1, 0, 0, 0 }, { 3, 0, -1, -1 }, { 4, 2, -1, -1 },
+		{ 5, 1, 1, 3 }, { 8, 0, -1, -1 }, { 12, 2, 1, 10 },
+		{ 20, 2, 0, 19 }, { 3, 1, -1, -1 }, { 2, 0, -1, -1 },
+	};
+	const int cases = ARRAY_SIZE(frames);
+	unsigned int cmd = BITS == 64 ? 0xc1706445 : 0xc0a86445;
+	unsigned int index = BITS == 32 ? 0 : cases * 2;
+	/* The BSP checks the incoming overlay before reassigning it. */
 	const uint32_t initial_ovl = 4;
 
-	for (int iter = 0; iter < 5; iter++) {
+	for (int iter = 0; iter < cases; iter++) {
 		struct request *old = guarded(sizeof(*old));
 		struct bsp_request *bsp = guarded(sizeof(*bsp));
-		int n = iter == 4 ? 3 : 1;
+		int n = frames[iter].layers;
 
 		old->layers[0] = guarded(n * sizeof(struct layer));
 		bsp->layers[0] = guarded(n * sizeof(struct bsp_layer));
@@ -302,10 +313,9 @@ static void replay(int fd)
 			old->head[i] = old->tail[i] = -1;
 			bsp->head[i] = bsp->tail[i] = -1;
 		}
-		if (iter == 3) {
-			old->head[0] = old->tail[0] = 0;
-			bsp->head[0] = bsp->tail[0] = 0;
-		}
+		old->mode_idx[0] = bsp->mode_idx[0] = frames[iter].mode_idx;
+		old->head[0] = bsp->head[0] = frames[iter].head;
+		old->tail[0] = bsp->tail[0] = frames[iter].tail;
 		for (int j = 0; j < n; j++) {
 			struct layer *l = &old->layers[0][j];
 			struct bsp_layer *b = &bsp->layers[0][j];
@@ -315,7 +325,11 @@ static void replay(int fd)
 			l->width = l->sw = 1080;
 			l->height = l->sh = 2460;
 			l->ext = -1;
-			l->compress = b->compress = iter == 2;
+			l->compress = b->compress = iter == 2 || (iter == 11 && !j);
+			if (iter == 10 && !j) {
+				l->sw = 720;
+				l->sh = 1640;
+			}
 			memcpy(b->prefix, l, sizeof(b->prefix));
 		}
 		if (!iter) {
@@ -324,7 +338,7 @@ static void replay(int fd)
 			 */
 			CHECK(!ioctl(fd, cmd, bsp) && !bsp->index && !bsp->weight);
 			CHECK(bsp->layers[0][0].prefix[0] == initial_ovl);
-			old->mode_idx[0] = 1;
+			old->mode_idx[0] = 3;
 			CHECK(ioctl(fd, LAYERS, old) < 0 && errno == EINVAL);
 			old->mode_idx[0] = 0;
 			old->display = 3;
@@ -334,11 +348,15 @@ static void replay(int fd)
 		bsp->head[3] = bsp->tail[3] = -1;
 		CHECK(!ioctl(fd, LAYERS, old));
 		CHECK(!ioctl(fd, cmd, bsp));
-		printf("HRT_PAIR:bits=%d case=%d layers=%d indices=%u,%u weights=%u,%u\n",
-		       BITS, iter, n, old->index, bsp->index, old->weight, bsp->weight);
+		printf("HRT_PAIR:bits=%d case=%d layers=%d mode=%d indices=%u,%u weights=%u,%u\n",
+		       BITS, iter, n, old->mode_idx[0], old->index, bsp->index,
+		       old->weight, bsp->weight);
 		CHECK(old->index == index + 1 && bsp->index == index + 2);
 		index += 2;
-		CHECK(old->weight == n * 400 && old->weight == bsp->weight);
+		CHECK(old->mode_idx[0] == frames[iter].mode_idx);
+		CHECK(old->weight && old->weight == bsp->weight);
+		if (iter < 5)
+			CHECK(old->weight == n * 400);
 		CHECK(old->hrt_num == bsp->hrt_num);
 		CHECK(!old->head[3] && !old->tail[3]);
 		CHECK(bsp->head[3] == -1 && bsp->tail[3] == -1);
@@ -347,7 +365,9 @@ static void replay(int fd)
 			struct layer *l = &old->layers[0][j];
 			struct bsp_layer *b = &bsp->layers[0][j];
 
-			CHECK(l->ovl == j && !memcmp(l, b->prefix, sizeof(b->prefix)));
+			CHECK(!memcmp(l, b->prefix, sizeof(b->prefix)));
+			if (iter < 5)
+				CHECK(l->ovl == j);
 			CHECK(l->compress == b->compress && l->secure == b->secure);
 		}
 	}

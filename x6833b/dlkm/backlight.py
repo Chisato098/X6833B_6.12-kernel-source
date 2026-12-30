@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Build TEST11 from the exact TEST10 ramdisk and validate with the X6833B stock overlay."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -65,6 +66,22 @@ def add_check(records, script):
     return records | {CHECK: replace_record(REPACK['add_header'](CHECK, inode), script)}
 
 
+def check_footer(base, image, length):
+    """Keep TEST10's partition layout, AVB metadata and padding; update just the payload digest."""
+    expected = (b'AVBf', 1, 0, length, length, 512)
+    require(struct.unpack_from('>4sIIQQQ', base, -64) == expected and len(image) == len(base),
+            'unexpected payload or footer layout')
+    salt = bytes.fromhex(SALT)
+    marker = b'vendor_boot' + salt
+    offset = base.index(marker, length, length + 512) + len(marker)
+    for blob in (base, image):
+        digest = hashlib.sha256(salt)
+        digest.update(memoryview(blob)[:length])
+        require(blob[offset:offset + 32] == digest.digest(), 'incorrect AVB digest')
+    require(base[length:offset] == image[length:offset] and base[offset + 32:] == image[offset + 32:],
+            'unexpected vbmeta, padding or footer change')
+
+
 def validate(base, image, overlay, root):
     require(sha(base) == TEST10 and len(image) == len(base), 'expected the TEST10 image and 64 MiB output')
     before, tail, platform, dt, table = REPACK['unpack'](base)
@@ -77,11 +94,11 @@ def validate(base, image, overlay, root):
     check_overlay(dt[64:end], dt2[64:end], overlay, root)
     rec = image[PAGE + len(platform):PAGE + REPACK['u'](image, 24)]
     payload = layout(base, platform, dt2, table, rec)
-    require(image.startswith(payload) and REPACK['u'](table2, 108) == len(rec) and
-            struct.unpack_from('>4sIIQQQ', image, -64) == (b'AVBf', 1, 0, len(payload), len(payload), 512),
-            'unexpected header, table or footer')
+    require(image.startswith(payload) and REPACK['u'](table2, 108) == len(rec), 'unexpected header or table')
+    check_footer(base, image, len(payload))
     modules, platform_hash = recovery_files(image)
-    require(len(modules) == 215 and len(modules['modules.load'].splitlines()) == 186,
+    require(len(modules) == 215 and len(set(modules['modules.load'].splitlines())) == 186 and
+            modules['modules.load'] == modules['modules.load.recovery'],
             'wrong early module inventory')
     return {'image_sha256': sha(image), 'size': len(image), 'source': TEST10, 'dtb': AFTER,
             'overlay': OVERLAY, 'platform': platform_hash, 'entries': len(after), 'added': CHECK,

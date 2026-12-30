@@ -29,14 +29,24 @@ def validate(text, btf):
 
 
 def validate_replay(text, btf):
-    pairs = re.findall(r'^HRT_PAIR:bits=(\d+) case=(\d+) layers=(\d+) indices=(\d+),(\d+) '
+    modes = {120: 54, 90: 899, 60: 2588}
+    decisions = re.findall(r'DSI_MODES:(\d+)->(\d+) flags=(\d+) vfp=(\d+)', text)
+    require([tuple(map(int, row)) for row in decisions] ==
+            [(src, dst, int(src != dst), modes[dst]) for src in modes for dst in modes],
+            'missing or unexpected NT36672E mode decision')
+    pairs = re.findall(r'^HRT_PAIR:bits=(\d+) case=(\d+) layers=(\d+) mode=(\d+) indices=(\d+),(\d+) '
                        r'weights=(\d+),(\d+)$', text, re.M)
-    expected = [(bits, case, 3 if case == 4 else 1) for bits in (32, 64) for case in range(5)]
+    # (inputs, mode index, overlap units). The software bound is six full layers;
+    # the pre-composited 20-layer GLES range counts as one.
+    frames = [(1, 0, 1)] * 4 + [(3, 0, 3), (4, 2, 4), (5, 1, 3), (8, 0, 6),
+                               (12, 2, 3), (20, 2, 1), (3, 1, 3), (2, 0, 2)]
+    expected = [(bits, case, n, mode, units * 400) for bits in (32, 64)
+                for case, (n, mode, units) in enumerate(frames)]
     require(len(pairs) == len(expected), 'missing HRT comparisons')
     for i, row in enumerate(pairs):
-        bits, case, n, old, native, weight, ref = map(int, row)
-        require((bits, case, n) == expected[i] and old == i * 2 + 1 and native == old + 1 and
-                weight == ref == n * 400, 'unexpected HRT results')
+        bits, case, n, mode, old, native, weight, ref = map(int, row)
+        require((bits, case, n, mode, weight) == expected[i] and old == i * 2 + 1 and
+                native == old + 1 and weight == ref, 'unexpected HRT results')
     require(re.findall(r'^HRT_MATCH:bits=(\d+)$', text, re.M) == ['32', '64'] and
             text.count('gles invalid, disp:3, head:0, tail:0') == 2 and
             text.count('gles invalid') == 2 and text.count('check_disp_info fail') == 2 and
@@ -44,7 +54,7 @@ def validate_replay(text, btf):
             'Inv ovl:' not in text,
             'missing negative controls or unexpected layering failure')
     require(btf + '  /sys/kernel/btf/x6833b_hrt_test' in text and
-            re.findall(r'HRT_BLOBS:frames=(\d+) verified=(\d+)', text) == [('20', '1')] and
+            re.findall(r'HRT_BLOBS:frames=(\d+) verified=(\d+)', text) == [('48', '1')] and
             text.count('HRT_UNLOADED') == 1 and
             not re.search('DRM_FAIL|Unknown symbol|X6833B-LAB-FAIL|invalid module format|'
                           'module verification failed|disagrees about version', text, re.I),
@@ -59,6 +69,17 @@ def code(path):
         return text.data()
 
 
+def mode_bytes(path, name):
+    with path.open('rb') as stream:
+        elf = ELFFile(stream)
+        symbol, = elf.get_section_by_name('.symtab').get_symbol_by_name(name) or []
+        start = symbol['st_value']
+        require(symbol['st_size'] == 360, 'expected three V908 display modes')
+        data = elf.get_section(symbol['st_shndx']).data()[start:start + 360]
+        require(len(data) == 360, 'short mode list')
+        return data
+
+
 def replay_files(stage, peer):
     manifest = json.loads((stage / 'stages.json').read_text())
     require(manifest['vendor_boot_sha256'] == VENDOR_SHA and
@@ -70,6 +91,8 @@ def replay_files(stage, peer):
         mods[norm(name)] = REPORT['read_module'](stage / path)
     closure = ANDROID['ordered'](mods, ['mediatek_drm'])
     require(len(closure) == 33 and closure[-1] == 'mediatek_drm', 'review DRM dependency closure')
+    require(mode_bytes(mods['panel_x6833b'].path, 'nt36672e_modes') == mode_bytes(peer / REPLAY, 'hx_modes'),
+            'replay timings do not match the actual panel module')
     files = {'lib/modules/' + n: mods[norm(n)].path for n in manifest['vendor_boot']
              if norm(n) in closure[:-1]}
     files['lib/modules/' + REPLAY] = peer / REPLAY
@@ -89,7 +112,7 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
                 digest(peer / name), 'board/guest source mismatch: ' + name)
     objects = ['x6833b_drm.o']
     if replay:
-        objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o']
+        objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o', 'mtk_dsi.o']
     for name in objects:
         require(code(target / name) == code(peer / name), 'board/guest code mismatch: ' + name)
     if replay:
@@ -131,7 +154,7 @@ echo DRM_UNLOADED
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     if replay:
         validate_replay(text, virtual['split_btf'][REPLAY])
-        print('HRT: two BSP negative controls, 10 matched pairs, 20 frames, software CRTC only')
+        print('DSI: nine mode decisions; HRT: two BSP negative controls, 24 matched pairs, 48 frames, software CRTC')
     else:
         validate(text, virtual['split_btf'][PEER])
         print('DRM: 10/10 ARM32 and ARM64 cases passed; virtual panels, no physical display')
