@@ -100,20 +100,8 @@ def tree_file(fixture, merged, work, audio=False, spi=137):
     return tree, registers
 
 
-def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, firmware, log, mode):
-    tests = json.loads((probes / 'build.json').read_text())
-    board = json.loads((trial / 'build.json').read_text())
-    require(board['image'] == tests['image'] == digest(pair / 'Image') == IMAGE_SHA and
-            board['kernel_symvers'] == tests['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA
-            and tests['ports'] == 'scp-test', 'wrong BSP')
-    board['modules'] = {n: h for n, h in board['modules'].items() if n in ('mtk-scp-audio.ko', 'scp.ko', 'audio_ipi.ko')}
-    files, _ = closure(stage, drm, bundle, trial, board, [norm(SPM), 'mtk_scp_audio'])
-    actions = 'set -eu\ncd /lib/modules\n'
-    for path in list(files):
-        name = Path(path).name
-        if name == 'scp.ko':
-            actions += 'insmod /virt-fmeter.ko\ninsmod scp.ko\ninsmod /virt-scp.ko\n'
-            actions += '''test "$(cat /sys/module/virt_scp/parameters/replies)" = 3
+PEER_BOOT = '''insmod /virt-scp.ko
+test "$(cat /sys/module/virt_scp/parameters/replies)" = 3
 test "$(cat /sys/module/virt_fmeter/parameters/samples)" -ge 24
 test -e /sys/class/misc/scp/dev
 test -e /sys/bus/platform/devices/70100000.scp/driver
@@ -122,6 +110,31 @@ test -e /sys/bus/platform/devices/700e0000.infra/driver
 grep MBOX_SCP_ISR /proc/interrupts
 rmmod virt_scp
 '''
+
+
+def peer_files(probes, bundle, stage):
+    tests = json.loads((probes / 'build.json').read_text())
+    require(tests['image'] == IMAGE_SHA and tests['ports'] == 'scp-test' and
+            tests['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA and
+            set(tests['modules']) == {'virt-fmeter.ko', 'virt-scp.ko'}, 'wrong fixture')
+    files = {n: probes / n for n in tests['modules']}
+    require(all(digest(f) == tests['modules'][n] and
+                not any((stage / d / 'lib/modules' / n).exists() for d in ('vendor_boot', 'vendor_dlkm'))
+                for n, f in files.items()), 'test changed or deployed in stage')
+    return files
+
+
+def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, firmware, log, mode):
+    board = json.loads((trial / 'build.json').read_text())
+    require(board['image'] == digest(pair / 'Image') == IMAGE_SHA and
+            board['kernel_symvers'] == SYM_SHA, 'wrong BSP')
+    board['modules'] = {n: h for n, h in board['modules'].items() if n in ('mtk-scp-audio.ko', 'scp.ko', 'audio_ipi.ko')}
+    files, _ = closure(stage, drm, bundle, trial, board, [norm(SPM), 'mtk_scp_audio'])
+    actions = 'set -eu\ncd /lib/modules\n'
+    for path in list(files):
+        name = Path(path).name
+        if name == 'scp.ko':
+            actions += 'insmod /virt-fmeter.ko\ninsmod scp.ko\n' + PEER_BOOT
         elif name == SPM:
             if mode == 'wrong-irq':
                 actions += f'if insmod {SPM}; then exit 3; fi\nif grep -q spm-irq /proc/interrupts; then exit 4; fi\n'
@@ -140,9 +153,7 @@ done
 '''
         else:
             actions += 'insmod ' + name + '\n'
-    for name, h in tests['modules'].items():
-        require(digest(probes / name) == h, 'test changed')
-        files[name] = probes / name
+    files.update(peer_files(probes, bundle, stage))
     count, errors = check_versions([REPORT['read_module'](f) for f in files.values()],
                                    read_symvers(bundle / 'vmlinux.symvers'))
     require(not errors, str(errors[:3]))

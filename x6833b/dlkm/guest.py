@@ -112,8 +112,8 @@ def run(image, dtb, busybox, script, files, log, timeout=180, registers=None, fi
                    '-smp', '8', '-m', str(ram_mb), '-nodefaults', '-nic', 'none', '-nographic',
                    '-serial', 'stdio', '-monitor', 'none', '-no-reboot']
         if firmware:
-            # The stock QEMU PSCI stub cannot receive vendor SMCs. TF-A reports
-            # SMC_UNK for these services. Never emulate a positive SPM result.
+            # Ordinary TF-A reports SMC_UNK for vendor calls. scp_guest.py
+            # uses a separate virt-only SiP build for the SCP and SPM tests.
             tree = work / 'tfa.dtb'
             shutil.copyfile(dtb, tree)
             start = 0x48000000

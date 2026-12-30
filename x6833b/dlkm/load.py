@@ -25,7 +25,7 @@ echo MODULES-END
 '''
 
 
-def analyze(text, groups):
+def analyze(text, groups, resident=()):
     events = re.findall(r'^(START|PASS|FAIL):([\w.+-]+\.ko)$', text, re.M)
     expected = [n for names in groups.values() for n in names]
     if (len(events) != 2 * len(expected) or len(expected) != len(set(expected)) or
@@ -36,8 +36,8 @@ def analyze(text, groups):
     loaded = set(re.findall(r'^([\w.-]+) \d+ \d+ .* Live ',
                             text.split('MODULES-BEGIN\n')[1].split('MODULES-END')[0], re.M))
     keys = {n[:-3].replace('-', '_') for n in passed}
-    if keys != loaded:
-        raise ValueError(f'loaded set and syscall results disagree: {sorted(keys ^ loaded)}')
+    if keys.intersection(resident) or keys.union(resident) != loaded:
+        raise ValueError(f'loaded set and syscall results disagree: {sorted(keys.union(resident) ^ loaded)}')
     if re.search('disagrees about version|module verification failed|Required key not available|'
                  'invalid module format|Unknown symbol .*err -22', text, re.I):
         raise ValueError('module ABI or signature error')
@@ -45,10 +45,13 @@ def analyze(text, groups):
                   'failures': [n for n in names if n not in passed]} for key, names in groups.items()}
 
 
-def execute(stage, erofs, bundle, fixture, busybox, log, closure=False, firmware=None, drm_trial=None):
+def execute(stage, erofs, bundle, fixture, busybox, log, closure=False, firmware=None, drm_trial=None,
+            scp_peer=None):
     manifest = json.loads((stage / 'stages.json').read_text())
     report = json.loads((stage / 'candidates.json').read_text())
     script = HEADER
+    if scp_peer and (closure or not firmware):
+        raise ValueError('SCP peer requires full two-stage test and a virt SiP firmware')
     if drm_trial and closure:
         raise ValueError('DRM requires a complete two-stage simulation')
     if closure:
@@ -82,18 +85,45 @@ losetup -r /dev/loop0 /test.erofs
 mount -t erofs -o ro /dev/loop0 /vendor_dlkm
 sha256sum -c /sums >/dev/null
 cd /vendor_dlkm/lib/modules
-for m in $(cat modules.load); do load_module /vendor_dlkm/lib/modules/$m; done
 '''
+        if scp_peer:
+            from scp_guest import PEER_BOOT
+            if groups['vendor_dlkm'].count('scp.ko') != 1:
+                raise ValueError('expected one automatic SCP insertion')
+            script += '''for m in $(cat modules.load); do
+    if [ "$m" = scp.ko ]; then insmod /virt-fmeter.ko; fi
+    load_module /vendor_dlkm/lib/modules/$m
+    if [ "$m" = scp.ko ]; then
+''' + PEER_BOOT + '''    fi
+done
+'''
+        else:
+            script += 'for m in $(cat modules.load); do load_module /vendor_dlkm/lib/modules/$m; done\n'
         script += ''.join('load_module /vendor_dlkm/lib/modules/' + n + '\n'
                           for n in groups['insmod'] + groups['optional'])
+    resident = []
+    tree, registers = fixture / 'lab.dtb', fixture / 'sram.bin'
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        if scp_peer:
+            from scp_guest import tree_file, validate, peer_files
+            probes, merged = scp_peer
+            tree, registers = tree_file(fixture, merged, Path(tmp).resolve())
+            files.update(peer_files(probes, bundle, stage))
+            # Only the RAM-backed calibration provider must remain loaded. Neither
+            # fixture lives under a module directory, or enters modules.load.
+            resident.append('virt_fmeter')
+            script += 'grep spm-irq /proc/interrupts\n'
         if not closure:
             files['sums'] = Path(tmp) / 'sha256sums'
             files['sums'].write_text(''.join(f'{h}  /{p}\n' for p, h in manifest['sha256'].items()
                                              if p.startswith('vendor_dlkm/')))
-        text = run(bundle / 'Image.gz', fixture / 'lab.dtb', busybox, script + FOOTER, files, log,
-                   timeout=480, registers=fixture / 'sram.bin', firmware=firmware)
-    result = analyze(text, groups)
+        text = run(bundle / 'Image.gz', tree, busybox, script + FOOTER, files, log,
+                   timeout=480, registers=registers, firmware=firmware)
+    if scp_peer:
+        validate(text, 'board')
+    result = analyze(text, groups, resident)
+    if scp_peer:
+        result['virt_scp'] = {'resident': resident, 'calibration_replies': 3, 'spm_irq': 169}
     if drm_trial and meta['split_btf'][DRM] + '  /sys/kernel/btf/mediatek_drm' not in text:
         raise ValueError('DRM runtime BTF mismatch')
     result['capacities'] = [int(n) for n in re.findall(r'^CAP:.*/cpu_capacity (\d+)$', text, re.M)]
@@ -111,4 +141,6 @@ if __name__ == '__main__':
     parser.add_argument('--closure', action='store_true')
     parser.add_argument('--firmware', type=Path)
     parser.add_argument('--drm-trial', type=Path, help='isolated QEMU target build; never changes the stage')
+    parser.add_argument('--scp-peer', nargs=2, type=Path, metavar=('PROBES', 'MERGED_DTB'),
+                        help='add QEMU-only SCP and SPM peripherals with separate SiP firmware')
     execute(**vars(parser.parse_args()))

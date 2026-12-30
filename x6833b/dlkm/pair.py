@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from build import REPORT, VCU_PROVIDERS, image_btf
+from build import BOARD, REPORT, VCU_PROVIDERS, image_btf
 from guest import check_tfa
 
 HERE = Path(__file__).resolve().parent
@@ -202,6 +202,9 @@ def extend(pair_dir, build_dir, dest):
     sources = json.loads((build_dir / 'build.json').read_text())
     require('drm' not in sources and not {'x6833b_drm_test.ko', 'x6833b_hrt_test.ko'}.intersection(sources['modules']),
             'DRM lab builds cannot be staged into the TEST9 pair')
+    allowed = {n + '.ko' for n in (*BOARD, 'trans_sched', 'look_around')}
+    require(not {'ports', 'vcu'}.intersection(sources) and sources['modules'].keys() <= allowed,
+            'use only the base board build for the TEST9 pair')
     require(not dest.exists() and not dest.is_symlink(), 'use a new bundle directory')
     require(meta['image'] == sources['image'] == IMAGE_SHA and meta['base_btf'] == sources['base_btf']
             and meta['symvers'] == sources['kernel_symvers'] == SYM_SHA,
@@ -209,7 +212,13 @@ def extend(pair_dir, build_dir, dest):
     bundle = pair_dir / 'bundle'
     require(meta['modules'] == {p.name: sha(p.read_bytes()) for p in (bundle / 'modules').iterdir()},
             'changed module inputs')
-    require(not (meta['modules'].keys() & sources['modules'].keys()), 'duplicate local provider')
+    duplicate = meta['modules'].keys() & sources['modules'].keys()
+    if duplicate:
+        # The local copies of the tinysys providers exist for ABI comparison.
+        # Keep the original BSP objects when reproducing the baseline.
+        from ports import TINYSYS, verify_providers
+        require(duplicate == TINYSYS.keys() and
+                sources.get('tinysys') == verify_providers(bundle, build_dir), 'duplicate local provider')
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         root = Path(tmp) / 'bundle'
         shutil.copytree(bundle, root)
@@ -217,7 +226,8 @@ def extend(pair_dir, build_dir, dest):
             require(re.fullmatch(r'[\w.+-]+\.ko', name), 'unexpected local module path')
             data = (build_dir / name).read_bytes()
             require(sha(data) == expected, f'local module changed: {name}')
-            (root / 'modules' / name).write_bytes(data)
+            if name not in duplicate:
+                (root / 'modules' / name).write_bytes(data)
         root.rename(dest)
 
 
