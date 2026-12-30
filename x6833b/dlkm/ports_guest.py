@@ -4,6 +4,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 
 from build import digest
 import guest
@@ -26,6 +27,34 @@ test "$(cat /sys/kernel/fpsgo/xgf/xgf_dep_frames)" = 10
 test "$(cat /sys/kernel/fpsgo/fstb/margin_mode)" = 2
 echo FPS-SYSFS:OK
 '''
+
+FPS_TEST = '''
+cd /lib/modules
+for pass in 1 2 3; do
+    insmod fps_test.ko detached=1
+    rmmod fps_test
+    insmod fpsgo.ko
+    sha256sum /sys/kernel/btf/fpsgo
+    insmod fps_test.ko
+    rmmod fps_test
+    rmmod fpsgo
+    test ! -e /sys/module/fpsgo
+done
+insmod fps_test.ko detached=1
+rmmod fps_test
+echo FPS-LIFETIME:OK
+'''
+
+
+def check_frames(text, btf):
+    rows = re.findall(r'FPS-CHECK:(live|absent) (\d+)', text)
+    require(len(rows) == 7 and rows[0] == ('absent', '6') and
+            all(row == rows[i % 2] for i, row in enumerate(rows)) and
+            rows[1][0] == 'live' and int(rows[1][1]) >= 90 and
+            text.count(btf + '  /sys/kernel/btf/fpsgo\n') == 3 and
+            'FPS-LIFETIME:OK\n' in text and 'FPS-FAIL:' not in text,
+            'missing frame checks or incomplete teardown')
+    print('FPSGO frame and cadence checks per cycle:', rows[1][1])
 
 
 def closure(stage, drm, bundle, trial, board, roots):
@@ -58,15 +87,25 @@ def execute(pair, bundle, stage, drm, trial, fixture, busybox, log):
     require(board['image'] == digest(pair / 'Image') == IMAGE_SHA and
             board['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             board['contract'] == ports.verify(bundle, trial, mode), 'wrong target or port')
-    require(mode == 'fps-base', 'unrecognized test')
-    files, versions = closure(stage, drm, bundle, trial, board, ['mtk_fpsgo_v3'])
-    script = 'set -eu\n' + ''.join('insmod /' + path + '\n' for path in files)
+    roots = {'fps-base': ['mtk_fpsgo_v3'], 'fps': ['fpsgo'], 'fps-test': ['fpsgo', 'fps_test']}
+    require(mode in roots, 'unrecognized test')
+    files, versions = closure(stage, drm, bundle, trial, board, roots[mode])
+    manual = {'fpsgo.ko', 'fps_test.ko'} if mode == 'fps-test' else set()
+    script = 'set -eu\n' + ''.join('insmod /' + path + '\n' for path in files if Path(path).name not in manual)
     script += 'sha256sum /sys/kernel/btf/mtk_fpsgo_v3\n' + FPS_SYSFS
+    if mode == 'fps-test':
+        script += FPS_TEST
+    if mode == 'fps':
+        script += 'sha256sum /sys/kernel/btf/fpsgo\n'
     text = guest.run(pair / 'Image', fixture / 'lab.dtb', busybox, script, files, log,
                      registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin', timeout=300)
     require(text.count('FPS-SYSFS:OK\n') == 1 and
             board['split_btf'][ports.CORE] + '  /sys/kernel/btf/mtk_fpsgo_v3\n' in text,
             'missing sysfs or live BTF result')
+    if mode == 'fps-test':
+        check_frames(text, board['split_btf']['fpsgo.ko'])
+    if mode == 'fps':
+        require(board['split_btf']['fpsgo.ko'] + '  /sys/kernel/btf/fpsgo\n' in text, 'wrong FPSGO')
     print(f'{mode}: {len(files)} modules, {versions} symbol versions, live BTF and sysfs passed')
 
 

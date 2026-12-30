@@ -32,6 +32,11 @@
 #include "fstb.h"
 #include "fps_composer.h"
 #include "fbt_cpu_platform.h"
+#ifdef X6833B_FPSGO
+#include "x6833b_fpsgo.h"
+static const struct x6833b_frame_ops *frame_owner;
+static bool frame_boost;
+#endif
 
 static char *xgf_sp_name = SP_ALLOW_NAME;
 static int xgf_enable;
@@ -146,7 +151,12 @@ int xgf_num_possible_cpus(void)
 
 int xgf_get_task_wake_cpu(struct task_struct *t)
 {
+#ifdef X6833B_FPSGO
+	/* A task's preferred wake CPU need not be the current switch CPU. */
+	return raw_smp_processor_id();
+#else
 	return t->wake_cpu;
+#endif
 }
 
 int xgf_get_task_pid(struct task_struct *t)
@@ -161,7 +171,12 @@ long xgf_get_task_state(struct task_struct *t)
 
 static inline int xgf_ko_is_ready(void)
 {
+#ifdef X6833B_FPSGO
+	/* Read the ring pointers only after the companion has published them. */
+	return smp_load_acquire(&xgf_ko_ready);
+#else
 	return xgf_ko_ready;
+#endif
 }
 
 static inline int xgf_is_enable(void)
@@ -2256,13 +2271,23 @@ Reget:
 		return;
 
 	fte = &xgf_event_buffer[index];
+#ifdef X6833B_FPSGO
+	WRITE_ONCE(fte->ts, 0);
+	/* Invalidate the old timestamp before overwriting a wrapped slot. */
+	smp_wmb();
+#else
 	fte->ts = ts;
+#endif
 	fte->cpu = cpu;
 	fte->event = event;
 	fte->note = note;
 	fte->state = state;
 	fte->pid = data;
 	fte->addr = 0;
+#ifdef X6833B_FPSGO
+	/* Publish all fields with the new timestamp. */
+	smp_store_release(&fte->ts, ts);
+#endif
 }
 
 static void fstb_buffer_record_waking_timer(int cpu, int event,
@@ -2298,13 +2323,23 @@ Reget:
 		return;
 
 	fte = &fstb_event_buffer[index];
+#ifdef X6833B_FPSGO
+	WRITE_ONCE(fte->ts, 0);
+	/* Invalidate the old timestamp before overwriting a wrapped slot. */
+	smp_wmb();
+#else
 	fte->ts = ts;
+#endif
 	fte->cpu = cpu;
 	fte->event = event;
 	fte->note = note;
 	fte->pid = data;
 	fte->state = 0;
 	fte->addr = addr;
+#ifdef X6833B_FPSGO
+	/* Publish all fields with the new timestamp. */
+	smp_store_release(&fte->ts, ts);
+#endif
 }
 
 static void xgf_irq_handler_entry_tracer(void *ignore,
@@ -2561,16 +2596,91 @@ static void __nocfi xgf_tracing_unregister(void)
 
 void fpsgo_comp2xgf_notify_boost(int boost_flag)
 {
+#ifdef X6833B_FPSGO
+	mutex_lock(&xgf_main_lock);
+	frame_boost = !!boost_flag;
+	if (xgf_ko_is_ready() <= 0 || frame_boost == xgf_tracepoints[0].registered) {
+		mutex_unlock(&xgf_main_lock);
+		return;
+	}
+#else
 	if (xgf_ko_is_ready() <= 0)
 		return;
 
 	mutex_lock(&xgf_main_lock);
+#endif
 	if (boost_flag)
 		xgf_tracing_register();
 	else
 		xgf_tracing_unregister();
 	mutex_unlock(&xgf_main_lock);
 }
+
+#ifdef X6833B_FPSGO
+/* Called only by the board companion. Never expose a partially owned ring
+ * or replace a different provider. The provider mutexes serialize all
+ * runtime, target and delete callbacks with withdrawal.
+ */
+int x6833b_frame_register(const struct x6833b_frame_ops *ops)
+{
+	int ret;
+
+	if (!ops || !ops->events || !ops->timers || !ops->estimate || !ops->remove ||
+	    !ops->target || !ops->recycle || !ops->logical_head)
+		return -EINVAL;
+	mutex_lock(&xgf_main_lock);
+	ret = -ENODEV;
+	if (xgf_ko_ready < 0 || !xgf_tracepoints[0].tp)
+		goto out;
+	ret = -EBUSY;
+	if (frame_owner || xgf_ko_ready || xgf_est_runtime_fp || xgf_delete_render_info_fp ||
+	    xgf_event_buffer || fstb_event_buffer)
+		goto out;
+	ret = x6833b_fstb_bind(ops);
+	if (ret)
+		goto out;
+	frame_owner = ops;
+	xgf_event_buffer = ops->events;
+	xgf_event_buffer_size = X6833B_XGF_EVENTS;
+	fstb_event_buffer = ops->timers;
+	fstb_event_buffer_size = X6833B_FSTB_EVENTS;
+	xgf_est_runtime_fp = ops->estimate;
+	xgf_delete_render_info_fp = ops->remove;
+	atomic_set(&xgf_event_buffer_idx, 0);
+	atomic_set(&fstb_event_buffer_idx, 0);
+	/* Publish the initialized rings to tracepoint writers. */
+	smp_store_release(&xgf_ko_ready, 1);
+	if (frame_boost)
+		xgf_tracing_register();
+out:
+	mutex_unlock(&xgf_main_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(x6833b_frame_register);
+
+void x6833b_frame_unregister(const struct x6833b_frame_ops *ops)
+{
+	mutex_lock(&xgf_main_lock);
+	if (!ops || frame_owner != ops)
+		goto out;
+	/* Close admission before waiting for writers already in flight. */
+	smp_store_release(&xgf_ko_ready, 0);
+	if (xgf_tracepoints[0].registered)
+		xgf_tracing_unregister();
+	tracepoint_synchronize_unregister();
+	x6833b_fstb_bind(NULL);
+	xgf_est_runtime_fp = NULL;
+	xgf_delete_render_info_fp = NULL;
+	xgf_event_buffer = NULL;
+	fstb_event_buffer = NULL;
+	xgf_event_buffer_size = 0;
+	fstb_event_buffer_size = 0;
+	frame_owner = NULL;
+out:
+	mutex_unlock(&xgf_main_lock);
+}
+EXPORT_SYMBOL_GPL(x6833b_frame_unregister);
+#endif
 
 void fpsgo_ctrl2xgf_switch_xgf(int val)
 {
@@ -2665,6 +2775,9 @@ int __init init_xgf_ko(void)
 void fpsgo_ktf2xgf_test_collect_trace_event(int buffer, int cpu, int event, int data,
 		int note, int state, unsigned long long ts, unsigned long long addr)
 {
+#ifdef X6833B_FPSGO
+	rcu_read_lock();
+#endif
 	switch (buffer) {
 	case XGF_BUFFER:
 		xgf_buffer_record_irq_waking_switch(cpu, event, data,
@@ -2677,6 +2790,9 @@ void fpsgo_ktf2xgf_test_collect_trace_event(int buffer, int cpu, int event, int 
 	default:
 		break;
 	}
+#ifdef X6833B_FPSGO
+	rcu_read_unlock();
+#endif
 }
 EXPORT_SYMBOL(fpsgo_ktf2xgf_test_collect_trace_event);
 

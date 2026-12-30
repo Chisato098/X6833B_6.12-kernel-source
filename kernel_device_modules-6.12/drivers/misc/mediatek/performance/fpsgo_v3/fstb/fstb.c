@@ -30,6 +30,9 @@
 #include "fstb_usedext.h"
 #include "fpsgo_usedext.h"
 #include "fps_composer.h"
+#ifdef X6833B_FPSGO
+#include "x6833b_fpsgo.h"
+#endif
 
 #if IS_ENABLED(CONFIG_MTK_GPU_SUPPORT)
 #include "ged_kpi.h"
@@ -124,6 +127,27 @@ EXPORT_SYMBOL(fstb_get_logic_head_trace_event_fp);
 int (*fstb_get_is_interpolation_is_on_fp)(int pid, unsigned long long bufID, int tgid,
 	unsigned long long cur_queue_end_ts, int *target_fps);
 EXPORT_SYMBOL(fstb_get_is_interpolation_is_on_fp);
+
+#ifdef X6833B_FPSGO
+/* All three call sites already hold fstb_ko_lock across the callback. */
+int x6833b_fstb_bind(const struct x6833b_frame_ops *ops)
+{
+	int ret = 0;
+
+	mutex_lock(&fstb_ko_lock);
+	if (ops && (fstb_get_target_fps_fp || fstb_check_render_info_status_fp ||
+		    fstb_get_logic_head_trace_event_fp)) {
+		ret = -EBUSY;
+	} else {
+		fstb_get_target_fps_fp = ops ? ops->target : NULL;
+		fstb_check_render_info_status_fp = ops ? ops->recycle : NULL;
+		fstb_get_logic_head_trace_event_fp = ops ? ops->logical_head : NULL;
+	}
+	mutex_unlock(&fstb_ko_lock);
+	return ret;
+}
+#endif
+
 // AutoTest
 int (*test_fstb_hrtimer_info_update_fp)(int *tmp_tid, unsigned long long *tmp_ts, int tmp_num,
 	int *i_tid, unsigned long long *i_latest_ts, unsigned long long *i_diff,
@@ -2283,7 +2307,7 @@ int fpsgo_comp2fstb_do_recycle(void)
 	r_bufid_arr = kcalloc(FPSGO_MAX_RENDER_INFO_SIZE,
 		sizeof(unsigned long long), GFP_KERNEL);
 	if (!r_pid_arr || !r_bufid_arr)
-		goto out;
+		goto free_arrays;
 
 	mutex_lock(&fstb_lock);
 
@@ -2311,6 +2335,7 @@ out:
 		fstb_enter_delete_render_info(0, r_pid_arr, r_bufid_arr, r_num);
 	fstb_check_app_time_info_status(0);
 
+free_arrays:
 	kfree(r_bufid_arr);
 	kfree(r_pid_arr);
 

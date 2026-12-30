@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Build X6833B vendor_dlkm ports independently from the booted kernel."""
 import re
+import subprocess
 
 from elftools.elf.elffile import ELFFile
 
@@ -10,6 +11,7 @@ PERF = 'drivers/misc/mediatek/performance/fpsgo_v3'
 CORE = 'mtk_fpsgo_v3.ko'
 ORIGINAL = '76f58db728eb62f020c832f5ede066d601dd64a68b76d6b6585de063492dc4f7'
 RULES = '340c451c77f8195878dcbca54131ea496fc36ab99f2dec8207a5100848279d2c'
+BASE_COMMIT = '4e0b7dac91178604e0f1a10dd123c2d7f1b13cd9'
 FPS_PROVIDERS = ('cpufreq_sugov_ext powerhal_cpu_ctrl mtk_cm_mgr_legacy_v1 scheduler '
                  'mtk-dvfsrc mtk_perf_ioctl mediatek-drm ged').split()
 
@@ -17,7 +19,7 @@ FPS_PROVIDERS = ('cpufreq_sugov_ext powerhal_cpu_ctrl mtk_cm_mgr_legacy_v1 sched
 def prepare(src, out, mode):
     vendor = src / 'kernel_device_modules-6.12'
     files = {'Kbuild': HERE / 'ports/Kbuild'}
-    if mode != 'fps-base':
+    if mode not in ('fps-base', 'fps', 'fps-test'):
         raise ValueError('unknown port group')
     root = vendor / PERF
     rules = root / 'BUILD.bazel'
@@ -31,7 +33,23 @@ def prepare(src, out, mode):
                                 '\nddk-includes := ' + ' '.join(flags) + '\n')
     files.update({n: root / n for n in units})
     files.update({p.relative_to(root).as_posix(): p for p in root.rglob('*.h')})
-    return files, FPS_PROVIDERS, {'mtk_fpsgo_v3'}
+    names = {'mtk_fpsgo_v3'}
+    if mode == 'fps-base':
+        # Reproduce the pre-port BSP even after the provider gains new APIs.
+        for unit in ('fbt/src/xgf.c', 'fstb/fstb.c', 'fbt/src/fbt_cpu.c'):
+            old = out / 'reference' / unit
+            old.parent.mkdir(exist_ok=True, parents=True)
+            ref = BASE_COMMIT + ':' + str((root / unit).relative_to(src))
+            old.write_bytes(subprocess.check_output(['git', '-C', src, 'show', ref]))
+            files[unit] = old
+    else:
+        for n in ('fpsgo.c', 'frame_time.h'):
+            files[n] = vendor / 'drivers/misc/transsion/fpsgo' / n
+        names.add('fpsgo')
+    if mode == 'fps-test':
+        files['fps_test.c'] = HERE / 'ports/fps_test.c'
+        names.add('fps_test')
+    return files, FPS_PROVIDERS, names
 
 
 def functions(path):
@@ -65,5 +83,10 @@ def verify(bundle, out, mode):
         raise ValueError('FPSGO provider ABI mismatch')
     if mode == 'fps-base' and (original != new or actual != base or functions(before) != functions(after)):
         raise ValueError('FPSGO baseline configuration drift')
+    if mode != 'fps-base':
+        if new.keys() - original.keys() != {'x6833b_frame_register', 'x6833b_frame_unregister'}:
+            raise ValueError('unexpected FPSGO extension')
+        if REPORT['read_module'](out / 'fpsgo.ko').depends != ('mtk_fpsgo_v3',):
+            raise ValueError('wrong frame timing provider')
     return {'reference': ORIGINAL, 'rules': RULES, 'ddk': digest(out / 'ddk.mk'),
             'exports': len(new), 'imports': len(actual)}
