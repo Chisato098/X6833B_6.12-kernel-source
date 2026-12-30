@@ -277,20 +277,12 @@ static int parse_dts_i2c_addr(struct aw_haptic *aw_haptic, struct device *dev,
 
 static void hw_reset(struct aw_haptic *aw_haptic)
 {
-	//aw_info("enter");
-	if (aw_haptic && aw_haptic->reset_gpiod) {
-        //aw_info("hw_reset : Set 1 ");
-		gpiod_set_raw_value_cansleep(aw_haptic->reset_gpiod, 0);
-		usleep_range(2000, 3000);
-        //aw_info("hw_reset : Set 0");
-		gpiod_set_raw_value_cansleep(aw_haptic->reset_gpiod, 1);
-		usleep_range(2000, 3000);
-		gpiod_set_raw_value_cansleep(aw_haptic->reset_gpiod, 0);
-        //aw_info("hw_reset : Set 1 ");
-		usleep_range(8000, 8500);
-	} else {
-		aw_err("failed");
-	}
+	/* X6833B V908 aw_i2c_probe+0x2dc: active-low reset, then settle. */
+	gpiod_set_raw_value_cansleep(aw_haptic->reset_gpiod, 0);
+	usleep_range(1000, 2000);
+	gpiod_set_raw_value_cansleep(aw_haptic->reset_gpiod, 1);
+	usleep_range(8000, 8500);
+
 }
 
 static int sw_reset(struct aw_haptic *aw_haptic)
@@ -857,7 +849,15 @@ static int ram_config(struct aw_haptic *aw_haptic, int duration)
 		aw_haptic->activate_mode = AW_RAM_MODE;
 	} else if ((duration >= aw_haptic->info.duration_time[0]) &&
 		(duration < aw_haptic->info.duration_time[1])) {
-		wavseq = 2;
+		/* X6833B AW8622X: waveform 2 is five zero samples.
+		 * Use the adjacent one-shot click for this RAM image only.
+		 */
+		if (aw_haptic->ram.check_sum == 0x764c &&
+		    aw_haptic->ram.base_addr == 0x800 &&
+		    aw_haptic->ram.len == 765 && aw_haptic->ram.ram_num == 5)
+			wavseq = 1;
+		else
+			wavseq = 2;
 		aw_haptic->activate_mode = AW_RAM_MODE;
 	} else if ((duration >= aw_haptic->info.duration_time[1]) &&
 		(duration < aw_haptic->info.duration_time[2])) {
@@ -2921,7 +2921,8 @@ static void ram_work_routine(struct work_struct *work)
 
 static void ram_work_init(struct aw_haptic *aw_haptic)
 {
-	int ram_timer_val = AW_RAM_WORK_DELAY_INTERVAL;
+	int ram_timer_val = aw_haptic->info.f0_pre == 2350 ?
+		4000 : AW_RAM_WORK_DELAY_INTERVAL;
 
 	schedule_delayed_work(&aw_haptic->ram_work,
 			      msecs_to_jiffies(ram_timer_val));
@@ -3361,9 +3362,62 @@ static int __maybe_unused input_config(struct aw_haptic *aw_haptic,
 	return 0;
 }
 
+/* OrangeFox requests short pulses through the legacy timed_output ABI. */
+static ssize_t enable_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct aw_haptic *aw = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%lld\n", max_t(s64, 0, ktime_to_ms(hrtimer_get_remaining(&aw->timer))));
+}
+
+static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t count)
+{
+	struct aw_haptic *aw = dev_get_drvdata(dev);
+	unsigned int ms;
+	int ret = kstrtouint(buf, 10, &ms);
+
+	if (ret)
+		return ret;
+	if (READ_ONCE(aw->stopping))
+		return -ENODEV;
+	mutex_lock(&aw->lock);
+	if (ms && (!aw->ram_init || aw->ram.ram_num < 3)) {
+		mutex_unlock(&aw->lock);
+		return -EAGAIN;
+	}
+	/* Only one-shot RAM waveforms; never loop for recovery feedback. */
+	hrtimer_cancel(&aw->timer);
+	aw->duration = min3(ms, 80U, aw->info.duration_time[2] - 1U);
+	aw->state = !!ms;
+	aw->activate_mode = AW_RAM_MODE;
+	mutex_unlock(&aw->lock);
+	schedule_work(&aw->vibrator_work);
+	return count;
+}
+static DEVICE_ATTR_RW(enable);
+static struct attribute *fox_attrs[] = { &dev_attr_enable.attr, NULL };
+ATTRIBUTE_GROUPS(fox);
+
+static void fox_register(struct aw_haptic *aw)
+{
+	aw->fox_class = class_create("timed_output");
+	if (IS_ERR(aw->fox_class)) {
+		dev_warn(aw->dev, "timed_output class: %ld\n", PTR_ERR(aw->fox_class));
+		return;
+	}
+	aw->fox_dev = device_create_with_groups(aw->fox_class, aw->dev, 0, aw, fox_groups, "vibrator");
+	if (IS_ERR(aw->fox_dev))
+		dev_warn(aw->dev, "timed_output vibrator: %ld\n", PTR_ERR(aw->fox_dev));
+}
+
 static void aw_stop(struct aw_haptic *aw_haptic)
 {
 	WRITE_ONCE(aw_haptic->stopping, true);
+	if (!IS_ERR_OR_NULL(aw_haptic->fox_dev))
+		device_unregister(aw_haptic->fox_dev);
+	if (!IS_ERR_OR_NULL(aw_haptic->fox_class))
+		class_destroy(aw_haptic->fox_class);
 	/* Remove userspace producers before draining work and releasing GPIO/I2C
 	 * devres. kernfs removal waits for callbacks which are already active. */
 	if (aw_haptic->chip_groups_added)
@@ -3418,7 +3472,7 @@ static int aw_i2c_probe(struct i2c_client *i2c)
 		return ret;
 	ret = parse_chipid(aw_haptic);
 	if (ret)
-		return ret;
+		return dev_err_probe(&i2c->dev, ret, "AW chip ID after reset\n");
 	ret = sw_reset(aw_haptic);
 	if (ret)
 		return ret;
@@ -3458,6 +3512,8 @@ static int aw_i2c_probe(struct i2c_client *i2c)
 	aw_haptic->chip_groups_added = true;
 	/* The imported upstream disabled its FF registration. Do not silently
 	 * enable that unfinished path and call it the stock input/streaming ABI. */
+	fox_register(aw_haptic);
+	dev_info(&i2c->dev, "AW8622X ready, requesting RAM firmware\n");
 	ram_work_init(aw_haptic);
 
 	return 0;

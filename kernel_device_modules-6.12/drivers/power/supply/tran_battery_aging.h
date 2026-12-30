@@ -9,7 +9,7 @@ struct module;
 
 /* Do not transplant the old charger's private struct or vendor property IDs.
  * A real policy/gauge owner supplies its measured values through this typed
- * interface, using the stock coulomb/qmax units. No source means -ENODEV.
+ * interface, using the stock CAR (0.1 mAh) and Qmax (mAh) units. No source means -ENODEV.
  */
 struct tran_aging_snapshot {
 	int qmax;

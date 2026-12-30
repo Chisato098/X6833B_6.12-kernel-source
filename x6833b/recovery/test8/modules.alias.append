@@ -1,0 +1,13 @@
+alias of:N*T*Crichtek,rt9470 rt9471
+alias of:N*T*Crichtek,rt9470C* rt9471
+alias of:N*T*Crichtek,rt9471 rt9471
+alias of:N*T*Crichtek,rt9471C* rt9471
+alias of:N*T*Crichtek,swchg rt9471
+alias of:N*T*Crichtek,swchgC* rt9471
+alias i2c:rt9470 rt9471
+alias i2c:rt9471 rt9471
+alias i2c:haptic_nv aw862xx_haptic
+alias of:N*T*Ctranssion,x6833b-expand-key tran_expand_key
+alias of:N*T*Ctranssion,x6833b-expand-keyC* tran_expand_key
+alias of:N*T*Cmediatek,gpueb mtk_gpueb
+alias of:N*T*Cmediatek,gpuebC* mtk_gpueb

@@ -70,3 +70,17 @@ units and battery-ID selection, establish real counter ownership, event-driven
 plug accounting, supplier/control error and suspend/removal tests together
 with the other candidates, and physical current/voltage/temperature validation.
 No port status is promoted and no flash package follows from compilation.
+
+V908 gauge integration
+----------------------
+
+The isolated build-gauge-candidate.sh retains the LBAT service and adds
+CHARGE_COUNTER and CHARGE_FULL_DESIGN on mtk-gauge. The policy requires
+both. The battery manager's capacity estimate cannot measure discharge.
+The gauge reads the latched MT6358 CAR under ops_lock and uses the battery ID
+to select tran-q-diff. The power supply values are in uAh; the V908 estimator
+requires CAR in 0.1 mAh and Qmax in mAh. The stock PLUG_TIMES_show at 0x854
+calls saletoll_get_addtion_time; the new getter reports the committed plug
+count and propagates pending/errors. Actual V908 persistence is unconfirmed.
+The RAM aging test exercises the real estimator and controls without probing
+the PMIC. Physical calibration, gauge removal and supplier lifetime remain open.

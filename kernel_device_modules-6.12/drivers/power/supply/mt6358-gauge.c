@@ -2214,7 +2214,71 @@ static int get_ptim_current(struct mtk_gauge *gauge)
 	return dvalue;
 }
 
+#ifdef X6833B_TRAN_GAUGE_CANDIDATE
+#include "tran_gauge_sample.h"
+
+/* Only the isolated X6833B gauge build publishes this interface. Do not
+ * reuse the battery manager's capacity * qmax approximation for aging.
+ */
+static int tran_gauge_read(struct mtk_gauge *gauge,
+		enum power_supply_property prop, int *out)
+{
+	struct device_node *np = gauge->pdev->dev.of_node;
+	struct mtk_battery *gm = gauge->gm;
+	struct regmap *map = gauge->regmap;
+	unsigned int status, low, high, mah;
+	int ret, clear, idle, reset, id;
+
+	if (!gm || !map || !np)
+		return -ENODEV;
+	mutex_lock(&gauge->ops_lock);
+	id = READ_ONCE(gm->battery_id);
+	if (READ_ONCE(gm->disableGM30) || READ_ONCE(gm->bat_plug_out) || id < 0 || id > 3) {
+		ret = -ENODATA;
+		goto done;
+	}
+	if (prop == POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN) {
+		if (of_property_count_u32_elems(np, "tran-q-diff") != 4) {
+			ret = -EINVAL;
+			goto done;
+		}
+		ret = of_property_read_u32_index(np, "tran-q-diff", id, &mah);
+		if (!ret && (mah < 2 || mah > INT_MAX / 1000))
+			ret = -ERANGE;
+		if (!ret)
+			*out = mah * 1000;
+		goto done;
+	}
+	ret = regmap_update_bits(map, RG_FGADC_CON1, FG_SW_READ_PRE_MASK,
+				 FG_SW_READ_PRE_MASK);
+	if (!ret)
+		ret = regmap_read_poll_timeout(map, RG_FGADC_CON1, status,
+				status & FG_LATCHDATA_ST_MASK, 10, 10000);
+	if (!ret)
+		ret = regmap_read(map, RG_FGADC_CAR_CON0, &low);
+	if (!ret)
+		ret = regmap_read(map, RG_FGADC_CAR_CON1, &high);
+	clear = regmap_update_bits(map, RG_FGADC_CON1,
+			FG_SW_CLEAR_MASK | FG_SW_READ_PRE_MASK, FG_SW_CLEAR_MASK);
+	idle = regmap_read_poll_timeout(map, RG_FGADC_CON1, status,
+				!(status & FG_LATCHDATA_ST_MASK), 10, 10000);
+	reset = regmap_update_bits(map, RG_FGADC_CON1,
+			FG_SW_CLEAR_MASK | FG_SW_READ_PRE_MASK, 0);
+	ret = ret ?: clear ?: idle ?: reset;
+	if (!ret)
+		ret = tran_car_uah(low, high, gauge->hw_status.r_fg_value,
+				  gm->fg_cust_data.car_tune_value, out);
+done:
+	mutex_unlock(&gauge->ops_lock);
+	return ret;
+}
+#endif
+
 static enum power_supply_property gauge_properties[] = {
+#ifdef X6833B_TRAN_GAUGE_CANDIDATE
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+#endif
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
@@ -2236,6 +2300,11 @@ static int psy_gauge_get_property(struct power_supply *psy,
 	gm = gauge->gm;
 
 	switch (psp) {
+#ifdef X6833B_TRAN_GAUGE_CANDIDATE
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		return tran_gauge_read(gauge, psp, &val->intval);
+#endif
 	case POWER_SUPPLY_PROP_PRESENT:
 		/* store disableGM30 status to mtk-gauge psy for DLPT */
 		if (gauge == NULL || gauge->gm == NULL)

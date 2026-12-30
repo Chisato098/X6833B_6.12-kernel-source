@@ -4235,7 +4235,13 @@ static int mtk_charger_probe(struct platform_device *pdev)
 
 	/* 8 = KERNEL_POWER_OFF_CHARGING_BOOT */
 	/* 9 = LOW_POWER_OFF_CHARGING_BOOT */
-	if (info != NULL && info->bootmode != 8 && info->bootmode != 9)
+	/* X6833B recovery: RT9471 needs the input path to perform BC1.2.
+	 * Its driver keeps CHG_EN off until the port and safety checks pass.
+	 * Keep detach and runtime protection requests unchanged. */
+	if (info->bootmode == 2 && of_property_read_bool(pdev->dev.of_node,
+						     "infinix,rt9471-recovery-detect"))
+		dev_info(&pdev->dev, "recovery: keep RT9471 input available for BC1.2\n");
+	else if (info->bootmode != 8 && info->bootmode != 9)
 		mtk_charger_force_disable_power_path(info, CHG1_SETTING, true);
 
 	kthread_run(charger_routine_thread, info, "charger_thread");

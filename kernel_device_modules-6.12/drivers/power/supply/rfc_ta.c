@@ -538,11 +538,18 @@ static int rfc_resume(struct device *dev)
 static DEFINE_SIMPLE_DEV_PM_OPS(rfc_pm, rfc_suspend, rfc_resume);
 
 static const struct of_device_id rfc_match[] = {
-	{ .compatible = "transsion,x6833b-rfc-ta" }, { },
+	{ .compatible = "transsion,x6833b-rfc-ta" },
+	{ .compatible = "richtek,rfc_ta" }, { },
 };
 MODULE_DEVICE_TABLE(of, rfc_match);
 
+static const struct i2c_device_id rfc_ids[] = {
+	{ "rfc_ta", 0 }, { },
+};
+MODULE_DEVICE_TABLE(i2c, rfc_ids);
+
 static struct i2c_driver rfc_driver = {
+	.id_table = rfc_ids,
 	.probe = rfc_probe, .remove = rfc_stop, .shutdown = rfc_stop,
 	.driver = { .name = "rfc_ta", .of_match_table = rfc_match, .pm = pm_sleep_ptr(&rfc_pm) },
 };

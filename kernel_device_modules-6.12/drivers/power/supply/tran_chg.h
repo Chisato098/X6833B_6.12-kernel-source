@@ -7,7 +7,7 @@
 struct charger_device;
 
 /* New typed 6.12 policy interface, never a 5.10 mtk_charger overlay. Currents
- * are uA, voltage uV, temperature degrees C; coulomb/qmax use 0.1mAh units.
+ * are uA, voltage uV, temperature degrees C; CAR in 0.1 mAh, Qmax in mAh.
  */
 struct tran_charge_state {
 	int soc, temperature, pcb_temperature, voltage_uv, current_ua;

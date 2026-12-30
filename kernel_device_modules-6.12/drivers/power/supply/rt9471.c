@@ -101,6 +101,8 @@ struct rt9471_chip {
 	unsigned int revision;
 	unsigned int generation;
 	unsigned int retries;
+	unsigned int bc12_checks;
+	bool recovery_usb;
 	unsigned int pending;
 	int irq;
 	enum power_supply_usb_type usb_type;
@@ -136,6 +138,12 @@ static int rt9471_write_value(struct rt9471_chip *chip, enum rt9471_fields id, u
 	const struct linear_range *r = &rt9471_ranges[id];
 	unsigned int sel;
 
+	if (chip->recovery_usb) {
+		if (id == F_CC || id == F_IAICR)
+			val = min(val, 500000U);
+		if (id == F_CV)
+			val = min(val, 4200000U);
+	}
 	if (!r->step || val < r->min)
 		return -ERANGE;
 	/* The last AICR code is 3.2 A. Do not round a smaller request up. */
@@ -373,10 +381,13 @@ static int rt9471_attach(struct rt9471_chip *chip, unsigned int type)
 		return ret;
 	chip->online = true;
 	chip->retries = 0;
+	chip->bc12_checks = 0;
 	mod_delayed_work(system_wq, &chip->bc12_work, 0);
 	rt9471_notify(chip);
 	return 0;
 }
+
+static int rt9471_port_done(struct rt9471_chip *chip);
 
 static void rt9471_bc12_work(struct work_struct *work)
 {
@@ -390,6 +401,19 @@ static void rt9471_bc12_work(struct work_struct *work)
 	if (!chip->ready || !chip->online || chip->blocked || chip->otg || chip->faulted ||
 	    chip->usb_type != POWER_SUPPLY_USB_TYPE_UNKNOWN)
 		return;
+	/* An IRQ may be missed while USB switches from gadget to detection. */
+	if (chip->recovery_usb && chip->phy_charging) {
+		ret = rt9471_port_done(chip);
+		if (!chip->phy_charging || chip->usb_type != POWER_SUPPLY_USB_TYPE_UNKNOWN)
+			return;
+		if (!ret && ++chip->bc12_checks < 10) {
+			mod_delayed_work(system_wq, &chip->bc12_work, msecs_to_jiffies(200));
+			return;
+		}
+		dev_warn(chip->dev, "BC1.2 incomplete, releasing USB: %d\n", ret);
+		rt9471_release_usb(chip);
+		return;
+	}
 	usb = of_parse_phandle(chip->dev->of_node, "usb", 0);
 	blocked = of_property_read_bool(usb, "cdp-block");
 	of_node_put(usb);
@@ -403,6 +427,10 @@ static void rt9471_bc12_work(struct work_struct *work)
 	ret = rt9471_phy(chip, true);
 	if (!ret)
 		ret = rt9471_bc12(chip, true);
+	if (!ret && chip->recovery_usb) {
+		dev_info(chip->dev, "BC1.2 started\n");
+		mod_delayed_work(system_wq, &chip->bc12_work, msecs_to_jiffies(200));
+	}
 	if (ret) {
 		rt9471_release_usb(chip);
 		dev_err(chip->dev, "BC1.2 start failed: %d\n", ret);
@@ -424,6 +452,8 @@ static int rt9471_port_done(struct rt9471_chip *chip)
 	ret = field_get(chip, F_PORT_STAT, &port);
 	if (ret)
 		return ret;
+	if (chip->recovery_usb)
+		dev_info(chip->dev, "BC1.2 stat=%02x port=%u\n", stat, port);
 	switch (port) {
 	case RT9471_PORTSTAT_SDP:
 		usb = POWER_SUPPLY_USB_TYPE_SDP;
@@ -699,6 +729,8 @@ static int rt9471_enable_charging(struct charger_device *dev, bool en)
 	}
 	if (!chip->online || chip->otg || chip->blocked || chip->ffc_done || chip->faulted)
 		return -EPERM;
+	if (chip->recovery_usb && chip->usb_type == POWER_SUPPLY_USB_TYPE_UNKNOWN)
+		return -ENOLINK;
 	ret = rt9471_check_bus(chip);
 	if (ret)
 		return ret;
@@ -709,7 +741,7 @@ static int rt9471_enable_charging(struct charger_device *dev, bool en)
 	if (ret || !stat)
 		return ret ?: -EPERM;
 	ret = rt9471_read_value(chip, F_CV, &stat);
-	if (ret || stat > RT9471_CV_LIMIT)
+	if (ret || stat > (chip->recovery_usb ? 4200000 : RT9471_CV_LIMIT))
 		return ret ?: -ERANGE;
 	ret = field_set(chip, F_WDT, 1);
 	if (!ret)
@@ -1556,7 +1588,13 @@ static int rt9471_init_hw(struct rt9471_chip *chip)
 		return ret;
 	/* No register reset: the IC's reset default can enable the charge path. */
 	for (i = 0; i < ARRAY_SIZE(init); i++) {
-		ret = field_set(chip, init[i].id, init[i].sel);
+		unsigned int sel = init[i].sel;
+
+		if (chip->recovery_usb && init[i].id == F_CV)
+			sel = 30;
+		if (chip->recovery_usb && init[i].id == F_CC)
+			sel = 10;
+		ret = field_set(chip, init[i].id, sel);
 		if (ret)
 			return ret;
 	}
@@ -1565,7 +1603,8 @@ static int rt9471_init_hw(struct rt9471_chip *chip)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(init); i++) {
 		ret = field_get(chip, init[i].id, &val);
-		if (ret || val != init[i].sel)
+		if (ret || val != (chip->recovery_usb && init[i].id == F_CV ? 30 :
+				   chip->recovery_usb && init[i].id == F_CC ? 10 : init[i].sel))
 			return ret ?: -EIO;
 	}
 	ret = rt9471_hidden_begin(chip);
@@ -1595,8 +1634,27 @@ static ssize_t shipping_mode_store(struct device *dev, struct device_attribute *
 }
 static DEVICE_ATTR_WO(shipping_mode);
 
+static ssize_t recovery_status_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct rt9471_chip *chip = dev_get_drvdata(dev);
+	u8 regs[20];
+	int ret;
+
+	guard(mutex)(&chip->lock);
+	if (!chip->ready || !chip->recovery_usb)
+		return -ENODEV;
+	/* 00..13 are configuration/status. Never consume the IRQ registers. */
+	ret = regmap_bulk_read(chip->map, 0, regs, sizeof(regs));
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "online=%d blocked=%d fault=%d phy=%d usb=%u regs00-13=%20ph\n",
+		chip->online, chip->blocked, chip->faulted, chip->phy_charging, chip->usb_type, regs);
+}
+static DEVICE_ATTR_RO(recovery_status);
+
 static struct attribute *rt9471_attrs[] = {
 	&dev_attr_shipping_mode.attr,
+	&dev_attr_recovery_status.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(rt9471);
@@ -1654,6 +1712,7 @@ static int rt9471_probe(struct i2c_client *client)
 	if (!chip)
 		return -ENOMEM;
 	chip->dev = dev;
+	chip->recovery_usb = of_property_read_bool(dev->of_node, "infinix,recovery-usb");
 	chip->client = client;
 	chip->irq = client->irq;
 	mutex_init(&chip->lock);

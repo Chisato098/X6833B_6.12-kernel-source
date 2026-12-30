@@ -29,6 +29,8 @@ static int transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int count)
 	unsigned int i;
 
 	transactions++;
+	if (!gpio_level) /* Reset held low: the stock part does not ACK. */
+		return -EREMOTEIO;
 	if (scenario == 5 || ((scenario == 9 || scenario == 10) && msgs[0].addr == 0x5a))
 		return -EREMOTEIO;
 	if (count == 2 && msgs[0].len == 1 && (msgs[1].flags & I2C_M_RD)) {

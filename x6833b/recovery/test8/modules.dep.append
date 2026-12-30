@@ -1,0 +1,20 @@
+/lib/modules/rt9471.ko: /lib/modules/charger_class.ko
+/lib/modules/aw862xx_haptic.ko:
+/lib/modules/fair.ko:
+/lib/modules/fs3xxx_haptic.ko:
+/lib/modules/meta.ko:
+/lib/modules/mtk-mmc-autok.ko:
+/lib/modules/mtk_gpueb.ko: /lib/modules/mtk_tinysys_ipi.ko /lib/modules/mtk-mbox.ko
+/lib/modules/tran_fastcharge_voltage.ko: /lib/modules/charger_class.ko
+/lib/modules/rfc_ta.ko: /lib/modules/charger_class.ko /lib/modules/prop_ta_class.ko
+/lib/modules/usb_switch.ko: /lib/modules/charger_class.ko /lib/modules/rfc_ta.ko
+/lib/modules/tran_battery_aging.ko:
+/lib/modules/tran_chg.ko: /lib/modules/charger_class.ko /lib/modules/tran_battery_aging.ko
+/lib/modules/tran_auto_test.ko: /lib/modules/tran_chg.ko /lib/modules/charger_class.ko /lib/modules/adapter_class.ko
+/lib/modules/mtk_tran_hvdcp20.ko: /lib/modules/charger_class.ko /lib/modules/tran_fastcharge_voltage.ko /lib/modules/mtk_charger_algorithm_class.ko /lib/modules/usb_switch.ko /lib/modules/tran_chg.ko /lib/modules/tran_auto_test.ko
+/lib/modules/mtk_tran_tc30.ko: /lib/modules/charger_class.ko /lib/modules/tran_fastcharge_voltage.ko /lib/modules/mtk_charger_algorithm_class.ko /lib/modules/usb_switch.ko /lib/modules/tran_chg.ko /lib/modules/tran_auto_test.ko
+/lib/modules/pca_rfc_ta.ko: /lib/modules/prop_ta_class.ko /lib/modules/adapter_class.ko
+/lib/modules/spmi-mtk-pmif.ko:
+/lib/modules/tran_expand_key.ko: /lib/modules/transsion_tranlog.ko /lib/modules/mrdump.ko
+/lib/modules/tran_fp.ko: /lib/modules/mtk_disp_notify.ko
+/lib/modules/tran_otg.ko: /lib/modules/usb_switch.ko /lib/modules/tran_chg.ko /lib/modules/charger_class.ko /lib/modules/adapter_class.ko

@@ -98,7 +98,7 @@ def plan(src):
             headers=[power / 'tran_battery_aging.h'],
             integration_pending=['Real charger/gauge must register the typed snapshot provider; no fake qmax/plug data.']),
         'tran_chg.ko': dict(sources=[power / 'tran_chg.c'],
-            headers=[power / n for n in ('tran_chg.h', 'tran_charge_account.h', 'tran_battery_aging.h', 'charger_class.h', 'charger_transsion.h')],
+            headers=[power / n for n in ('tran_chg.h', 'tran_charge_account.h', 'tran_gauge_sample.h', 'tran_battery_aging.h', 'charger_class.h', 'charger_transsion.h')],
             providers=['charger_class.ko'], candidate_providers=['tran_battery_aging.ko'],
             integration_pending=['Requires calibrated JEITA/PCB properties, real thermal/gauge providers and owned persistent plug counter; no production DT changes.']),
         'tran_auto_test.ko': dict(sources=[power / 'tran_auto_test.c'],

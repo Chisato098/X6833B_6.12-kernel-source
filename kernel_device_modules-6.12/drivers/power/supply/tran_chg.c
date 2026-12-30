@@ -20,11 +20,12 @@
 #include "tran_chg.h"
 #include "tran_battery_aging.h"
 #include "tran_charge_account.h"
+#include "tran_gauge_sample.h"
 
 struct tran_charge {
 	struct device *dev;
 	struct charger_device *primary;
-	struct power_supply *battery, *charger;
+	struct power_supply *battery, *charger, *gauge;
 	struct iio_channel *pcb;
 	struct nvmem_cell *plug_cell;
 	struct delayed_work account_work;
@@ -33,7 +34,7 @@ struct tran_charge {
 	struct tran_pcb_curve curves[3];
 	struct tran_plug_counter plugs;
 	u32 max_delta, factory_limit;
-	int bootmode, additional_time, accounting_error;
+	int bootmode, accounting_error;
 	s64 total_fg;
 	int last_fg;
 	bool have_fg, stop, otg, capacity_hold, ready, stopping, controls_attempted;
@@ -45,6 +46,17 @@ int g_tran_qmax, monkey_flag, tran_is_aging_mode;
 EXPORT_SYMBOL(g_tran_qmax);
 EXPORT_SYMBOL(monkey_flag);
 EXPORT_SYMBOL(tran_is_aging_mode);
+
+static bool gauge_supports(const struct power_supply_desc *desc,
+			   enum power_supply_property prop)
+{
+	size_t i;
+
+	for (i = 0; i < desc->num_properties; i++)
+		if (desc->properties[i] == prop)
+			return true;
+	return false;
+}
 
 static int psy_value(struct power_supply *psy, enum power_supply_property prop, int *value)
 {
@@ -71,8 +83,8 @@ static int read_state(struct tran_charge *p, struct tran_charge_state *out)
 	if (!ret) ret = psy_value(p->battery, POWER_SUPPLY_PROP_TEMP, &temp);
 	if (!ret) ret = psy_value(p->battery, POWER_SUPPLY_PROP_VOLTAGE_NOW, &s.voltage_uv);
 	if (!ret) ret = psy_value(p->battery, POWER_SUPPLY_PROP_CURRENT_NOW, &s.current_ua);
-	if (!ret) ret = psy_value(p->battery, POWER_SUPPLY_PROP_CHARGE_COUNTER, &s.fg);
-	if (!ret) ret = psy_value(p->battery, POWER_SUPPLY_PROP_CHARGE_FULL, &full);
+	if (!ret) ret = psy_value(p->gauge, POWER_SUPPLY_PROP_CHARGE_COUNTER, &s.fg);
+	if (!ret) ret = psy_value(p->gauge, POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN, &full);
 	if (!ret) ret = psy_value(p->charger, POWER_SUPPLY_PROP_ONLINE, &online);
 	if (!ret) ret = psy_value(p->charger, POWER_SUPPLY_PROP_USB_TYPE, &usb);
 	if (!ret) {
@@ -84,14 +96,15 @@ static int read_state(struct tran_charge *p, struct tran_charge_state *out)
 	}
 	if (ret)
 		return ret < 0 ? ret : -EIO;
-	if (s.soc < 0 || s.soc > 100 || temp < -600 || temp > 1200 || full < 100 ||
+	if (s.soc < 0 || s.soc > 100 || temp < -600 || temp > 1200 ||
 	    s.voltage_uv <= 0 || online < 0 || online > 1 || pcb < -60000 || pcb > 160000)
 		return -ERANGE;
 	s.temperature = temp / 10;
 	s.temperature_decicelsius = temp;
 	s.pcb_temperature = pcb / 1000;
-	s.qmax = full / 100;
-	s.fg /= 100;
+	ret = tran_gauge_units(full, s.fg, &s.qmax, &s.fg);
+	if (ret)
+		return ret;
 	s.online = !!online;
 	s.dcp = usb == POWER_SUPPLY_USB_TYPE_DCP;
 	s.otg_active = p->otg;
@@ -311,7 +324,12 @@ int saletoll_get_addtion_time(void)
 {
 	int time;
 	mutex_lock(&policy_lock);
-	time = policy && policy->ready ? policy->additional_time : -ENODEV;
+	if (!policy || !policy->ready || policy->stopping)
+		time = -ENODEV;
+	else if (policy->accounting_error || policy->plugs.pending)
+		time = policy->accounting_error ?: -EAGAIN;
+	else
+		time = policy->plugs.committed;
 	mutex_unlock(&policy_lock);
 	return time;
 }
@@ -405,7 +423,29 @@ static ssize_t policy_state_show(struct device *dev, struct device_attribute *at
 		s.soc, s.temperature, s.pcb_temperature, s.qmax, s.fg, s.plug_times, s.online, s.otg_active);
 }
 static DEVICE_ATTR_RO(policy_state);
-static struct attribute *policy_attrs[] = { &dev_attr_policy_state.attr, NULL };
+static ssize_t gauge_field_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct tran_charge *p = dev_get_drvdata(dev);
+	bool full = !strcmp(attr->attr.name, "BATTERY_QMAX");
+	int ret, value;
+
+	mutex_lock(&policy_lock);
+	ret = !p->ready || p->stopping ? -ESHUTDOWN :
+		psy_value(p->gauge, full ? POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN :
+			  POWER_SUPPLY_PROP_CHARGE_COUNTER, &value);
+	mutex_unlock(&policy_lock);
+	if (ret)
+		return ret;
+	if (full ? (value < 2000 || value % 1000) : value % 100)
+		return -ERANGE;
+	return sysfs_emit(buf, "%d\n", value / (full ? 1000 : 100));
+}
+static DEVICE_ATTR(BATTERY_QMAX, 0444, gauge_field_show, NULL);
+static DEVICE_ATTR(fg_coulomb, 0444, gauge_field_show, NULL);
+static struct attribute *policy_attrs[] = {
+	&dev_attr_policy_state.attr, &dev_attr_BATTERY_QMAX.attr,
+	&dev_attr_fg_coulomb.attr, NULL,
+};
 ATTRIBUTE_GROUPS(policy);
 
 static void put_supply(void *data) { power_supply_put(data); }
@@ -489,6 +529,15 @@ static int charge_probe(struct platform_device *pdev)
 	if (!p->primary) return -EPROBE_DEFER;
 	ret = devm_add_action_or_reset(&pdev->dev, put_primary, p->primary);
 	if (ret) return ret;
+	p->gauge = power_supply_get_by_name("mtk-gauge");
+	if (!p->gauge)
+		return -EPROBE_DEFER;
+	ret = devm_add_action_or_reset(&pdev->dev, put_supply, p->gauge);
+	if (ret)
+		return ret;
+	if (!gauge_supports(p->gauge->desc, POWER_SUPPLY_PROP_CHARGE_COUNTER) ||
+	    !gauge_supports(p->gauge->desc, POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN))
+		return -EOPNOTSUPP;
 	p->battery = power_supply_get_by_name("battery");
 	if (!p->battery) return -EPROBE_DEFER;
 	ret = devm_add_action_or_reset(&pdev->dev, put_supply, p->battery);
@@ -538,7 +587,10 @@ static void charge_remove(struct platform_device *pdev)
 	devm_remove_action(&pdev->dev, charge_stop, p);
 	charge_stop(p);
 }
-static const struct of_device_id charge_match[] = { { .compatible = "transsion,x6833b-charge-policy" }, { } };
+static const struct of_device_id charge_match[] = {
+	{ .compatible = "transsion,x6833b-charge-policy" },
+	{ .compatible = "tran,chg_fun" }, { },
+};
 MODULE_DEVICE_TABLE(of, charge_match);
 static struct platform_driver charge_driver = { .probe = charge_probe, .remove = charge_remove,
 	.driver = { .name = "tran_chg", .of_match_table = charge_match, .dev_groups = policy_groups } };
