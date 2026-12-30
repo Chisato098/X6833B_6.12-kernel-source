@@ -200,6 +200,8 @@ def extend(pair_dir, build_dir, dest):
     """Copy the matched input set and locally built modules into a new bundle."""
     meta = json.loads((pair_dir / 'pair.json').read_text())
     sources = json.loads((build_dir / 'build.json').read_text())
+    require('drm' not in sources and 'x6833b_drm_test.ko' not in sources['modules'],
+            'DRM lab builds cannot be staged into the TEST9 pair')
     require(not dest.exists() and not dest.is_symlink(), 'use a new bundle directory')
     require(meta['image'] == sources['image'] == IMAGE_SHA and meta['base_btf'] == sources['base_btf']
             and meta['symvers'] == sources['kernel_symvers'] == SYM_SHA,

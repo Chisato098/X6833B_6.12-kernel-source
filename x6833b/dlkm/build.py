@@ -106,10 +106,16 @@ def build(args):
         if args.vcu == 'guest':
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
-    if len({f.name for f in inputs}) != len(inputs):
-        raise ValueError('duplicate source name')
-    for f in inputs:
-        shutil.copyfile(f, out / f.name)
+    if args.drm:
+        import drm_lab
+        sources, providers, expected = drm_lab.prepare(src, out, args.drm)
+    else:
+        if len({f.name for f in inputs}) != len(inputs):
+            raise ValueError('duplicate source name')
+        sources = {f.name: f for f in inputs}
+    for rel, f in sources.items():
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, out / rel)
     lines = []
     for name in providers:
         p = bundle / 'modules' / (name + '.ko')
@@ -136,6 +142,8 @@ def build(args):
         cmd.append(f'gendwarfksyms={args.gendwarfksyms.resolve()} --stable')
     if args.vcu:
         cmd.append('X6833B_VCU=' + args.vcu)
+    if args.drm:
+        cmd.append('X6833B_DRM=' + args.drm)
     subprocess.run(cmd + ['modules'], env=env, check=True)
     modules = [out / (Path(l).stem + '.ko') for l in (out / 'modules.order').read_text().splitlines()]
     if {m.stem for m in modules} != expected or len(modules) != len(expected):
@@ -158,7 +166,7 @@ def build(args):
         if bad or b'vermagic=' + release.encode() + b' ' not in m.read_bytes():
             raise ValueError(f'{m.name} target ABI mismatch {bad}')
         print(f'{m.name} {len(imports)} imports, {len(exports)} exports')
-    report = {'release': release, 'sources': {f.name: digest(f) for f in inputs},
+    report = {'release': release, 'sources': {rel: digest(f) for rel, f in sources.items()},
               'providers': {n: digest(bundle / 'modules' / (n + '.ko')) for n in providers},
               'modules': {m.name: digest(m) for m in modules},
               'image': hashlib.sha256(image).hexdigest(), 'base_btf': digest(base / 'vmlinux'),
@@ -171,6 +179,11 @@ def build(args):
         report['reference'] = digest(reference)
         if module_export_records(out / 'mtk-vcu.ko') != module_export_records(reference):
             raise ValueError('VCU exports changed; review the board configuration and headers')
+    if args.drm:
+        report['drm'] = args.drm
+        if args.drm != 'guest':
+            report['contract'] = drm_lab.verify_build(bundle, out, args.drm)
+            report['sources']['ddk.mk'] = digest(out / 'ddk.mk')
     (out / 'build.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
@@ -183,5 +196,7 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile the seven board additions')
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
+    mode.add_argument('--drm', choices=('base', 'target', 'guest'),
+                      help='isolated DRM reference, MT6789 translator or virtual DRM fixture')
     parser.add_argument('--gendwarfksyms', type=Path, help='path to stable gendwarfksyms executable')
     build(parser.parse_args())

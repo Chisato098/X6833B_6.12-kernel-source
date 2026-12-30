@@ -1,4 +1,4 @@
-# X6833B vendor_dlkm: LAYAR1 and TEST2 RAM
+# X6833B vendor_dlkm: LAYAR2 and TEST2 RAM
 
 Target: `6.12.121-android16-7-4k-x6833b-bsp`, build ID
 `79ccd7a1bd7024a859a16a5a68693f6c9b298723`, OrangeFox TEST9, slot `_a`.
@@ -6,16 +6,18 @@ Target: `6.12.121-android16-7-4k-x6833b-bsp`, build ID
 recovery and collect evidence before rebooting. Neither package installs an
 Android fix. Both have Indonesian instructions:
 
-1. [LAYAR1](https://gofile.io/d/0J30uNxv), 7,692 bytes — [instructions](screen/BACA-DULU.txt).
+1. [LAYAR2](https://gofile.io/d/XOBHgFr3), 9,806 bytes — [instructions](screen/BACA-DULU.txt).
    From an authorized PC in the extracted folder, use
-   `adb shell -T sh -s < layar.sh > layar.txt` in cmd.exe or a POSIX shell.
+   `adb shell -T sh -s < layar2.sh > layar2.txt` in cmd.exe or a POSIX shell.
    Review the filtered report before sharing it. This ZIP contains no image.
+   Keep `layar.txt` if you ran [LAYAR1](https://gofile.io/d/0J30uNxv) earlier.
 2. [DLKM TEST2 RAM](https://gofile.io/d/ujozOOZY), 9,310,753 bytes — [instructions](device/BACA-DULU.txt).
    Run `python3 uji.py` or `py -3 uji.py` in a separate directory only after
    collecting the first report. The default filesystem test loads no modules.
 
 | SHA-256 | Value |
 | --- | --- |
+| LAYAR2 ZIP | `7c83497cdd1482e917f937eb1677f844b54f5aa17c284cfa0e265a68040a5792` |
 | LAYAR1 ZIP | `712947237391cfa8ed89ead7d07735bd07cc3acf0e76fadfd1a588a46be88e29` |
 | TEST2 RAM ZIP | `b1657af071ce848acdbae1cc549f9bc6531aeed4c892fc152d19bc4243c834f1` |
 | TEST2 uncompressed RAM image | `784a179826bbbc0e11e5f71d221f1f307a41d1c0ceb31d0eca1418af43aea3cf` |
@@ -32,12 +34,49 @@ on `brightness` (55.015 s) and the SCP timeout report (58.081 s) occur during
 shutdown. The record does not establish what failed earlier or which late
 image was installed. No change to the reboot policy, SELinux or AVB is made.
 
-LAYAR1 compares the installed partition hash and resolver, checks backlight
+LAYAR2 compares the installed partition hash and resolver, checks backlight
 paths, and filters pstore on the device. After TEST9 confirms the ROM, it can
 inspect selected EROFS files on existing mappings using private read-only
 mounts. Missing evidence is reported. The diskless test uses the exact TEST9
 shell tools and TEST1 image, synthetic ROM files, console and Android pmsg
 records. It checks the map, slot, ROM, filtering and mount cleanup.
+
+The `abi_hint` lines report selected ioctl constants in ARM32 or ARM64 vendor
+files. The detector recognizes aligned literals and nearby MOVW/MOVT or
+MOVZ/MOVK pairs in the same register. It reads up to 8 MiB per file, 24 MiB
+in total and 20 files. A match may be unused data. Indirect calls, other
+instruction sequences and files outside those limits can be missed. Read the
+preceding `abi_file` for the bitness: 168 bytes may mean a stock ARM64 layer
+request or a BSP compat request. No vendor ELF is executed by the diagnostic.
+
+## Display experiment (QEMU only)
+
+The 5.10 `mediatek-drm.ko` has 62 ioctl descriptors and the 6.12 version has
+47. Of the 29 shared slots, five use different sizes. `drm_lab.py` resolves
+the ELF names and checks the layouts against the two original objects.
+
+| Request | Stock / BSP ARM64 bytes | Lab handling |
+| --- | --- | --- |
+| `MTK_LAYERING_RULE` | 168 / 368 | Translate request, layer arrays (60 / 72 bytes) and results. |
+| `MTK_GET_PANELS_INFO` | 32 / 48 | Count and fill IDs and 64-byte names using kernel-owned buffers. |
+| `MTK_GET_SESSION_INFO` | 16 / 68 | Use the DRM core's zero extension and bounded copyback. |
+| `MTK_GET_CHIST` | 7268 / 7276 | Same prefix handling. |
+| `MTK_MML_GEM_SUBMIT` | 544 / 720 | Reject the old submission. Primary MML is off in the checked DT. |
+
+The normal build does not select `X6833B_DRM_LEGACY`. The isolated target
+keeps all 110 exports, 26 dependencies and the 47 BSP descriptors and flags.
+It adds one versioned import, `drm_ioctl_kernel`, to apply the device and
+access checks before reading legacy pointers. The 33 stock-only commands
+remain outside the experiment. No old MML buffer is dereferenced.
+
+The guest uses the same converter with Linux DRM and virtual panel/layer
+callbacks. The eight tests run from ARM32 and ARM64 clients with guard pages,
+including permission checks, sizes, invalid input, padding, pointers and
+copyback. The separate full-load simulation substitutes only the first-stage
+`lib/modules/mediatek-drm.ko` in a temporary initramfs and checks runtime BTF.
+The kernel and TEST2 payload are unchanged. The load results match TEST2,
+including the ten late failures. Neither test exercises the physical panel,
+firmware, Android compositor or backlight. No DRM trial belongs in TEST9.
 
 ## VCU compatibility
 
@@ -95,7 +134,7 @@ cross GCC, a static ARM64 BusyBox, QEMU virt and a built TF-A `PLAT=qemu`
 tree with `fiptool`. `$D` is the absolute path to this directory, `$P` is a
 new output path. `$VIRT` is a QEMU virt DTB with model `linux,dummy-virt`.
 `$TEST1_IMAGE` is the reference TEST1 image identified above, used as a test
-fixture for LAYAR1. Run the steps serially on a memory-constrained host.
+fixture for LAYAR2. Run the steps serially on a memory-constrained host.
 No firmware, kernel binaries, phone logs or uploaded files belong in Git.
 
 ```sh
@@ -124,7 +163,23 @@ python3 "$D/phone_guest.py" "$BOOT" "$TEST9" "$P" "$P/stage" "$P/TEST2" \
 python3 "$D/package.py" publish "$P/TEST2" "$P/phone.log" "$P/stage" "$P/load.log" "$P/X6833B-DLKM-TEST2-RAM.zip"
 python3 "$D/screen.py" exercise "$BOOT" "$TEST9" "$P" "$P/stage" "$TEST1_IMAGE" \
     "$P/virt" "$BUSYBOX" "$TOOLS/bin" "$P/screen.log"
-python3 "$D/screen.py" publish "$P/screen.log" "$P/X6833B-LAYAR1.zip"
+python3 "$D/screen.py" publish "$P/screen.log" "$P/X6833B-LAYAR2.zip"
+```
+
+For the separate display lab, `$STOCK_DRM` points to the original 5.10
+`mediatek-drm.ko` from vendor_boot. Use the same TEST9 inputs as above:
+
+```sh
+python3 "$D/drm_lab.py" "$STOCK_DRM" "$P/stage/vendor_boot/lib/modules/mediatek-drm.ko"
+for variant in base target guest; do
+    python3 "$D/build.py" "$GKI" "$P/baseline" "$P/drm-$variant" --llvm "$LLVM/bin" \
+        --tools "$TOOLS" --gendwarfksyms "$DWARF" --drm "$variant"
+done
+python3 "$D/drm_guest.py" "$P" "$P/baseline" "$P/drm-target" "$P/drm-guest" \
+    "$P/virt" "$LLVM/bin" "$BUSYBOX" "$P/drm-ioctls.log"
+python3 "$D/load.py" "$P/stage" "$P/wrapped/vendor_dlkm.img" "$P/full" "$P/virt" \
+    "$BUSYBOX" "$P/drm-load.log" --firmware "$P/tfa.bin" --drm-trial "$P/drm-target"
+cmp "$P/load.results.json" "$P/drm-load.results.json"
 ```
 
 The packager pins the exact TEST2 image, module build IDs and the expected

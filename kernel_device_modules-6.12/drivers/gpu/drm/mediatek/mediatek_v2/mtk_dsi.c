@@ -14252,6 +14252,11 @@ static void mtk_dsi_get_panels_info(struct mtk_dsi *dsi, struct mtk_drm_panels_i
 
 		mtk_dsi = container_of(encoder, struct mtk_dsi, encoder);
 		if (only_check_mode == false) {
+#ifdef X6833B_DRM_LEGACY
+			/* A connector can appear between the count and fill requests. */
+			if (dsi_cnt >= panel_ctx->connector_cnt)
+				return;
+#endif
 			mtk_ddp_comp_io_cmd(&mtk_dsi->ddp_comp, NULL, GET_PANEL_NAME,
 					&panel_name);
 

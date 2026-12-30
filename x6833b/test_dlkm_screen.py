@@ -2,6 +2,7 @@
 """Screen diagnostic: test the shipped filters and fail-closed checks offline."""
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import sys
 import unittest
@@ -16,6 +17,9 @@ class ScreenTest(unittest.TestCase):
     def test_no_device_changes(self):
         script = screen['diagnostic']().decode('ascii')
         self.assertNotIn('@ROM@', script)
+        self.assertNotIn('@ABI@', script)
+        self.assertIn('uji=X6833B-LAYAR2', script)
+        self.assertIn('status=LAYAR2_SELESAI', script)
         self.assertIn('mount -t erofs -o ro,nosuid,nodev,noexec', script)
         self.assertIn('unshare -m', script)
         self.assertNotRegex(script, r'(?m)^\s*(insmod|rmmod|modprobe|setprop|reboot|dd|setenforce|blockdev|rm)\b')
@@ -45,6 +49,36 @@ class ScreenTest(unittest.TestCase):
         self.assertIn('previous:avc=', text)
         self.assertIn('previous:reboot=', text)
 
+    @staticmethod
+    def hints(bits, data):
+        words = subprocess.check_output(['od', '-An', '-v', '-tu2'], input=data)
+        output = subprocess.check_output(['awk', '-v', f'bits={bits}', '-f', DLKM / 'screen/abi.awk'],
+                                         input=words).decode().splitlines()
+        if output.pop() != f'abi_bytes={len(data)}':
+            raise AssertionError('incomplete scan')
+        return output
+
+    def test_arm_mov_pairs_and_abi_width(self):
+        # Include a Thumb MOVW spanning two od lines and a split A64 pair.
+        a64 = bytes(12) + struct.pack('<III', 0x528c88a1, 0xd503201f, 0x72b81501)
+        arm = struct.pack('<II', 0xe3061445, 0xe34c1088)
+        thumb = bytes(14) + struct.pack('<4H', 0xf246, 0x419a, 0xf2cc, 0x0114)
+        for bits, data, cmd, via in ((64, a64, 'c0a86445', 'w'), (32, arm, 'c0886445', 'arm'),
+                                     (32, thumb, 'c014649a', 'thumb')):
+            with self.subTest(via=via):
+                hits = self.hints(bits, data)
+                self.assertEqual(len(hits), 1)
+                self.assertIn(f'cmd=0x{cmd},via={via},count=1', hits[0])
+                self.assertEqual(self.hints(96 - bits, data), [])
+
+    def test_do_not_combine_unrelated_registers_or_lengths(self):
+        for data in (struct.pack('<II', 0x528c88a1, 0x72b81502),
+                     struct.pack('<I20xI', 0x528c88a1, 0x72b81501),
+                     struct.pack('<III', 0xc0a96445, 0x4058760a, 0xc0587600)):
+            self.assertEqual(self.hints(64, data), [])
+        self.assertEqual(self.hints(32, struct.pack('<II', 0x40587600, 0x40587600)),
+                         ['abi_hint=VCU_SET,bytes=88,cmd=0x40587600,via=literal,count=2'])
+
     def test_incomplete_vm_results_fail_publication(self):
         with self.assertRaises(ValueError):
-            screen['verify']('X6833B-LAB-OK\nstatus=LAYAR1_SELESAI\n', 'missing')
+            screen['verify']('X6833B-LAB-OK\nstatus=LAYAR2_SELESAI\n', 'missing')

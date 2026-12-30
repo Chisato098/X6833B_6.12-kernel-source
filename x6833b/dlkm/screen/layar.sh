@@ -106,9 +106,12 @@ events() {
         }
         if (l~/cmd_number 0xc058760a|unknown cmd 0xc058760a/) {getcount++;next}
         if (l~/cmd_number 0x40587600|unknown cmd 0x40587600/) {setcount++;next}
-        if (l~/serial(no)?[=:]|\/data\/|imei|imsi|android_id|token|password|ssid|account|https?:|[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]+|cmdline:|command line:|bootargs:/) next
+        if (l~/serial(no)?[ :=]|\/data\/|imei|imsi|android_id|token|password|ssid|account|https?:|[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]+|cmdline:|command line:|bootargs:/) next
         if (l~/avc: *denied/ && l~/mtk_hal_light|hwcomposer|hal_graphics|surfaceflinger|brightness|mali0|lcd-backlight/) show("avc",$0)
         else if (l~/sys.trans_recovery_reboot|init.stucklogo.rc|reboot,tranrecovery|stucklogo.*(fail|timeout|reboot)/) show("reboot",$0)
+        else if (l~/scp_timeout_times=|scp_reset_wait_timeout|scp a not enabled|scp_device_shutdown failed|scp_event_ready|scp ready|scp.*logger.*not init|vow check ioctl fail/) show("scp",$0)
+        else if (l~/vendor[.]all[.]modules[.]ready|init[.]insmod|wait_for_prop.*modules[.]ready/) show("modules",$0)
+        else if (l~/mtk_layering_rule|mtk_get_panels_info|copy_layer_info_from_disp|layering_rule_start|check_disp_info fail|get_all_connector_panel|drmioctl.*fail|drm_ioctl.*(error|fail)/) show("drm",$0)
         else if (l~/surfaceflinger|hwcomposer|graphics.composer|bootanim|zygote|system_server|gralloc|android.hardware.light|hal_graphics|libgles|libegl|mali|kbase|\/dev\/dri|mtk_drm|\[disp\]|\[vcu\]|vpud|vcodec|vendor_dlkm|insmod|modprobe|[.]ko:/ &&
                  l~/abort|error|fail|[ ]fault|segfault|crash|not found|not available|no such|cannot|could not|timeout|timed out|incompatible|invalid|unknown symbol|version of symbol|permission denied|unable|fatal|exited with|starting service|received signal [469]|received signal 11|signal (6|11) |>>>|no suitable|bad_alloc|bad_config/) show("boot",$0)
         else if (l~/kernel panic|watchdog: bug|oops: |call trace:|rcu: .*detected stalls/) show("kernel",stamp " kernel fault")
@@ -144,7 +147,7 @@ if [ "$rom:$vendor:$system" = matched:hios-16.3-stable:matched ]; then
     echo rom=TEST9_HiOS_16.3
 else
     echo rom=unconfirmed
-    echo status=LAYAR1_SELESAI
+    echo status=LAYAR2_SELESAI
     exit 0
 fi
 [ -d /tmp ] && [ ! -L /tmp ] || stop tmp
@@ -164,7 +167,7 @@ for lp in vendor_dlkm_a vendor_a system_ext_a; do
         echo "${lp}_view=not_erofs"
         continue
     fi
-    if timeout 40 unshare -m /system/bin/sh -c @ROM@ sh "$ns" "$root" "$lp" "$@" </dev/null; then
+    if timeout 75 unshare -m /system/bin/sh -c @ROM@ sh "$ns" "$root" "$lp" "$@" </dev/null; then
         [ "$info" = "$(mapping "$lp")" ] || stop mapping_changed
         echo "${lp}_view=ok"
     else
@@ -173,4 +176,4 @@ for lp in vendor_dlkm_a vendor_a system_ext_a; do
 done
 trap - EXIT
 rmdir "$root" || stop cleanup
-echo status=LAYAR1_SELESAI
+echo status=LAYAR2_SELESAI

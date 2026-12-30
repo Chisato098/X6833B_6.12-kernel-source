@@ -45,10 +45,12 @@ def analyze(text, groups):
                   'failures': [n for n in names if n not in passed]} for key, names in groups.items()}
 
 
-def execute(stage, erofs, bundle, fixture, busybox, log, closure=False, firmware=None):
+def execute(stage, erofs, bundle, fixture, busybox, log, closure=False, firmware=None, drm_trial=None):
     manifest = json.loads((stage / 'stages.json').read_text())
     report = json.loads((stage / 'candidates.json').read_text())
     script = HEADER
+    if drm_trial and closure:
+        raise ValueError('DRM requires a complete two-stage simulation')
     if closure:
         groups = {'board_cpu': ['mediatek-cpufreq-hw.ko'],
                   'vendor_dlkm.all': report['checks']['vendor_dlkm.all']['dependency_order']}
@@ -60,7 +62,20 @@ def execute(stage, erofs, bundle, fixture, busybox, log, closure=False, firmware
         for path, source in files.items():
             if hashlib.sha256(source.read_bytes()).hexdigest() != manifest['sha256']['vendor_boot/' + path]:
                 raise ValueError('first-stage content changed')
+        if drm_trial:
+            # QEMU-only substitution, after checking the original TEST9 manifest.
+            # No change to the stage, test image or recovery archive on disk.
+            from drm_lab import DRM, TEST9, verify_build
+            meta = json.loads((drm_trial / 'build.json').read_text())
+            path = 'lib/modules/' + DRM
+            if (meta.get('drm') != 'target' or meta['contract'] != verify_build(bundle, drm_trial, 'target')
+                    or meta['modules'] != {DRM: hashlib.sha256((drm_trial / DRM).read_bytes()).hexdigest()}
+                    or manifest['sha256']['vendor_boot/' + path] != TEST9):
+                raise ValueError('invalid DRM trial')
+            files[path] = drm_trial / DRM
         script += ''.join('load_module /' + p + '\n' for p in files)
+        if drm_trial:
+            script += 'sha256sum /sys/kernel/btf/mediatek_drm\n'
         files['test.erofs'] = erofs
         script += '''mknod /dev/loop0 b 7 0
 losetup -r /dev/loop0 /test.erofs
@@ -79,6 +94,8 @@ for m in $(cat modules.load); do load_module /vendor_dlkm/lib/modules/$m; done
         text = run(bundle / 'Image.gz', fixture / 'lab.dtb', busybox, script + FOOTER, files, log,
                    timeout=480, registers=fixture / 'sram.bin', firmware=firmware)
     result = analyze(text, groups)
+    if drm_trial and meta['split_btf'][DRM] + '  /sys/kernel/btf/mediatek_drm' not in text:
+        raise ValueError('DRM runtime BTF mismatch')
     result['capacities'] = [int(n) for n in re.findall(r'^CAP:.*/cpu_capacity (\d+)$', text, re.M)]
     print(json.dumps(result, indent=2))
     with log.with_suffix('.results.json').open('x') as output:
@@ -93,4 +110,5 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=Path)
     parser.add_argument('--closure', action='store_true')
     parser.add_argument('--firmware', type=Path)
+    parser.add_argument('--drm-trial', type=Path, help='isolated QEMU target build; never changes the stage')
     execute(**vars(parser.parse_args()))

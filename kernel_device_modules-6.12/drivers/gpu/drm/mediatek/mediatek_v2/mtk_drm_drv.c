@@ -46,6 +46,9 @@
 #include "mtk_fence.h"
 #include "mtk_debug.h"
 #include "mtk_layering_rule.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 #include "mtk_rect.h"
 #include "mtk_drm_helper.h"
 #include "mtk_drm_assert.h"
@@ -9748,6 +9751,24 @@ static void conv_to_crtc_obj_id(struct drm_device *dev,
 	}
 }
 
+#ifdef X6833B_DRM_LEGACY
+/* The legacy panel query supplies only kernel-owned storage to the DSI driver. */
+int x6833b_read_panels(struct drm_device *dev, struct mtk_drm_panels_info *info)
+{
+	struct mtk_drm_private *priv = dev->dev_private;
+	struct mtk_ddp_comp *dsi;
+
+	if (!priv || priv->data->mmsys_id != MMSYS_MT6789)
+		return -ENODEV;
+	dsi = priv->ddp_comp[DDP_COMPONENT_DSI0];
+	if (!dsi)
+		dsi = priv->ddp_comp[DDP_COMPONENT_DSI1];
+	if (!dsi)
+		return -ENXIO;
+	return mtk_ddp_comp_io_cmd(dsi, NULL, GET_ALL_CONNECTOR_PANEL_NAME, info);
+}
+#endif
+
 int mtk_drm_ioctl_get_all_connector_panel_info(struct drm_device *dev, void *data,
 		struct drm_file *file_priv)
 {
@@ -11648,14 +11669,19 @@ static const struct file_operations mtk_drm_fops = {
 	.owner = THIS_MODULE,
 	.open = drm_open,
 	.release = drm_release,
+#ifdef X6833B_DRM_LEGACY
+	.unlocked_ioctl = x6833b_drm_ioctl,
+	.compat_ioctl = x6833b_drm_ioctl,
+#else
 	.unlocked_ioctl = drm_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = mtk_drm_compat_ioctl,
+#endif
+#endif
 	.mmap = mtk_drm_gem_mmap,
 	.poll = drm_poll,
 	.read = drm_read,
 	.fop_flags = FOP_UNSIGNED_OFFSET,
-#ifdef CONFIG_COMPAT
-	.compat_ioctl = mtk_drm_compat_ioctl,
-#endif
 };
 
 static struct drm_driver mtk_drm_driver = {

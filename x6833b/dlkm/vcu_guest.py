@@ -14,7 +14,7 @@ from pair import HERE, IMAGE_SHA, require, sha
 from test9_stage import ANDROID, REPORT, norm
 
 
-def clients(llvm, work):
+def clients(llvm, work, source=HERE / 'vcu/client.c'):
     src = HERE.parent.parent
     for bits, arch, flags in [(32, 'arm', ['--target=armv7a-linux-gnueabi', '-marm', '-march=armv7-a']),
                               (64, 'arm64', ['--target=aarch64-linux-gnu'])]:
@@ -25,7 +25,7 @@ def clients(llvm, work):
         subprocess.run([llvm / 'clang', *flags, '-fno-stack-protector', '-fomit-frame-pointer',
                         '-fno-pic', '-static', '-nostdlib', '-nostdinc', '-Os', '-fuse-ld=lld',
                         '-I', src / 'tools/include/nolibc', '-I', headers / 'usr/include',
-                        HERE / 'vcu/client.c', '-o', path], check=True)
+                        source, '-o', path], check=True)
         require(path.read_bytes()[4] == bits // 32, 'wrong client bitness')
         yield path
 

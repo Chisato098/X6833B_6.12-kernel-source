@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-2.0-only
+DEVICE_MODULES_PATH := $(srctree)/kernel_device_modules-6.12
+drm := $(DEVICE_MODULES_PATH)/drivers/gpu/drm/mediatek/mediatek_v2
+MTK_PLATFORM := mt6789
+ccflags-y += -I$(DEVICE_MODULES_PATH)/include -I$(DEVICE_MODULES_PATH)/include/uapi \
+	-I$(drm)/../mml
+
+ifeq ($(X6833B_DRM),guest)
+obj-m := x6833b_drm_test.o
+x6833b_drm_test-y := x6833b_drm.o drm_peer.o
+else ifneq ($(filter base target,$(X6833B_DRM)),)
+obj-m := mediatek-drm.o
+include $(src)/ddk.mk
+
+# Header search order matters: the generic GKI has different SMI and M4U headers.
+ccflags-y += -I$(src) -I$(drm) -I$(drm)/ca -I$(drm)/platform -I$(srctree)/drivers \
+	$(ddk-includes) -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/include \
+	-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/vcp/rv \
+	-I$(DEVICE_MODULES_PATH)/drivers/interconnect/mediatek \
+	-I$(DEVICE_MODULES_PATH)/drivers/tee/gud/510/MobiCoreDriver/public \
+	-I$(DEVICE_MODULES_PATH)/drivers/tee/gud/510/MobiCoreDriver/public/GP \
+	-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/aee/aed \
+	-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/mm_monitor \
+	-I$(DEVICE_MODULES_PATH)/drivers/memory/mediatek \
+	-include $(DEVICE_MODULES_PATH)/include/soc/mediatek/smi.h
+memory-port := -include $(DEVICE_MODULES_PATH)/include/dt-bindings/memory/mtk-memory-port.h
+CFLAGS_mtk_drm_gem.o += $(memory-port)
+CFLAGS_mtk_drm_ddp_comp.o += $(memory-port)
+CFLAGS_mtk_disp_oddmr/mtk_disp_oddmr.o += -I$(drm)/mtk_disp_oddmr
+CFLAGS_mtk_disp_oddmr/mtk_disp_oddmr_parse_data.o += -I$(drm)/mtk_disp_oddmr
+
+# MT6789 entry-level DDK settings, including the panel extension ABI shared
+# with panel-x6833b.ko. No CONFIG changes are made to the GKI output tree.
+ddk-modules := MTK_CMDQ_MBOX_EXT MTK_IOMMU_MISC_DBG MTK_IOMMU_MISC \
+	MTK_TRUSTED_MEMORY_SUBSYSTEM MTK_DRAMC MTK_TINYSYS_SCMI \
+	DEVICE_MODULES_DRM_MEDIATEK MTK_AUDIODSP_SUPPORT MTK_DEVINFO \
+	MTK_AEE_FEATURE MTK_EMI_LEGACY MTK_AEE_AED MMPROFILE LEDS_MTK \
+	MTK_MML_LEGACY MTK_SLBC MTK_TINYSYS_SCP_SUPPORT DEVICE_MODULES_MTK_IOMMU \
+	MTK_IOMMU_MISC_SECURE TRUSTONIC_TEE_SUPPORT MTK_MMDVFS MTK_MMDVFS_DEBUG \
+	INTERCONNECT_MTK_MMQOS MTK_SMI MTK_SMI_DBG MTK_TINYSYS_MBOX MTK_DISP_NOTIFY \
+	MTK_MRDUMP DEVICE_MODULES_MTK_SMI DEVICE_MODULES_DMABUF_HEAPS_SYSTEM \
+	MTK_MM_MONITOR INTERCONNECT_MTK_MMQOS_COMMON INTERCONNECT_MTK_EXTENSION \
+	MTK_AEE_IPANIC DRM_PANEL_MCD_COMMON
+ccflags-y += $(foreach mod,$(ddk-modules),-DCONFIG_$(mod)_MODULE=1) \
+	-DCONFIG_USDM_PANEL_BIG_LOCK=1 -DCONFIG_MTK_MMDVFS_LEGACY=1 \
+	-DCONFIG_DRM_MEDIATEK_V2=1 -DCONFIG_INTERCONNECT_MTK=1 \
+	-DDRM_PARTIAL_UPDATE=1 -DDRM_RETRIGGER_ENABLE=1 -DDISP_MDP_COLOR_ON=1 \
+	-DDISP_STASH_ENABLE=1 -DHDCP_TEE_TYPE_TRUSTONIC=1 -DDPTX_HDCP_ENABLE=1 \
+	$(ddk-warnings)
+ifeq ($(X6833B_DRM),target)
+mediatek-drm-y += x6833b_drm.o
+ccflags-y += -DX6833B_DRM_LEGACY=1
+CFLAGS_REMOVE_x6833b_drm.o += $(ddk-warnings)
+endif
+else
+$(error Select X6833B_DRM=base, target or guest)
+endif

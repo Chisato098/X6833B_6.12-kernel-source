@@ -47,6 +47,11 @@
 #include "mtk_disp_oddmr/mtk_disp_oddmr.h"
 #include "mtk_disp_dbi_count.h"
 #include "platform/mtk_ovl_mapping_table.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+/* The converter owns these arrays until layering_rule_start() returns. */
+#define X6833B_PREPARED_LAYERS 2
+#endif
 
 #include <linux/module.h>
 
@@ -3977,6 +3982,10 @@ _copy_layer_info_from_disp(struct drm_mtk_layering_info *disp_info_user,
 		return 0;
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	if (debug_mode == X6833B_PREPARED_LAYERS)
+		return 0;
+#endif
 	layer_num = l_info->layer_num[disp_idx];
 	layer_size = sizeof(struct drm_mtk_layer_config) * layer_num;
 	l_info->input_config[disp_idx] = vzalloc(layer_size);
@@ -4064,6 +4073,10 @@ _copy_layer_info_by_disp(struct drm_mtk_layering_info *disp_info_user,
 	disp_info_user->gles_tail[disp_idx] = l_info->gles_tail[disp_idx];
 	disp_info_user->disp_caps[disp_idx] = l_info->disp_caps[disp_idx];
 
+#ifdef X6833B_DRM_LEGACY
+	if (debug_mode == X6833B_PREPARED_LAYERS)
+		return 0;
+#endif
 	layer_size = sizeof(struct drm_mtk_layer_config) *
 		     disp_info_user->layer_num[disp_idx];
 
@@ -5259,6 +5272,12 @@ static int layering_rule_start(struct drm_mtk_layering_info *disp_info_user,
 	check_gles_change(&dbg_gles, __LINE__, false);
 
 	lyeblob_ids = kzalloc(sizeof(struct mtk_drm_lyeblob_ids), GFP_KERNEL);
+#ifdef X6833B_DRM_LEGACY
+	if (!lyeblob_ids && debug_mode == X6833B_PREPARED_LAYERS) {
+		DRM_MMP_EVENT_END(layering, 0, 0);
+		return -ENOMEM;
+	}
+#endif
 
 	/*
 	 * 2.Overlapping
@@ -5811,6 +5830,45 @@ static int gen_hrt_pattern(struct drm_device *dev)
 #endif
 
 /**** UT Program end ****/
+
+#ifdef X6833B_DRM_LEGACY
+int x6833b_run_layers(struct drm_device *dev, struct drm_mtk_layering_info *info)
+{
+	struct mtk_drm_private *priv = dev->dev_private;
+	struct mtk_drm_crtc *primary;
+	int i, ret;
+
+	if (!priv || priv->data->mmsys_id != MMSYS_MT6789 || !priv->crtc[0])
+		return -ENODEV;
+	/* The X6833B stock overlay disables primary MML. No MML job or
+	 * legacy DMA buffer can be forwarded through this compatibility path.
+	 */
+	if (mtk_drm_helper_get_opt(priv->helper_opt, MTK_DRM_OPT_MML_PRIMARY))
+		return -EOPNOTSUPP;
+	if (info->disp_idx >= MAX_CRTC || !priv->crtc[info->disp_idx])
+		return -EINVAL;
+	for (i = 0; i < LYE_CRTC; ++i)
+		if (info->layer_num[i] && !priv->crtc[i])
+			return -EINVAL;
+	primary = to_mtk_crtc(priv->crtc[0]);
+	if (info->disp_mode_idx[0] < 0 ||
+	    info->disp_mode_idx[0] >= max_t(unsigned int, 1, primary->avail_modes_num))
+		return -EINVAL;
+
+	mutex_lock(&layering_rule_lock);
+	ret = layering_rule_start(info, X6833B_PREPARED_LAYERS, dev);
+	mutex_lock(&layering_info_lock);
+	for (i = 0; i < LYE_CRTC; ++i) {
+		if (layering_info.input_config[i] == info->input_config[i]) {
+			layering_info.input_config[i] = NULL;
+			layering_info.mml_cfg[i] = NULL;
+		}
+	}
+	mutex_unlock(&layering_info_lock);
+	mutex_unlock(&layering_rule_lock);
+	return ret;
+}
+#endif
 
 int mtk_layering_rule_ioctl(struct drm_device *dev, void *data,
 			    struct drm_file *file_priv)
