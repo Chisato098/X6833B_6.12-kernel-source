@@ -483,12 +483,196 @@ static void replay(int fd)
 	printf("HRT_MATCH:bits=%d\n", BITS);
 }
 
+static void edge(int fd, uint32_t cmd)
+{
+	int ret = ioctl(fd, 0xc0046457, &cmd);
+
+	if (ret)
+		printf("DRM_FAIL:%s=%u ret=%d\n", __func__, cmd, ret);
+	CHECK(!ret);
+}
+
+static void set_brightness(int level)
+{
+	int fd = open("/sys/class/leds/lcd-backlight/brightness", O_WRONLY);
+	char buf[12];
+	int n = itoa_r(level, buf);
+
+	CHECK(fd >= 0 && write(fd, buf, n) == n && !close(fd));
+}
+
+static void check_duty(int level)
+{
+	int actual = -1;
+	char buf[512];
+
+	for (int i = 0; i < 100; i++) {
+		int fd = open("/sys/kernel/debug/pwm", O_RDONLY);
+		int n = read(fd, buf, sizeof(buf) - 1);
+
+		CHECK(fd >= 0 && n > 0 && !close(fd));
+		buf[n] = 0;
+		for (int j = 0; j + 6 < n; j++)
+			if (!memcmp(&buf[j], "duty: ", 6))
+				actual = atoi(&buf[j + 6]);
+		if (actual == level * 39385 / 4095)
+			break;
+		usleep(5000);
+	}
+	printf("PQ_PWM:bits=%d level=%d ns=%d\n", BITS, level, actual);
+	CHECK(actual == level * 39385 / 4095);
+}
+
+static void collect(int fd, int expected)
+{
+	uint32_t *h = guarded(720), level = 0;
+
+	memset(h, 0xff, 720);
+	edge(fd, 5);
+	CHECK(!ioctl(fd, 0xc2d06471, h) && !ioctl(fd, 0xc0046462, &level));
+	CHECK(h[1] == expected && level == expected && h[2] == 77);
+	CHECK(h[72] == ~0U && h[73] == ~0U && h[176] == 1080 && h[177] == 2460 && h[178] == 1);
+	for (int i = 0; i < 33; i++)
+		CHECK(h[4 + i] == 520 + i && h[78 + i] == 901 + i && !h[37 + i] && !h[111 + i]);
+}
+
+static void picture_color(int fd, uint32_t *prop)
+{
+	uint32_t *data = guarded(8196);
+	uint32_t win[] = {1, 10, 12, 720, 900}, mode[] = {0, 2};
+	uint32_t on = 1, off = 0, unlock = 2;
+
+	CHECK(!ioctl(fd, 0xf4e06465, guarded(13536)));
+	CHECK(!ioctl(fd, 0xc5e06466, guarded(1504)));
+	CHECK(!ioctl(fd, 0xc0046467, &on) && !ioctl(fd, 0xc0046467, &unlock));
+	CHECK(!ioctl(fd, 0xc014646b, win));
+	CHECK(!ioctl(fd, 0xc0086483, mode));
+	for (int i = 0; i < 512; i++)
+		data[i + 1] = i;
+	CHECK(!ioctl(fd, 0xc8046463, data));
+	edge(fd, 12);
+	for (int seed = 13; seed <= 14; seed++) {
+		for (int i = 0; i < 1024; i++) {
+			data[1 + i] = i + seed;
+			data[1025 + i] = i + seed * 2;
+		}
+		if (seed == 14) {
+			edge(fd, 20);
+			CHECK(ioctl(fd, 0xe004645d, data) < 0 && errno == EIO);
+			edge(fd, 21);
+		}
+		CHECK(!ioctl(fd, 0xe004645d, data));
+		edge(fd, seed);
+	}
+	CHECK(!ioctl(fd, 0xc004646a, &on) && !ioctl(fd, 0xc0046489, &on));
+	for (int i = 0; i <= 4; i++)
+		prop[i] = 1;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	CHECK(!ioctl(fd, 0xc004646a, &off) && !ioctl(fd, 0xc0046489, &off));
+	edge(fd, 15);
+	memset(prop, 0, 128);
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 16);
+	prop[8] = prop[9] = 1;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 19);
+	prop[8] = prop[9] = 0;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 17);
+	CHECK(ioctl(fd, 0xc0086483, mode) < 0 && errno == EIO);
+	CHECK(!ioctl(fd, 0xc0086483, mode));
+}
+
+static void picture(int fd)
+{
+	uint32_t *prop = guarded(128), *init = guarded(292), *param = guarded(288);
+	uint32_t *coef = guarded(60), *size = guarded(12), caps[] = {13, 1, 1};
+	uint32_t on = 1, off = 0;
+
+	edge(fd, 0);
+	CHECK(ioctl(fd, 0xc00c6475, size) < 0 && errno == EAGAIN);
+	edge(fd, 1);
+	CHECK(!ioctl(fd, 0xc00c6475, size) && size[0] == 1080 && size[1] == 2460 && !size[2]);
+	edge(fd, 2);
+	CHECK(ioctl(fd, 0xc1246470, init) < 0 && errno == EAGAIN);
+	edge(fd, 3);
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 10);
+	init[0] = 1;
+	init[33] = 191;
+	CHECK(!ioctl(fd, 0xc1246470, init));
+	CHECK(!ioctl(fd, 0xc0086474, guarded(8)));
+	edge(fd, 4);
+	CHECK(!ioctl(fd, 0xc0046473, &on) && !ioctl(fd, 0xc0046461, &on));
+	CHECK(!ioctl(fd, 0xc0016498, &off));
+	set_brightness(3071);
+	collect(fd, 3071);
+	param[28] = 432;
+	param[29] = 851;
+	param[62] = 191;
+	param[63] = 2559;
+	param[66] = 33;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(2559);
+	edge(fd, 6);
+	set_brightness(0);
+	check_duty(0);
+	collect(fd, 0);
+	param[63] = 0;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	edge(fd, 7);
+	set_brightness(4095);
+	collect(fd, 4095);
+	param[63] = 4095;
+	param[66] = 17;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(4095);
+	prop[7] = 1;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 11);
+	coef[1] = coef[5] = coef[9] = 2048;
+	for (int linear = 0; linear <= 1; linear++) {
+		caps[2] = linear;
+		CHECK(!ioctl(fd, 0xc00c6495, caps));
+		CHECK(!ioctl(fd, 0xc03c6460, coef) && !coef[0]);
+		edge(fd, 8 + linear);
+	}
+	param[63] = 1400;
+	param[64] = 1;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(4095);
+	coef[13] = 1400;
+	coef[14] = 1;
+	CHECK(!ioctl(fd, 0xc03c6460, coef));
+	check_duty(1400);
+	coef[13] = 1329;
+	CHECK(!ioctl(fd, 0xc03c6460, coef));
+	check_duty(1329);
+	param[64] = 0;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(1400);
+	param[63] = 1723;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(1723);
+	prop[7] = 0;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	picture_color(fd, prop);
+	CHECK(!ioctl(fd, 0xc0046473, &off) && !ioctl(fd, 0xc0046461, &off));
+	edge(fd, 18);
+	printf("PQ_PATH:bits=%d routes=21 hist=3\n", BITS);
+}
+
 int main(int argc, char **argv)
 {
 	int fd = open("/dev/card0", O_RDWR);
 	int render;
 
 	CHECK(fd >= 0);
+	if (argc == 2 && !strcmp(argv[1], "picture")) {
+		picture(fd);
+		CHECK(!close(fd));
+		return 0;
+	}
 	if (argc == 2 && !strcmp(argv[1], "replay")) {
 		replay(fd);
 		CHECK(!close(fd));

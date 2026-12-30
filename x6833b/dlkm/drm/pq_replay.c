@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* QEMU only. The real PQ engines target private arrays, never physical MMIO. */
+#include <linux/module.h>
+#include <drm/drm_device.h>
+#include <drm/drm_encoder.h>
+#include "mtk_drm_drv.h"
+#include "mtk_dsi.h"
+#include "mtk_disp_aal.h"
+#include "mtk_disp_ccorr.h"
+#include "mtk_disp_color.h"
+#include "mtk_disp_dither.h"
+#include "mtk_disp_gamma.h"
+#include "mtk_disp_pq_helper.h"
+#include "platform/mtk_drm_6789.h"
+#include "pq_replay.h"
+
+enum engine { COLOR, CCORR, AAL, GAMMA, DITHER, OUTPUT };
+
+static struct mtk_dsi dsi;
+static struct mtk_connector_state connector;
+static struct mtk_panel_params panel;
+static struct mtk_panel_ext extension = { .params = &panel };
+static struct mtk_disp_aal_primary light;
+static struct mtk_disp_ccorr_primary correction;
+static struct mtk_disp_color_primary color;
+static struct mtk_disp_dither_primary dither;
+static struct mtk_disp_pure_clr_data pure;
+static struct mtk_disp_gamma_primary gamma_state;
+static struct mtk_disp_aal al = { .primary_data = &light, .data = &mt6789_aal_driver_data };
+static struct mtk_disp_ccorr cc = {
+	.primary_data = &correction, .data = &mt6789_ccorr_driver_data, .is_linear = 1,
+};
+static struct mtk_disp_color co = { .primary_data = &color, .data = &mt6789_color_driver_data };
+static struct mtk_disp_dither di = { .primary_data = &dither, .data = &mt6789_dither_driver_data };
+static struct mtk_disp_gamma ga = { .primary_data = &gamma_state };
+static struct mtk_ddp_comp *path[] = {
+	&co.ddp_comp, &cc.ddp_comp, &al.ddp_comp, &ga.ddp_comp, &di.ddp_comp, &dsi.ddp_comp,
+};
+static struct mtk_drm_crtc *screen;
+static struct pq_common_data pq;
+static struct cmdq_client channel;
+static u32 regs[ARRAY_SIZE(path)][4096];
+static u32 sram[2][2][1024];
+static unsigned int packets, completions, wait_eof, sram_loads, updates;
+static int error;
+static bool fail_flush, fail_upload;
+
+#define REG(engine, off) regs[engine][(off) / 4]
+#define EVENT_ID 123
+#define CONNECTOR_ID 47
+
+struct replay_write {
+	u32 engine, offset, value, mask;
+};
+
+struct replay_packet {
+	struct cmdq_pkt pkt;
+	unsigned int count;
+	bool waits;
+	struct replay_write writes[2100];
+};
+
+static struct replay_packet *packet(struct cmdq_pkt *pkt)
+{
+	return container_of(pkt, struct replay_packet, pkt);
+}
+
+struct cmdq_pkt *replay_pkt_create(struct cmdq_client *client)
+{
+	struct replay_packet *p;
+
+	if (client != &channel)
+		return NULL;
+	p = kvzalloc(sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return NULL;
+	p->pkt.cl = client;
+	packets++;
+	return &p->pkt;
+}
+
+void replay_pkt_destroy(struct cmdq_pkt *pkt)
+{
+	if (pkt) {
+		packets--;
+		kvfree(packet(pkt));
+	}
+}
+
+int replay_pkt_wait_no_clear(struct cmdq_pkt *pkt, u16 event)
+{
+	if (event != EVENT_ID || packet(pkt)->count || packet(pkt)->waits)
+		error = -EPROTO;
+	packet(pkt)->waits = true;
+	wait_eof++;
+	return error;
+}
+
+s32 replay_pkt_write(struct cmdq_pkt *pkt, struct cmdq_base *base, dma_addr_t addr,
+		     u32 value, u32 mask)
+{
+	struct replay_packet *p = packet(pkt);
+	u32 engine = (addr >> 16) - 1, offset = addr & 0xffff;
+
+	if (engine >= OUTPUT || (offset & 3) || offset >= sizeof(regs[0]) ||
+	    p->count >= ARRAY_SIZE(p->writes)) {
+		error = -ERANGE;
+		return error;
+	}
+	p->writes[p->count++] = (struct replay_write){engine, offset, value, mask};
+	return 0;
+}
+
+s32 replay_pkt_write_value_addr_reuse(struct cmdq_pkt *pkt, dma_addr_t addr,
+				      u32 value, u32 mask, struct cmdq_reuse *reuse)
+{
+	reuse->offset = packet(pkt)->count;
+	return replay_pkt_write(pkt, NULL, addr, value, mask);
+}
+
+void replay_pkt_reuse_value(struct cmdq_pkt *pkt, struct cmdq_reuse *reuse)
+{
+	struct replay_packet *p = packet(pkt);
+
+	if (reuse->offset >= p->count) {
+		error = -EINVAL;
+		return;
+	}
+	p->writes[reuse->offset].value = reuse->val;
+	updates++;
+}
+
+s32 replay_pkt_refinalize(struct cmdq_pkt *pkt)
+{
+	if (pkt != gamma_state.sram_pkt[0] || packet(pkt)->count != 2054)
+		error = -EPROTO;
+	return error;
+}
+
+s32 replay_pkt_flush(struct cmdq_pkt *pkt)
+{
+	struct replay_packet *p = packet(pkt);
+
+	if (pkt == gamma_state.sram_pkt[0] && fail_upload) {
+		fail_upload = false;
+		return -EIO;
+	}
+	if (pkt == gamma_state.sram_pkt[0])
+		sram_loads++;
+	else if (!p->waits)
+		error = -EPROTO;
+	for (unsigned int i = 0; i < p->count; i++) {
+		struct replay_write *w = &p->writes[i];
+		u32 *reg = &REG(w->engine, w->offset);
+
+		*reg = (*reg & ~w->mask) | (w->value & w->mask);
+		if (pkt == gamma_state.sram_pkt[0] && w->engine == GAMMA &&
+		    w->offset >= 0x700 && w->offset < 0xf00) {
+			u32 bank = (REG(GAMMA, 0x14) >> 1) & 1;
+			u32 block = REG(GAMMA, 0x100) & 3;
+			u32 word = (w->offset - 0x700) / 4;
+
+			sram[bank][word / 256][block * 256 + word % 256] = *reg;
+		}
+	}
+	return error;
+}
+
+s32 replay_pkt_flush_threaded(struct cmdq_pkt *pkt, cmdq_async_flush_cb cb, void *data)
+{
+	if (fail_flush) {
+		fail_flush = false;
+		return -EIO;
+	}
+	if (replay_pkt_flush(pkt))
+		return error;
+	completions++;
+	cb((struct cmdq_cb_data){ .data = data });
+	return 0;
+}
+
+static int connector_info(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt,
+			  enum mtk_ddp_io_cmd cmd, void *data)
+{
+	if (cmd == REQ_PANEL_EXT) {
+		*(struct mtk_panel_ext **)data = &extension;
+		return 0;
+	}
+	if (cmd != GET_CONNECTOR_ID)
+		return -EINVAL;
+	*(u32 *)data = dsi.conn.base.id;
+	return 0;
+}
+
+static const struct mtk_ddp_comp_funcs output = { .io_cmd = connector_info };
+
+int replay_pq_start(struct drm_device *dev)
+{
+	static const int ids[] = {
+		DDP_COMPONENT_COLOR0, DDP_COMPONENT_CCORR0, DDP_COMPONENT_AAL0,
+		DDP_COMPONENT_GAMMA0, DDP_COMPONENT_DITHER0, DDP_COMPONENT_DSI0,
+	};
+	static struct mtk_aal_feature_option feature = { .mtk_aal_support = 1 };
+	struct mtk_drm_private *board = dev->dev_private;
+	int ret;
+
+	screen = to_mtk_crtc(board->crtc[0]);
+	board->helper_opt[MTK_DRM_OPT_USE_PQ].val = 1;
+	mutex_init(&screen->lock);
+	screen->enabled = true;
+	screen->panel_ext = &extension;
+	screen->pq_data = &pq;
+	screen->crtc_caps.crtc_ability = ABILITY_PQ;
+	screen->ddp_ctx[0].ddp_comp[0] = path;
+	screen->ddp_ctx[0].ddp_comp_nr[0] = ARRAY_SIZE(path);
+	screen->ddp_ctx[0].output_comp = &dsi.ddp_comp;
+	screen->gce_obj.client[CLIENT_CFG] = &channel;
+	screen->gce_obj.event[EVENT_CMD_EOF] = EVENT_ID;
+	init_waitqueue_head(&pq.cfg_done_wq);
+	init_waitqueue_head(&pq.pq_hw_relay_cb_wq);
+	atomic_set(&pq.cfg_done, 1);
+	for (int i = 0; i < ARRAY_SIZE(path); i++) {
+		path[i]->id = ids[i];
+		path[i]->regs_pa = (i + 1) << 16;
+		path[i]->regs = (void __iomem *)regs[i];
+		path[i]->mtk_crtc = screen;
+		path[i]->dev = dev->dev;
+		board->ddp_comp[ids[i]] = path[i];
+	}
+	dsi.ddp_comp.funcs = &output;
+	dsi.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST;
+	dsi.encoder.encoder_type = DRM_MODE_ENCODER_DSI;
+	dsi.conn.base.id = CONNECTOR_ID;
+	dsi.conn.state = &connector.base;
+	list_add(&dsi.encoder.head, &dev->mode_config.encoder_list);
+	disp_dbg_init(dev);
+	light.aal_fo = &feature;
+	light.size.width = 1080;
+	light.size.height = 2460;
+	light.get_size_available = true;
+	light.hist.backlight = -1;
+	atomic_set(&light.event_en, 1);
+	spin_lock_init(&light.hist_lock);
+	mutex_init(&light.config_lock);
+	mutex_init(&light.clk_lock);
+	init_waitqueue_head(&light.hist_wq);
+	init_waitqueue_head(&light.size_wq);
+	correction.disp_ccorr_caps.ccorr_bit = 13;
+	correction.disp_ccorr_caps.ccorr_linear = 1;
+	correction.disp_ccorr_caps.ccorr_number = 1;
+	correction.disp_ccorr_number = 1;
+	co.color_dst_w = 1080;
+	co.color_dst_h = 2460;
+	dither.pure_clr_param = &pure;
+	gamma_state.data_mode = 2;
+	dither.gamma_data_mode = &gamma_state.data_mode;
+	replay_color(path[COLOR], dev);
+	replay_dither(path[DITHER], dev);
+	ret = replay_gamma(path[GAMMA], dev);
+	if (ret)
+		goto free_gamma;
+	ret = replay_ccorr(path[CCORR], dev);
+	if (ret)
+		goto free_gamma;
+	ret = replay_aal(path[AAL], dev);
+	if (!ret)
+		return 0;
+	replay_ccorr(path[CCORR], NULL);
+free_gamma:
+	replay_gamma(path[GAMMA], NULL);
+	list_del(&dsi.encoder.head);
+	screen = NULL;
+	return ret;
+}
+
+void replay_pq_stop(void)
+{
+	replay_aal(path[AAL], NULL);
+	replay_ccorr(path[CCORR], NULL);
+	replay_gamma(path[GAMMA], NULL);
+	kfree(correction.disp_ccorr_coef);
+	list_del(&dsi.encoder.head);
+	screen = NULL;
+	pr_notice("PQ_STOP:packets=%u completions=%u waits=%u lut=%u reused=%u error=%d\n",
+		  packets, completions, wait_eof, sram_loads, updates, error);
+}
+
+static int check_lut(u32 seed)
+{
+	u32 bank = REG(GAMMA, 0x14) & 1;
+
+	if (!atomic_read(&pq.cfg_done) || (REG(GAMMA, 0x20) & 3) != 2 ||
+	    bank != (sram_loads & 1) || atomic_read(&ga.clock_ref) != 1)
+		return -EPROTO;
+	for (u32 i = 0; i < 1024; i++)
+		if (sram[bank][0][i] != seed + i || sram[bank][1][i] != seed * 2 + i)
+			return -EBADMSG;
+	return 0;
+}
+
+/* The only control channel on the lab card supplies frame edges and checks
+ * register contents. No target component or address is supplied by the client.
+ */
+int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
+{
+	u32 cmd = *(u32 *)data;
+
+	if (!screen || dev != screen->base.dev)
+		return -ENODEV;
+	if (error || packets != 2)
+		return -EPROTO;
+	switch (cmd) {
+	case 0:
+		atomic_set(&pq.pipe_info_filled, 0);
+		break;
+	case 1:
+		atomic_set(&pq.pipe_info_filled, 1);
+		break;
+	case 2:
+		screen->enabled = false;
+		break;
+	case 3:
+		screen->enabled = true;
+		break;
+	case 4:
+		if (!atomic_read(&light.is_init_regs_valid) || REG(AAL, 8) != 2 ||
+		    (REG(AAL, 0x3b4) & 16) != 16 || REG(AAL, 0x438) != (191 << 20))
+			return -EPROTO;
+		break;
+	case 5:
+		if (!atomic_read(&light.event_en) || !atomic_read(&light.eof_irq_en))
+			return -EPROTO;
+		for (int i = 0; i < 33; i++) {
+			REG(AAL, 0x224 + i * 4) = 520 + i;
+			REG(AAL, 0x504 + i * 4) = 901 + i;
+		}
+		REG(COLOR, 0x74c) = 77;
+		replay_eof(path[AAL]);
+		path[AAL]->funcs->mutex_sof_irq(path[AAL]);
+		path[CCORR]->funcs->mutex_sof_irq(path[CCORR]);
+		if (!atomic_read(&al.hist_available) || !atomic_read(&correction.ccorr_get_irq))
+			return -EPROTO;
+		break;
+	case 6:
+		if (REG(AAL, 0x214) != 851 || REG(AAL, 0x384) != (432 << 9) ||
+		    REG(AAL, 0x438) != (191 << 20) || atomic_read(&al.hist_available))
+			return -EPROTO;
+		break;
+	case 7:
+		if (REG(AAL, 0x214) || light.backlight_set || atomic_read(&light.backlight_notified))
+			return -EPROTO;
+		break;
+	case 8:
+	case 9:
+		if (cc.is_linear != (cmd & 1) || !correction.ccorr_hw_valid ||
+		    REG(CCORR, 0x80) != (2048 << 16) || REG(CCORR, 0x88) != (2048 << 16) ||
+		    REG(CCORR, 0x90) != (2048 << 16) || !correction.disp_ccorr_coef ||
+		    correction.disp_ccorr_coef->linear != cc.is_linear)
+			return -EPROTO;
+		break;
+	case 10:
+	case 11:
+		if (pq.new_persist_property[0] != (cmd & 1) || pq.new_persist_property[1] ||
+		    pq.new_persist_property[2])
+			return -EPROTO;
+		break;
+	case 12:
+		if (!color.color_reg_valid || REG(DITHER, 0x118) != 0x3004 ||
+		    !color.split_en || color.split_window_x_end != 720 ||
+		    color.ncs_tuning_mode || gamma_state.gamma_lut_cur.lut[511] != 511)
+			return -EPROTO;
+		break;
+	case 13:
+	case 14:
+		return check_lut(cmd);
+	case 15:
+	case 16: {
+		bool on = cmd == 15;
+
+		if (!!(REG(AAL, 0x20) & 1) != on || !!(REG(COLOR, 0x400) & 128) != on ||
+		    !!(REG(GAMMA, 0x20) & 1) != on || !!di.primary_data->relay_state != on ||
+		    !!correction.relay_state != on)
+			return -EPROTO;
+		break;
+	}
+	case 17:
+		fail_flush = true;
+		break;
+	case 18:
+		if (atomic_read(&light.event_en) || atomic_read(&correction.ccorr_irq_en))
+			return -EPROTO;
+		break;
+	case 19:
+		if (!pure.pure_clr_det || !pq.new_persist_property[2] ||
+		    !pq.new_persist_property[1] || pq.new_persist_property[0])
+			return -EPROTO;
+		break;
+	case 20:
+		fail_upload = true;
+		break;
+	case 21:
+		if (fail_upload || gamma_state.table_out_sel != 1 || !atomic_read(&pq.cfg_done))
+			return -EPROTO;
+		return check_lut(13);
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}

@@ -2695,11 +2695,25 @@ static int disp_aal_cfg_set_param(struct mtk_ddp_comp *comp,
 				aal_data->primary_data->ess20_spect_param.ELVSSPN,
 				aal_data->primary_data->ess20_spect_param.flag);
 
-			if(!aal_data->primary_data->ess20_spect_param.flag)
+#ifdef X6833B_DRM_LEGACY
+			/* A non-silky frame returns brightness control to AAL. Its
+			 * cached level can already match even though CCORR last drove
+			 * a different PWM duty. Let the LED driver compare hardware.
+			 */
+			if (aal_data->primary_data->led_type != TYPE_ATOMIC) {
+				struct mtk_disp_aal_primary *primary = aal_data->primary_data;
+
+				mtk_leds_brightness_set(connector_id, primary->backlight_set,
+					primary->ess20_spect_param.ELVSSPN,
+					primary->ess20_spect_param.flag | BIT(SET_BACKLIGHT_LEVEL));
+			}
+#else
+			if (!aal_data->primary_data->ess20_spect_param.flag)
 				mtk_leds_brightness_set(connector_id,
 					aal_data->primary_data->backlight_set,
 					aal_data->primary_data->ess20_spect_param.ELVSSPN,
 					aal_data->primary_data->ess20_spect_param.flag);
+#endif
 		}
 	} else if (pq_data->new_persist_property[DISP_PQ_GAMMA_SILKY_BRIGHTNESS]) {
 		//if (pre_bl != cur_bl)

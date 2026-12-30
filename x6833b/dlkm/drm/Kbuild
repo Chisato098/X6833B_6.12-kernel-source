@@ -57,9 +57,21 @@ endif
 ifeq ($(X6833B_DRM),replay)
 # The virtual CRTC replaces platform registration only in the test object.
 obj-m := x6833b_hrt_test.o
-x6833b_hrt_test-y := $(mediatek-drm-y) drm_replay.o
+replay-engines := aal ccorr color gamma dither
+# Bind static driver callbacks without modifying the production source files.
+replay-object = $(if $(filter $(patsubst %,mtk_disp_%.o,$(replay-engines)),$1),$(subst mtk_disp_,replay_,$1),$1)
+x6833b_hrt_test-y := $(foreach unit,$(mediatek-drm-y),$(call replay-object,$(unit))) \
+	drm_replay.o pq_replay.o
+$(foreach engine,$(replay-engines),$(eval CFLAGS_replay_$(engine).o += \
+	-include $(src)/mtk_disp_$(engine).c -DREPLAY_$(engine)))
+# Only the lab module substitutes the packet transport. Keep the real frame
+# preparation, component dispatch, LED subsystem, PWM and completion callbacks.
+replay-pkt := create destroy write write_value_addr_reuse reuse_value wait_no_clear \
+	refinalize flush flush_threaded
+ccflags-y += $(foreach api,$(replay-pkt),-Dcmdq_pkt_$(api)=replay_pkt_$(api))
 CFLAGS_mtk_drm_drv.o += -DX6833B_DRM_REPLAY=1
 CFLAGS_REMOVE_drm_replay.o += $(ddk-warnings)
+CFLAGS_REMOVE_pq_replay.o += $(ddk-warnings)
 else
 obj-m := mediatek-drm.o
 endif

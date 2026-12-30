@@ -13,7 +13,11 @@
 #include "mtk_layering_rule.h"
 #include "platform/mtk_drm_6789.h"
 #include "x6833b_drm.h"
+#include "mtk_disp_pq_helper.h"
+#include "pq_replay.h"
 
+static bool picture;
+module_param(picture, bool, 0400);
 static struct platform_device *pdev;
 static struct drm_device *display;
 static struct mtk_drm_private board;
@@ -144,6 +148,9 @@ static void check_frames(void)
 
 static const struct drm_ioctl_desc requests[] = {
 	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE, mtk_layering_rule_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_PQ_FRAME_CONFIG, mtk_drm_ioctl_pq_frame_config, 0),
+	DRM_IOCTL_DEF_DRV(MTK_PQ_PROXY_IOCTL, mtk_drm_ioctl_pq_proxy, 0),
+	DRM_IOCTL_DEF_DRV(MTK_DUMMY_CMD_ON, replay_control, DRM_MASTER),
 };
 
 static const struct file_operations fops = {
@@ -213,9 +220,17 @@ static int __init start_replay(void)
 	INIT_LIST_HEAD(&primary.lyeblob_head);
 	list_add(&primary.base.head, &display->mode_config.crtc_list);
 	mtk_layering_rule_init(display);
+	if (picture) {
+		ret = replay_pq_start(display);
+		if (ret)
+			goto remove_crtc;
+	}
 	ret = drm_dev_register(display, 0);
 	if (!ret)
 		return 0;
+	if (picture)
+		replay_pq_stop();
+remove_crtc:
 	list_del(&primary.base.head);
 put:
 	drm_dev_put(display);
@@ -227,7 +242,10 @@ fail:
 static void __exit stop_replay(void)
 {
 	drm_dev_unregister(display);
-	check_frames();
+	if (picture)
+		replay_pq_stop();
+	else
+		check_frames();
 	list_del(&primary.base.head);
 	drm_dev_put(display);
 	platform_device_unregister(pdev);

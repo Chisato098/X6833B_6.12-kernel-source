@@ -61,6 +61,22 @@ def validate_replay(text, btf):
             'invalid HRT replay identity, blob accounting or cleanup')
 
 
+def validate_picture(text, btf):
+    values = [2559, 0, 4095, 4095, 1400, 1329, 1400, 1723]
+    expected = [(bits, level, level * 39385 // 4095) for bits in (32, 64) for level in values]
+    observed = re.findall(r'^PQ_PWM:bits=(\d+) level=(\d+) ns=(\d+)$', text, re.M)
+    require([tuple(map(int, row)) for row in observed] == expected,
+            'unexpected AAL or CCORR duty cycle')
+    require(re.findall(r'^PQ_PATH:bits=(\d+) routes=21 hist=3$', text, re.M) == ['32', '64'] and
+            btf + '  /sys/kernel/btf/x6833b_hrt_test' in text and text.count('PQ_UNLOADED') == 1 and
+            not re.search('DRM_FAIL|Unknown symbol|X6833B-LAB-FAIL|invalid module format|'
+                          'module verification failed|disagrees about version|can not find leds by', text, re.I),
+            'PQ callback, module or removal error')
+    stop = re.findall(r'PQ_STOP:packets=0 completions=(\d+) waits=(\d+) lut=4 reused=10270 error=0', text)
+    require(len(stop) == 1 and int(stop[0][0]) >= 40 and int(stop[0][1]) == int(stop[0][0]) + 4,
+            'missing gamma bank flips, completion, failure recovery or packet cleanup')
+
+
 def code(path):
     """Compare instructions before linking; module-name strings change relocation offsets."""
     with path.open('rb') as stream:
@@ -99,7 +115,8 @@ def replay_files(stage, peer):
     return files
 
 
-def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None):
+def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None):
+    require(not picture or replay, 'the picture test needs the MT6789 replay and its providers')
     board, virtual = (json.loads((root / 'build.json').read_text()) for root in (target, peer))
     test, variant = (REPLAY, 'replay') if replay else (PEER, 'guest')
     require(board.get('drm') == 'target' and virtual.get('drm') == variant and
@@ -112,7 +129,8 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
                 digest(peer / name), 'board/guest source mismatch: ' + name)
     objects = ['x6833b_drm.o', 'x6833b_pq.o']
     if replay:
-        objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o', 'mtk_dsi.o']
+        objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o',
+                    'mtk_dsi.o', 'mtk_disp_pq_helper.o']
     for name in objects:
         require(code(target / name) == code(peer / name), 'board/guest code mismatch: ' + name)
     if replay:
@@ -129,6 +147,18 @@ test ! -e /sys/module/x6833b_hrt_test
 test ! -e /sys/class/drm/card0
 echo HRT_UNLOADED
 '''
+        if picture:
+            script = script.replace(REPLAY + '\n', REPLAY + ' picture=1\n').replace(
+                'for bits in', '''insmod /lib/modules/pwm-mtk-disp.ko
+insmod /lib/modules/leds-mtk-pwm.ko
+mount -t debugfs none /sys/kernel/debug
+test "$(cat /sys/class/leds/lcd-backlight/connector_id)" = 47
+for bits in''').replace('/client$bits replay', '/client$bits picture').replace(
+                'rmmod x6833b_hrt_test', '''rmmod leds_mtk_pwm
+test ! -e /sys/class/leds/lcd-backlight
+rmmod x6833b_hrt_test''').replace('HRT_UNLOADED', 'PQ_UNLOADED')
+            for name in ('pwm-mtk-disp.ko', 'leds-mtk-pwm.ko'):
+                files['lib/modules/' + name] = replay / 'vendor_boot/lib/modules' / name
     else:
         files = {'lib/modules/' + PEER: peer / PEER}
         script = '''set -eu
@@ -150,9 +180,17 @@ echo DRM_UNLOADED
 '''
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), HERE / 'drm/client.c')})
-        text = guest.run(pair / 'Image', fixture / 'lab.dtb', busybox, script, files, log,
+        dtb = fixture / 'lab.dtb'
+        if picture:
+            from backlight_guest import pwm_tree
+            dtb = Path(tmp) / 'picture.dtb'
+            pwm_tree(fixture / 'lab.dtb', picture, dtb, 'mtk_leds')
+        text = guest.run(pair / 'Image', dtb, busybox, script, files, log,
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
-    if replay:
+    if picture:
+        validate_picture(text, virtual['split_btf'][REPLAY])
+        print('PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, 16 measured virtual PWM states')
+    elif replay:
         validate_replay(text, virtual['split_btf'][REPLAY])
         print('DSI: nine mode decisions; HRT: two BSP negative controls, 24 matched pairs, 48 frames, software CRTC')
     else:
@@ -165,4 +203,5 @@ if __name__ == '__main__':
     for name in ('pair', 'bundle', 'target', 'peer', 'fixture', 'llvm', 'busybox', 'log'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--replay', type=Path, metavar='STAGE', help='use the HRT fixture with TEST9 providers')
+    parser.add_argument('--picture', type=Path, metavar='DTB', help='replay MT6789 PQ with the merged LED node')
     execute(**vars(parser.parse_args()))

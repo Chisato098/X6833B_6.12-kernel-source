@@ -1318,7 +1318,12 @@ int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
 	crtc = priv->crtc[0];
 	mtk_crtc = to_mtk_crtc(crtc);
 	if (!mtk_crtc->pq_data || !(mtk_crtc->crtc_caps.crtc_ability & ABILITY_PQ) ||
-	    atomic_read(&mtk_crtc->pq_data->pipe_info_filled) != 1)
+	    atomic_read(&mtk_crtc->pq_data->pipe_info_filled) != 1 ||
+	    READ_ONCE(mtk_crtc->ddp_mode) >= DDP_MODE_NR)
+		return -EAGAIN;
+	if ((trigger || cmd == PQ_VIRTUAL_RELAY_ENGINES || cmd == PQ_VIRTUAL_SET_PROPERTY ||
+	     cmd == PQ_COLOR_SET_WINDOW) &&
+	    (!READ_ONCE(mtk_crtc->enabled) || IS_ERR_OR_NULL(mtk_crtc->gce_obj.client[CLIENT_CFG])))
 		return -EAGAIN;
 	if (mtk_crtc->is_dual_pipe || type >= MTK_DISP_PQ_NUM)
 		return -EOPNOTSUPP;
@@ -1357,11 +1362,8 @@ int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
 		/* The 5.10 first word selects CCORR0. 6.12 selects its transfer function. */
 		coef->linear = READ_ONCE(comp_to_ccorr(comp)->is_linear);
 	}
-	if (trigger) {
-		if (!READ_ONCE(mtk_crtc->enabled) || !mtk_crtc->gce_obj.client[CLIENT_CFG])
-			return -EAGAIN;
+	if (trigger)
 		return pq_frame_config(crtc, NULL, &ctl, true, request);
-	}
 	return mtk_ddp_comp_pq_ioctl_transact(comp, cmd, request->data, request->size);
 }
 #endif

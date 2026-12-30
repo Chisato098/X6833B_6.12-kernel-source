@@ -486,9 +486,18 @@ static bool disp_gamma_flush_sram(struct mtk_ddp_comp *comp, int cmd_type)
 			} else
 				atomic_set(&primary_data->pkt_async_flush, 1);
 		} else {
+#ifdef X6833B_DRM_LEGACY
+			/* MT6789 explicitly flips banks. Never select a bank whose
+			 * synchronous upload did not complete.
+			 */
+			if (cmdq_pkt_refinalize(cmdq_handle) < 0 || cmdq_pkt_flush(cmdq_handle) < 0)
+				return false;
+			primary_data->table_out_sel = primary_data->table_config_sel;
+#else
 			primary_data->table_out_sel = primary_data->table_config_sel;
 			cmdq_pkt_refinalize(cmdq_handle);
 			cmdq_pkt_flush(cmdq_handle);
+#endif
 		}
 		break;
 	case GAMMA_RESUME:
@@ -551,7 +560,13 @@ static int disp_gamma_update_sram(struct mtk_ddp_comp *comp, struct cmdq_pkt *ha
 			}
 		}
 
+#ifdef X6833B_DRM_LEGACY
+		/* Convert the boolean completion into the frame callback ABI. */
+		if (!disp_gamma_flush_sram(comp, cmd_type))
+			return -EIO;
+#else
 		ret = disp_gamma_flush_sram(comp, cmd_type);
+#endif
 		disp_gamma_flip_sram(comp, handle);
 		if (comp->mtk_crtc->is_dual_pipe && gamma->companion)
 			disp_gamma_flip_sram(gamma->companion, handle);

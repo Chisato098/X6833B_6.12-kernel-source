@@ -34,7 +34,9 @@ class DrmTest(unittest.TestCase):
             self.assertEqual(sum(n.endswith('.c') for n in base), 81)
             self.assertEqual(target.keys() - base.keys(), {'x6833b_drm.c', 'x6833b_drm.h', 'x6833b_pq.c'})
             self.assertEqual(guest.keys() - target.keys(), {'drm_peer.c'})
-            self.assertEqual(replay.keys() - target.keys(), {'drm_replay.c'})
+            self.assertEqual(replay.keys() - target.keys(),
+                             {'drm_replay.c', 'pq_replay.c', 'pq_replay.h', 'replay_aal.c', 'replay_ccorr.c',
+                              'replay_color.c', 'replay_gamma.c', 'replay_dither.c'})
             self.assertTrue(target.items() <= replay.items())
             for key in target.keys() & guest.keys():
                 self.assertEqual(target[key], guest[key])

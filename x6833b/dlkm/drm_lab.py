@@ -22,6 +22,7 @@ mtk_panel_ext mtk_disp_notify clk-common mrdump mtk-mmdvfs drm_display_helper mc
 DRM = 'mediatek-drm.ko'
 PEER = 'x6833b_drm_test.ko'
 REPLAY = 'x6833b_hrt_test.ko'
+PQ_ENGINES = ('aal', 'ccorr', 'color', 'gamma', 'dither')
 SIZES = {'MTK_LAYERING_RULE': (168, 368), 'MTK_GET_SESSION_INFO': (16, 68),
          'MTK_MML_GEM_SUBMIT': (544, 720), 'MTK_GET_CHIST': (7268, 7276),
          'MTK_GET_PANELS_INFO': (32, 48)}
@@ -51,7 +52,10 @@ def prepare(src, out, mode):
                                 '\nddk-includes := ' + ' '.join(includes) +
                                 '\nddk-warnings := ' + ' '.join(warnings) + '\n')
     if mode == 'replay':
-        files['drm_replay.c'] = HERE / 'drm/drm_replay.c'
+        for name in ('drm_replay.c', 'pq_replay.c', 'pq_replay.h'):
+            files[name] = HERE / 'drm' / name
+        for engine in PQ_ENGINES:
+            files[f'replay_{engine}.c'] = HERE / 'drm/replay_component.c'
         return files, PROVIDERS, {Path(REPLAY).stem}
     return files, PROVIDERS, {Path(DRM).stem}
 
