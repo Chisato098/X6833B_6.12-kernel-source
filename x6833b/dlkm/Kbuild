@@ -10,7 +10,7 @@ obj-m += trans_sched.o
 # Use per-object include paths: the vendor headers override some GKI names.
 ifeq ($(X6833B_BOARD),y)
 obj-m += fair.o shrink_slabd.o fs3xxx_haptic.o aw862xx_haptic.o
-obj-m += mtk_gpueb.o vcp.o mtk-scp-audio.o scp.o audio_ipi.o
+obj-m += mtk_gpueb.o vcp.o mtk-scp-audio.o scp.o mtk-scp-audiocommon.o audio_ipi.o
 fs3xxx_haptic-y := fshaptic.o fshaptic3001.o fs3001_stream.o fs3001_ff.o
 aw862xx_haptic-y := aw8624.o aw862xx.o haptic_nv.o
 mtk_gpueb-y := gpueb.o gpueb_ipi.o gpueb_logger.o gpueb_plat_service.o \
@@ -20,6 +20,7 @@ vcp-y := vcp_helper.o vcp_excep.o vcp_irq.o vcp_logger.o vcp_l1c.o vcp_vcpctl.o 
 	vcp_feature_table.o vcp_awake.o vcp_hwvoter_dbg.o
 mtk-scp-audio-y := mtk-scp-audio-driver.o mtk-scp-audio-mem-control.o \
 	mtk-scp-audio-pcm.o scp_audio_buf.o
+mtk-scp-audiocommon-y := audio_mbox.o scp_audio_ipi.o scp_audio_fs.o
 scp-y := scp_helper.o scp_excep.o scp_wrapper_ipi.o scp_irq.o scp_logger.o \
 	scp_l1c.o scp_scpctl.o scp_chre_manager.o scp_feature_table.o scp_awake.o \
 	scp_dvfs.o scp_hwvoter_dbg.o scp_low_pwr_dbg.o scp_mbrain_dbg.o scp_tmon_dbg.o sap.o
@@ -41,6 +42,8 @@ vcp_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/include/mt-plat \
 	-include $(vendor)/include/soc/mediatek/smi.h -DDEBUG_DO -fno-pic
 mtk-scp-audio_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/scp/include \
 	-I$(mtk)/audio_ipi/include -I$(vendor)/sound/soc/mediatek/audio_scp
+mtk-scp-audiocommon_flags := $(mtk-scp-audio_flags) -I$(mtk)/adsp/include \
+	-I$(mtk)/scp/rv -DCONFIG_MTK_TINYSYS_SCP_SUPPORT_MODULE=1
 scp_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/include/mt-plat \
 	-I$(mtk)/scp/include -I$(mtk)/scp/rv -I$(vendor)/drivers/clk/mediatek \
 	-I$(vendor)/sound/soc/mediatek/common -I$(mtk)/aee/aed \
@@ -55,6 +58,6 @@ audio_ipi_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/scp/include \
 	-I$(mtk)/audio_ipi/include -I$(mtk)/adsp/include -I$(vendor)/sound/soc/mediatek/audio_scp \
 	-DCONFIG_MTK_AUDIODSP_SUPPORT_MODULE=1 -DMTK_AUDIO_IPI_ADSP_BASE_ONLY \
 	-DCONFIG_MTK_SCP_AUDIO_MODULE=1 -DMTK_AUDIO_IPI_X6833B
-$(foreach m,fs3xxx_haptic aw862xx_haptic mtk_gpueb vcp mtk-scp-audio scp audio_ipi,\
+$(foreach m,fs3xxx_haptic aw862xx_haptic mtk_gpueb vcp mtk-scp-audio scp mtk-scp-audiocommon audio_ipi,\
 	$(foreach unit,$($(m)-y),$(eval CFLAGS_$(unit) += $($(m)_flags))))
 endif

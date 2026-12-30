@@ -29,11 +29,12 @@ BOARD = {
     'mtk_gpueb': 'drivers/gpu/mediatek/gpueb',
     'vcp': 'drivers/misc/mediatek/vcp/rv',
     'mtk-scp-audio': 'sound/soc/mediatek/audio_scp',
+    'mtk-scp-audiocommon': 'sound/soc/mediatek/audio_scp',
     'scp': 'drivers/misc/mediatek/scp/rv',
     'audio_ipi': 'drivers/misc/mediatek/audio_ipi',
 }
 BOARD_PROVIDERS = ('mtk_tinysys_ipi mtk-mbox irq-dbg clk-common mtk-smi-dbg vcp_status '
-                   'system_heap mtk-scp-audiocommon emi-mpu mtk-afe-external aee_aed sec_debug '
+                   'system_heap emi-mpu mtk-afe-external aee_aed sec_debug '
                    'pinctrl-mtk-common-v2_debug adsp').split()
 VCU_PROVIDERS = ('aee_aed mtk-vcodec-common mtk-cmdq-drv-ext iommu_gz '
                  'cmdq-sec-drv mtk_sec_heap').split()

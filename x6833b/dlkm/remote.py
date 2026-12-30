@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""SCP remote side of three RAM register windows on diskless QEMU virt."""
+"""SCP remote side of the RAM register windows on diskless QEMU virt."""
 from contextlib import ExitStack
 import ctypes
 import mmap
@@ -39,6 +39,7 @@ class Remote:
         self.stop = threading.Event()
         self.locks = []
         self.vow = []
+        self.audio = []
         self.logger = []
         self.shutdown = []
         self.errors = []
@@ -48,12 +49,13 @@ class Remote:
             fd = os.memfd_create('x6833b-virt')
             stack.callback(os.close, fd)
             os.ftruncate(fd, 3 << 30)
-            self.infra, self.voice, self.log = [stack.enter_context(
+            self.infra, self.voice, self.log, self.mailbox = [stack.enter_context(
                 mmap.mmap(fd, 4096, offset=address - 0x40000000))
-                for address in (0x700e0000, 0x722fb000, 0x722fe000)]
+                for address in (0x700e0000, 0x722fb000, 0x722fe000, 0x722ff000)]
             self.awake = register(self.infra, 0xb14)
             self.control = register(self.log, 0x100)
             self.voice_irq = register(self.voice, 0x100)
+            self.audio_irq = register(self.mailbox, 0x100)
             thread = threading.Thread(target=self.run, name='virt-SCP')
             thread.start()
             stack.callback(thread.join)
@@ -91,8 +93,16 @@ class Remote:
                 raise ValueError('invalid voice command or trailing data')
             self.vow.append((head & 255, *payload[:length]))
             _store(self.voice_irq, 0, 3)
+        if _load(self.audio_irq, 2) == 1:
+            chan, length, options, cookie = struct.unpack_from('<4I', self.mailbox, 0)
+            if chan >= 10 or length > 112 or (options, cookie) != (0xffff0000, 0xdeadbeef):
+                raise ValueError('invalid MT6789 audio mailbox header')
+            self.audio.append((chan, self.mailbox[16:16 + length]))
+            _store(self.audio_irq, 0, 3)
 
     def verify(self, full):
+        if full and self.audio:
+            raise ValueError('audio mailbox is disabled in the phone DT')
         if not self.locks or len(self.locks) % 2 or self.locks != [0xa1, 0xa2] * (len(self.locks) // 2):
             raise ValueError(f'bad awake handshake: {self.locks[:32]}')
         if self.logger != [(0x4c4f4701, 0x733ca700, 0x180000)]:

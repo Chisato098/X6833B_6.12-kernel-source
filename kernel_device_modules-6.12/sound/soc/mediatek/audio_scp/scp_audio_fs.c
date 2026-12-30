@@ -123,6 +123,7 @@ static ssize_t scp_audio_debug_write(struct file *filp, const char __user *buffe
 }
 
 const struct file_operations scp_audio_debug_ops = {
+	.owner = THIS_MODULE,
 	.open = simple_open,
 	.read = scp_audio_debug_read,
 	.write = scp_audio_debug_write,

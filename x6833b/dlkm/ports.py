@@ -20,6 +20,7 @@ GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
 BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test'}
 SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp'}
 TINYSYS = {'scp.ko': '5c6f82b79470b96550a56dcdaabd3e033116ffc87e59e863134526a3d72ff4c9',
+           'mtk-scp-audiocommon.ko': 'f04a6adc7616e777488c76bfcc0bd0151f6a6fd9af010e75c71a703624d04d5a',
            'audio_ipi.ko': '183e1993b83f9e4f918d132521672d793c97b7691adf778c365b08009010e218'}
 AUDIO_IMPORTS = set(('hook_scp_ipi_queue_recv_msg_handler is_audio_mbox_init_done is_scp_ready '
                       'scp_A_register_notify scp_audio_ipi_registration scp_get_reserve_mem_phys '
@@ -126,6 +127,14 @@ def verify_providers(bundle, out):
                 exports.keys() - ref_exports.keys() != extras:
             raise ValueError('unexpected provider or export contract: ' + name)
         ref, actual = [REPORT['read_module'](p) for p in (before, after)]
+        if name == 'mtk-scp-audiocommon.ko':
+            legacy = {s.replace('scp-audio-mbox', 'scp_audio_mbox') for s in ref.aliases}
+            if set(actual.depends) != set(ref.depends) or set(actual.aliases) != set(ref.aliases) | legacy or \
+                    not {'free_irq', 'misc_deregister', 'mtk_mbox_probe', 'mtk_mbox_write_hd'} <= \
+                    module_versions(after)[0].keys() or actual.vermagic != ref.vermagic:
+                raise ValueError('wrong audio mailbox binding or lifecycle')
+            result[name] = {'reference': h, 'aliases': sorted(actual.aliases)}
+            continue
         if name == 'audio_ipi.ko':
             old, new = (module_versions(p)[0] for p in (before, after))
             if set(actual.depends) != {'adsp', 'scp', 'mtk_scp_audiocommon'} or \

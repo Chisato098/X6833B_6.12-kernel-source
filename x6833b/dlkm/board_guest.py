@@ -39,6 +39,8 @@ def bindings(tree):
             get(aw, 'reg', 'x') == '58', 'unexpected haptic selection')
     require(get(vcp, 'compatible') == 'mediatek,vcp' and get(vcp, 'status') == 'okay' and
             get(vcp, 'vcp-support', 'u') == '0' and
+            get('/scp_audio_mbox@107ff000', 'compatible') == 'mediatek,scp_audio_mbox' and
+            get('/scp_audio_mbox@107ff000', 'status') == 'disabled' and
             get('/snd_scp_audio', 'compatible') == 'mediatek,snd_scp_audio' and
             get('/snd_scp_audio', 'status') == 'disabled', 'review audio and VCP availability')
 

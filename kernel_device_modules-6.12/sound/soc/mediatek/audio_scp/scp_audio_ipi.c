@@ -24,7 +24,8 @@ int scp_send_message(unsigned int id, void *buf, unsigned int len,
 {
 	struct mtk_ipi_msg msg;
 
-	if (!buf || (len > (SHARE_BUF_SIZE - sizeof(struct mtk_ipi_msg_hd)))) {
+	if (!buf || id >= SCP_AUDIO_NR_IPI ||
+	    len > SHARE_BUF_SIZE - sizeof(struct mtk_ipi_msg_hd)) {
 		pr_info("%s(), buffer error, len:%u", __func__, len);
 		return SCP_IPI_ERROR;
 	}
@@ -53,7 +54,7 @@ int scp_audio_ipi_registration(unsigned int id,
 		return SCP_IPI_ERROR;
 
 	ipi_descs[id].name = name;
-	ipi_descs[id].handler = handler;
+	WRITE_ONCE(ipi_descs[id].handler, handler);
 	return SCP_IPI_DONE;
 }
 EXPORT_SYMBOL_GPL(scp_audio_ipi_registration);
@@ -68,25 +69,27 @@ int scp_audio_ipi_unregistration(unsigned int id)
 		return SCP_IPI_ERROR;
 
 	ipi_descs[id].name = "";
-	ipi_descs[id].handler = NULL;
+	WRITE_ONCE(ipi_descs[id].handler, NULL);
 	return SCP_IPI_DONE;
 }
 EXPORT_SYMBOL_GPL(scp_audio_ipi_unregistration);
 
 void hook_scp_ipi_queue_recv_msg_handler(recv_queue_handler_t queue_handler)
 {
-	recv_queue_callback = queue_handler;
+	WRITE_ONCE(recv_queue_callback, queue_handler);
 }
 EXPORT_SYMBOL_GPL(hook_scp_ipi_queue_recv_msg_handler);
 
 void unhook_scp_ipi_queue_recv_msg_handler(void)
 {
-	recv_queue_callback = NULL;
+	WRITE_ONCE(recv_queue_callback, NULL);
 }
 EXPORT_SYMBOL_GPL(unhook_scp_ipi_queue_recv_msg_handler);
 
 int audio_mbox_pin_cb(unsigned int id, void *prdata, void *buf, unsigned int len)
 {
+	recv_queue_handler_t queue = READ_ONCE(recv_queue_callback);
+	scp_audio_ipi_handler_t handler;
 	int ret = -EPIPE;
 
 	if (id >= SCP_AUDIO_NR_IPI) {
@@ -94,17 +97,18 @@ int audio_mbox_pin_cb(unsigned int id, void *prdata, void *buf, unsigned int len
 		return SCP_IPI_ERROR;
 	}
 
-	if (!ipi_descs[id].handler) {
+	handler = READ_ONCE(ipi_descs[id].handler);
+	if (!handler) {
 		pr_err("%s() invalid ipi handler %d\n", __func__, id);
 		return SCP_IPI_ERROR;
 	}
 
-	if (recv_queue_callback != NULL)
-		ret = recv_queue_callback(0, id, buf, len, ipi_descs[id].handler);
+	if (queue)
+		ret = queue(0, id, buf, len, handler);
 
 	// When recv queue is not ready, call handler directly
 	if (ret != 0)
-		ipi_descs[id].handler(id, buf, len);
+		handler(id, buf, len);
 
 	return SCP_IPI_DONE;
 }
@@ -113,6 +117,8 @@ static void audio_ipi_test_recv(int id, void *data, unsigned int len)
 {
 	int *value = (int *)data;
 
+	if (!data || len != sizeof(*value))
+		return;
 	pr_info("%s, MBOX receive from scp, id %d, value %d, len %d",
 		__func__, id, *value, len);
 }

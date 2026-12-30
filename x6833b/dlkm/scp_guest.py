@@ -21,6 +21,7 @@ from vcu_guest import clients
 SCP = '/soc/scp@10500000'
 DVFS = '/soc/scp-dvfs'
 AUDIO = '/snd_scp_audio'
+MAILBOX = '/scp_audio_mbox@107ff000'
 SPM = 'mtk-lpm-plat-v1-legacy.ko'
 RESERVED = '''
     peripheral@72000000 { reg = <0 0x72000000 0 0x400000>; no-map; };
@@ -38,7 +39,7 @@ SUPPLIERS = '''
 '''
 
 
-def tree_file(fixture, merged, work, audio=False, spi=137):
+def tree_file(fixture, merged, work, audio=False, spi=137, mailbox=False):
     bindings(merged)
 
     def get(*args):
@@ -80,6 +81,14 @@ def tree_file(fixture, merged, work, audio=False, spi=137):
     dts += 'reg = <' + ' '.join(hex(n) for n in regs) + '>;\n'
     dts += 'interrupts = <' + ' '.join(f'0 {n} 4' for n in range(150, 157)) + '>;\n'
     dts += '};\n'
+    require(get('-tx', merged, MAILBOX, 'reg') ==
+            '0 107ff000 0 100 0 107ff100 0 4 0 107ff10c 0 4'.split(), 'wrong single-channel mailbox')
+    omit = ['reg', 'interrupts'] + (['status'] if mailbox else [])
+    dts += 'scp_audio_mbox@722ff000 {\n' + copy(MAILBOX, omit) + '''
+        reg = <0 0x722ff000 0 0x100 0 0x722ff100 0 4 0 0x722ff10c 0 4>;
+        interrupts = <0 157 4>;
+    };
+'''
     dts += 'snd_scp_audio {\n' + copy(AUDIO, ['status'] if audio else []) + '};\n};\n'
     tree = work / 'scp.dtb'
     subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', tree, '-'], input=dts.encode(), check=True)
@@ -129,8 +138,10 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, f
     board = json.loads((trial / 'build.json').read_text())
     require(board['image'] == digest(pair / 'Image') == IMAGE_SHA and
             board['kernel_symvers'] == SYM_SHA, 'wrong BSP')
-    board['modules'] = {n: h for n, h in board['modules'].items() if n in ('mtk-scp-audio.ko', 'scp.ko', 'audio_ipi.ko')}
-    files, _ = closure(stage, drm, bundle, trial, board, [norm(SPM), 'mtk_scp_audio'])
+    modules = {'mtk-scp-audio.ko', 'mtk-scp-audiocommon.ko', 'scp.ko', 'audio_ipi.ko'}
+    board['modules'] = {n: h for n, h in board['modules'].items() if n in modules}
+    root = 'mtk_scp_audiocommon' if mode == 'mailbox' else 'mtk_scp_audio'
+    files, _ = closure(stage, drm, bundle, trial, board, [norm(SPM), root])
     actions = 'set -eu\ncd /lib/modules\n'
     for path in list(files):
         name = Path(path).name
@@ -141,6 +152,20 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, f
                 actions += f'if insmod {SPM}; then exit 3; fi\nif grep -q spm-irq /proc/interrupts; then exit 4; fi\n'
             else:
                 actions += f'insmod {SPM}\ngrep spm-irq /proc/interrupts\n'
+        elif name == 'mtk-scp-audiocommon.ko' and mode == 'mailbox':
+            actions += '''for pass in 1 2 3; do
+    insmod mtk-scp-audiocommon.ko
+    sha256sum /sys/kernel/btf/mtk_scp_audiocommon
+    test -e /sys/bus/platform/devices/722ff000.scp_audio_mbox/driver
+    grep audio_mailbox /proc/interrupts
+    echo "$pass" >/sys/class/misc/scp_audio_ipi/audio_ipi_test
+    rmmod mtk_scp_audiocommon
+    test ! -e /sys/class/misc/scp_audio_ipi
+    test ! -e /sys/bus/platform/devices/722ff000.scp_audio_mbox/driver
+    if grep -q audio_mailbox /proc/interrupts; then exit 12; fi
+    echo RV-DETACH:$pass
+done
+'''
         elif name == 'audio_ipi.ko' and llvm:
             actions += '''for attempt in 1 2 3; do
     insmod audio_ipi.ko
@@ -176,12 +201,21 @@ done
         work = Path(tmp).resolve()
         if llvm:
             files.update({p.name: p for p in clients(llvm, work, HERE / 'ports/audio_client.c')})
-        tree, registers = tree_file(fixture, merged, work, spi=138 if mode == 'wrong-irq' else 137)
+        tree, registers = tree_file(fixture, merged, work, spi=138 if mode == 'wrong-irq' else 137,
+                                    mailbox=mode == 'mailbox')
         remote = Remote()
         text = guest.run(pair / 'Image', tree, busybox, actions, files, log, timeout=360,
                          registers=registers, firmware=firmware, ram_peer=remote)
     print(remote.verify(False))
     validate(text, mode)
+    if mode == 'mailbox':
+        expected = [(1, struct.pack('<I', i)) for i in (1, 2, 3)]
+        require(remote.audio == expected and re.findall('^RV-DETACH:(.)$', text, re.M) == list('123') and
+                text.count(board['split_btf']['mtk-scp-audiocommon.ko'] +
+                           '  /sys/kernel/btf/mtk_scp_audiocommon\n') == 3, 'audio mailbox lifecycle failed')
+        print('MT6789 mailbox: 3 probe, payload, IRQ and release cycles;', count, 'versions checked')
+        return
+    require(not remote.audio, 'unexpected audio traffic with stock DT')
     if llvm:
         require(re.findall('^AUDIO-DETACH:(.)$', text, re.M) == list('123') and
                 re.findall(r'^AUDIO-OK:(\d+) 33 scenes, 264 bytes, 223 rejected IDs$', text, re.M)
@@ -216,6 +250,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in 'pair bundle stage drm trial probes merged fixture busybox firmware log'.split():
         parser.add_argument(name, type=Path)
-    parser.add_argument('--mode', choices=('board', 'wrong-irq'), default='board')
+    parser.add_argument('--mode', choices=('board', 'wrong-irq', 'mailbox'), default='board')
     parser.add_argument('--llvm', type=Path, help='exercise both stock audio HAL layouts')
     execute(**vars(parser.parse_args()))
