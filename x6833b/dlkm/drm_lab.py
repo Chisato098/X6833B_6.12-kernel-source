@@ -32,7 +32,7 @@ def prepare(src, out, mode):
     drm = src / 'kernel_device_modules-6.12/drivers/gpu/drm/mediatek/mediatek_v2'
     files = {'Kbuild': HERE / 'drm/Kbuild'}
     if mode in ('target', 'guest', 'replay'):
-        for name in ('x6833b_drm.c', 'x6833b_drm.h'):
+        for name in ('x6833b_drm.c', 'x6833b_drm.h', 'x6833b_pq.c'):
             files[name] = drm / name
     if mode == 'guest':
         files['drm_peer.c'] = HERE / 'drm/drm_peer.c'

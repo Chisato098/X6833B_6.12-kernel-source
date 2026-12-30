@@ -32,7 +32,7 @@ class DrmTest(unittest.TestCase):
             self.assertEqual(hrt, {'x6833b_hrt_test'})
             self.assertEqual(no_providers, [])
             self.assertEqual(sum(n.endswith('.c') for n in base), 81)
-            self.assertEqual(target.keys() - base.keys(), {'x6833b_drm.c', 'x6833b_drm.h'})
+            self.assertEqual(target.keys() - base.keys(), {'x6833b_drm.c', 'x6833b_drm.h', 'x6833b_pq.c'})
             self.assertEqual(guest.keys() - target.keys(), {'drm_peer.c'})
             self.assertEqual(replay.keys() - target.keys(), {'drm_replay.c'})
             self.assertTrue(target.items() <= replay.items())
@@ -55,13 +55,13 @@ class DrmTest(unittest.TestCase):
         btf = 'a' * 64
         good = btf + '  /sys/kernel/btf/x6833b_drm_test\n'
         for bits, layer, panel in [(32, 136, 20), (64, 168, 32)]:
-            for case in ('permissions', f'layers={layer}', 'boot-frame', f'panels={panel}', 'prefix-and-dispatch'):
+            for case in ('permissions', f'layers={layer}', 'boot-frame', f'panels={panel}', 'prefix-and-dispatch', 'pq=21'):
                 good += f'DRM_PASS:bits={bits} {case}\n'
         good += 'DRM_UNLOADED\n'
         drm_guest.validate(good, btf)
         for bad in (good * 2, good.replace('DRM_UNLOADED', ''), good.replace('bits=32', 'bits=64'),
                     good.replace('layers=136', 'layers=168'), good.replace(btf, 'b' * 64),
-                    good.replace('boot-frame', 'skipped'),
+                    good.replace('boot-frame', 'skipped'), good.replace('pq=21', 'pq=20'),
                     good + 'Unknown symbol', good + 'DRM_FAIL:line=19', good + 'X6833B-LAB-FAIL'):
             with self.assertRaises(ValueError):
                 drm_guest.validate(bad, btf)

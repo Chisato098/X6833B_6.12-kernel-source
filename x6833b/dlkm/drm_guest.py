@@ -18,7 +18,7 @@ from vcu_guest import clients
 
 def validate(text, btf):
     expected = [f'DRM_PASS:bits={bits} {case}' for bits, ls, ps in ((32, 136, 20), (64, 168, 32))
-                for case in ('permissions', f'layers={ls}', 'boot-frame', f'panels={ps}', 'prefix-and-dispatch')]
+                for case in ('permissions', f'layers={ls}', 'boot-frame', f'panels={ps}', 'prefix-and-dispatch', 'pq=21')]
     require([line for line in text.splitlines() if line.startswith('DRM_PASS:')] == expected,
             'incomplete or reordered display cases')
     require(not re.search(r'DRM_FAIL|X6833B-LAB-FAIL|Unknown symbol|disagrees about version|'
@@ -107,10 +107,10 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
             board['contract'] == verify_build(bundle, target, 'target') and
             board['modules'] == {DRM: digest(target / DRM)} and
             virtual['modules'] == {test: digest(peer / test)}, 'wrong display builds')
-    for name in board['sources'] if replay else ('x6833b_drm.h', 'x6833b_drm.c', 'Kbuild'):
+    for name in board['sources'] if replay else ('x6833b_drm.h', 'x6833b_drm.c', 'x6833b_pq.c', 'Kbuild'):
         require(board['sources'][name] == virtual['sources'][name] == digest(target / name) ==
                 digest(peer / name), 'board/guest source mismatch: ' + name)
-    objects = ['x6833b_drm.o']
+    objects = ['x6833b_drm.o', 'x6833b_pq.o']
     if replay:
         objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o', 'mtk_dsi.o']
     for name in objects:
@@ -157,7 +157,7 @@ echo DRM_UNLOADED
         print('DSI: nine mode decisions; HRT: two BSP negative controls, 24 matched pairs, 48 frames, software CRTC')
     else:
         validate(text, virtual['split_btf'][PEER])
-        print('DRM: 10/10 ARM32 and ARM64 cases passed; virtual panels, no physical display')
+        print('DRM: 12/12 ARM32 and ARM64 groups passed, including 21 PQ commands; virtual panels')
 
 
 if __name__ == '__main__':

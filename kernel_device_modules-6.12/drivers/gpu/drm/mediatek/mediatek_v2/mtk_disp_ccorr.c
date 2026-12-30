@@ -960,6 +960,9 @@ static void disp_ccorr_get_property_value(struct mtk_ddp_comp *comp, struct devi
 	ret = of_property_read_u32(node, "ccorr-linear", &(ccorr_data->is_linear));
 	if (ret)
 		PQ_ERR("read ccorr-linear failed\n");
+#ifdef X6833B_DRM_LEGACY
+	primary_data->disp_ccorr_caps.ccorr_linear = ccorr_data->is_linear;
+#endif
 	DDPINFO("%s(%s):ccorr_bit:%d,ccorr_number:%d, is_linear: %d\n",
 		__func__, mtk_dump_comp_str(comp), primary_data->disp_ccorr_caps.ccorr_bit,
 		primary_data->disp_ccorr_caps.ccorr_number, ccorr_data->is_linear);
@@ -1091,6 +1094,28 @@ static int disp_ccorr_ioctl_transact(struct mtk_ddp_comp *comp,
 	case PQ_CCORR_AIBLD_CV_MODE:
 		ret = disp_ccorr_act_sbd_cv_mode(comp, data);
 		break;
+#ifdef X6833B_DRM_LEGACY
+	case PQ_CCORR_SET_PQ_CAPS: {
+		struct mtk_disp_ccorr_primary *primary = ccorr_data->primary_data;
+		u32 linear;
+
+		if (data_size != sizeof(*pq_info) || primary->disp_ccorr_number != 1)
+			return -EINVAL;
+		pq_info = data;
+		linear = pq_info->ccorr_caps.ccorr_linear;
+		if (linear > 1)
+			return -EINVAL;
+		/* The stock service only switches the transfer function. Width
+		 * and engine count are hardware properties from the board DT.
+		 */
+		mutex_lock(&primary->data_lock);
+		WRITE_ONCE(ccorr_data->is_linear, linear);
+		WRITE_ONCE(primary->disp_ccorr_caps.ccorr_linear, linear);
+		mutex_unlock(&primary->data_lock);
+		ret = 0;
+		break;
+	}
+#endif
 	case PQ_CCORR_GET_PQ_CAPS:
 		pq_info = (struct mtk_drm_pq_caps_info *)data;
 		ret = disp_ccorr_act_get_ccorr_caps(comp, &pq_info->ccorr_caps);

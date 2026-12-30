@@ -328,6 +328,12 @@ long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EINVAL;
 		goto standard;
 	default:
+		if (DRM_IOCTL_NR(cmd) >= DRM_COMMAND_BASE + 0x1d &&
+		    DRM_IOCTL_NR(cmd) <= DRM_COMMAND_BASE + 0x58) {
+			ret = x6833b_pq_ioctl(file, cmd, req.arg);
+			if (ret != -ENOIOCTLCMD)
+				return ret;
+		}
 		goto standard;
 	}
 	if (index >= driver->num_ioctls || !driver->ioctls[index].func)

@@ -7,7 +7,7 @@ ccflags-y += -I$(DEVICE_MODULES_PATH)/include -I$(DEVICE_MODULES_PATH)/include/u
 
 ifeq ($(X6833B_DRM),guest)
 obj-m := x6833b_drm_test.o
-x6833b_drm_test-y := x6833b_drm.o drm_peer.o
+x6833b_drm_test-y := x6833b_drm.o x6833b_pq.o drm_peer.o
 else ifneq ($(filter base target replay,$(X6833B_DRM)),)
 include $(src)/ddk.mk
 
@@ -49,9 +49,10 @@ ccflags-y += $(foreach mod,$(ddk-modules),-DCONFIG_$(mod)_MODULE=1) \
 	-DDISP_STASH_ENABLE=1 -DHDCP_TEE_TYPE_TRUSTONIC=1 -DDPTX_HDCP_ENABLE=1 \
 	$(ddk-warnings)
 ifneq ($(filter target replay,$(X6833B_DRM)),)
-mediatek-drm-y += x6833b_drm.o
+mediatek-drm-y += x6833b_drm.o x6833b_pq.o
 ccflags-y += -DX6833B_DRM_LEGACY=1
 CFLAGS_REMOVE_x6833b_drm.o += $(ddk-warnings)
+CFLAGS_REMOVE_x6833b_pq.o += $(ddk-warnings)
 endif
 ifeq ($(X6833B_DRM),replay)
 # The virtual CRTC replaces platform registration only in the test object.

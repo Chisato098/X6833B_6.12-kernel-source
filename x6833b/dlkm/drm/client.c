@@ -245,11 +245,120 @@ static int permissions(int master)
 		other = open("/dev/card0", O_RDWR);
 		CHECK(other >= 0);
 		CHECK(ioctl(other, LAYERS, NULL) < 0 && errno == EACCES);
+		CHECK(!ioctl(other, 0xc00c6475, guarded(12)));
 		exit(0);
 	}
 	CHECK(waitpid(pid, &status, 0) == pid && status == 0);
 	printf("DRM_PASS:bits=%d %s\n", BITS, __func__);
 	return 0;
+}
+
+static void pq(int fd, int render)
+{
+	static const uint32_t cmds[] = {
+		0xe004645d, 0xc080645f, 0xc03c6460, 0xc0046461, 0xc0046462,
+		0xc8046463, 0xf4e06465, 0xc5e06466, 0xc0046467, 0xc004646a,
+		0xc014646b, 0xc1246470, 0xc2d06471, 0xc1206472, 0xc0046473,
+		0xc0086474, 0xc00c6475, 0xc0086483, 0xc0046489, 0xc00c6495,
+		0xc0016498,
+	};
+	uint32_t *p = NULL;
+
+	for (int i = 0; i < ARRAY_SIZE(cmds); i++) {
+		uint32_t cmd = cmds[i];
+		int size = (cmd >> 16) & 0x3fff;
+		uint8_t *raw = guarded(size);
+		uint32_t *w = (uint32_t *)raw;
+
+		CHECK(ioctl(render, cmd, NULL) < 0 && errno == EACCES);
+		CHECK(ioctl(fd, cmd ^ 0x10000, raw) < 0 && errno == EINVAL);
+		CHECK(ioctl(fd, cmd ^ 0x80000000, raw) < 0 && errno == EINVAL);
+		CHECK(ioctl(fd, cmd, raw + 1) < 0 && errno == EFAULT);
+		switch (cmd & 0xff) {
+		case 0x5d:
+		case 0x63:
+		case 0x65:
+		case 0x66:
+			raw[4] = 0xd9;
+			raw[size - 1] = 0x71;
+			break;
+		case 0x60:
+			w[0] = 1;
+			CHECK(ioctl(fd, cmd, raw) < 0 && errno == EINVAL);
+			w[0] = 0;
+			break;
+		case 0x6a:
+		case 0x73:
+			w[0] = 1;
+			break;
+		case 0x70:
+			w[0] = 1;
+			w[33] = 191;
+			w[72] = 0x123;
+			break;
+		case 0x71:
+		case 0x74:
+		case 0x75:
+			memset(raw, 0xa5, size);
+			break;
+		case 0x72:
+			p = w;
+			p[28] = 432;
+			p[29] = 851;
+			p[62] = 191;
+			p[63] = 4095;
+			p[65] = 1;
+			p[66] = 33;
+			p[67] = 4096;
+			p[68] = 6501;
+			p[69] = 8192;
+			p[70] = p[71] = ~0U;
+			break;
+		case 0x83:
+			w[1] = 32;
+			CHECK(ioctl(fd, cmd, raw) < 0 && errno == EINVAL);
+			w[1] = 1;
+			break;
+		case 0x95:
+			w[2] = 2;
+			CHECK(ioctl(fd, cmd, raw) < 0 && errno == EINVAL);
+			w[2] = 1;
+			break;
+		case 0x98:
+			raw[0] = 2;
+			CHECK(ioctl(fd, cmd, raw) < 0 && errno == EINVAL);
+			raw[0] = 1;
+			break;
+		}
+		CHECK(!ioctl(fd, cmd, raw));
+		if ((cmd & 0xff) == 0x62)
+			CHECK(w[0] == 1789);
+		if ((cmd & 0xff) == 0x75)
+			CHECK(w[0] == 1080 && w[1] == 2460 && !w[2]);
+		if ((cmd & 0xff) != 0x71)
+			continue;
+		CHECK(w[0] == 3 && w[1] == 3071 && (int)w[2] == -13 && w[3] == 14);
+		CHECK(w[70] == 1 && w[71] == 0xa5a5a5a5 && w[72] == w[71] && w[73] == w[71]);
+		CHECK(w[74] == 2 && w[75] == 5 && w[76] == 1 && !w[77]);
+		for (int j = 0; j < 33; j++) {
+			CHECK(w[4 + j] == 100 + j && w[37 + j] == 200 + j);
+			CHECK(w[78 + j] == 300 + j && w[111 + j] == 400 + j);
+		}
+		for (int j = 0; j < 16; j++)
+			CHECK(w[144 + j] == 500 + j && w[160 + j] == 600 + j);
+		CHECK(w[176] == 1080 && w[177] == 2460 && w[178] == 1 && w[179] == w[71]);
+	}
+	CHECK(p && p[63] == 4095 && p[69] == 8192 && p[71] == ~0U);
+	p[63] = 0;
+	p[66] = 17;
+	CHECK(!ioctl(fd, 0xc1206472, p) && p[29] == 851);
+	p[63] = 4096;
+	CHECK(ioctl(fd, 0xc1206472, p) < 0 && errno == EINVAL);
+	p[63] = ~0U;
+	CHECK(ioctl(fd, 0xc1206472, p) < 0 && errno == EINVAL);
+	CHECK(ioctl(fd, 0xc0206477, guarded(32)) < 0 && errno == ENODATA);
+	CHECK(ioctl(fd, 0xc00c6469, guarded(12)) < 0 && errno == EINVAL);
+	printf("DRM_PASS:bits=%d %s=21\n", BITS, __func__);
 }
 
 /* The replay node also exposes the actual 6.12 layering callback. Compare
@@ -392,6 +501,7 @@ int main(int argc, char **argv)
 	boot_frame(fd);
 	CHECK(!panel_info(fd, render));
 	CHECK(!unchanged(fd));
+	pq(fd, render);
 	CHECK(!close(render) && !close(fd));
 	return 0;
 }

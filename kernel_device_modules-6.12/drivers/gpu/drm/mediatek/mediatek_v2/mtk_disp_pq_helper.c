@@ -37,6 +37,9 @@
 #include "mtk_disp_oddmr/mtk_disp_oddmr_tuning.h"
 #include "mtk_disp_vidle.h"
 #include "mtk_disp_dbi_count.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 
 
 #define REQUEST_MAX_COUNT 20
@@ -993,8 +996,8 @@ int mtk_drm_ioctl_pq_frame_config(struct drm_device *dev, void *data,
 	return ret;
 }
 
-int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
-	void *data, bool user_lock)
+static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
+			   void *data, bool user_lock, struct mtk_drm_pq_param *prepared)
 {
 	struct mtk_drm_pq_config_ctl *params = data;
 	unsigned int cmds_len = params->len;
@@ -1010,11 +1013,12 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
 	bool need_wait_done = false;
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	int status = prepared ? -ENODEV : 0;
 
 	DDPDBG("%s:%d ++, crtc index:%d\n", __func__, __LINE__, index);
 	mtk_drm_trace_begin("disp_pq_helper_frame_config");
 
-	if (!cmds_len || cmds_len > REQUEST_MAX_COUNT || params->data == NULL) {
+	if (!cmds_len || cmds_len > REQUEST_MAX_COUNT || (!prepared && !params->data)) {
 		PQ_ERR("%s:%d, invalid requests for pq config\n",
 			__func__, __LINE__);
 		mtk_drm_trace_end();
@@ -1022,7 +1026,14 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 		return -1;
 	}
 
-	if (copy_from_user(&requests, params->data, sizeof(struct mtk_drm_pq_param) * cmds_len)) {
+	if (prepared) {
+		/* Only the board converter supplies one kernel-owned payload. */
+		if (cmds_len != 1 || is_atomic_commit) {
+			mtk_drm_trace_end();
+			return -EINVAL;
+		}
+		requests[0] = *prepared;
+	} else if (copy_from_user(&requests, params->data, sizeof(*requests) * cmds_len)) {
 		mtk_drm_trace_end();
 
 		return -1;
@@ -1104,6 +1115,19 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 				char stack_kdata[128];
 				char *kdata = NULL;
 
+				if (prepared) {
+					if (ksize != usize) {
+						status = -EINVAL;
+						continue;
+					}
+					status = mtk_ddp_comp_pq_frame_config(comp, pq_cmdq_handle,
+							cmd, prepared->data, usize);
+					if (!status && cmd == PQ_AAL_INIT_REG)
+						mtk_ddp_comp_io_cmd(comp, pq_cmdq_handle,
+								    FRAME_DIRTY, NULL);
+					continue;
+				}
+
 				if (in_size <= sizeof(stack_kdata))
 					kdata = stack_kdata;
 				else
@@ -1133,6 +1157,16 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 	}
 	if (!is_atomic_commit)
 		mtk_vidle_user_power_release_by_gce(DISP_VIDLE_USER_DISP_CMDQ, pq_cmdq_handle);
+
+	if (status) {
+		cmdq_pkt_destroy(pq_cmdq_handle);
+		if (need_wait_done) {
+			atomic_set(&pq_data->cfg_done, 1);
+			wake_up_interruptible(&pq_data->cfg_done_wq);
+		}
+		mtk_drm_trace_end();
+		return status;
+	}
 
 	/* atomic commit will flush in crtc */
 	if (!is_atomic_commit) {
@@ -1185,6 +1219,10 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 			mtk_vidle_user_power_keep(DISP_VIDLE_USER_CRTC);
 		if (cmdq_pkt_flush_threaded(pq_cmdq_handle, frame_cmdq_cb, cb_data) < 0) {
 			PQ_ERR("failed to flush %s\n", __func__);
+			if (prepared) {
+				cmdq_pkt_destroy(pq_cmdq_handle);
+				status = -EIO;
+			}
 			if (need_wait_done) {
 				need_wait_done = false;
 				atomic_set(&pq_data->cfg_done, 1);
@@ -1207,8 +1245,126 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 	DDPDBG("%s:%d --\n", __func__, __LINE__);
 	mtk_drm_trace_end();
 
-	return 0;
+	return status;
 }
+
+int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
+	void *data, bool user_lock)
+{
+	return pq_frame_config(crtc, cmdq_handle, data, user_lock, NULL);
+}
+
+#ifdef X6833B_DRM_LEGACY
+static DEFINE_MUTEX(x6833b_property_lock);
+
+static int x6833b_properties(struct drm_crtc *crtc, const u32 *old)
+{
+	/* In 5.10 properties 0..6 are engine bypass bits. 5 and 6 control
+	 * C3D and TDSHP, neither of which is wired into this SoC's display.
+	 */
+	static const u32 engines[] = {
+		MTK_DISP_PQ_COLOR_RELAY, MTK_DISP_PQ_CCORR_RELAY, MTK_DISP_PQ_GAMMA_RELAY,
+		MTK_DISP_PQ_DITHER_RELAY, MTK_DISP_PQ_AAL_RELAY,
+	};
+	struct mtk_pq_relay_enable relay = { .caller = PQ_FEATURE_HAL_PROPERTY_DEBUG };
+	struct pq_common_data *pq = to_mtk_crtc(crtc)->pq_data;
+	u32 properties[32] = {
+		[DISP_PQ_CCORR_SILKY_BRIGHTNESS] = !!old[7],
+		[DISP_PQ_GAMMA_SILKY_BRIGHTNESS] = !!old[8],
+		[DISP_PQ_DITHER_COLOR_DETECT] = !!old[9],
+	};
+	/* Native SET_PROPERTY only consumes the first three of the 32 words. */
+	u32 *mask = &pq->new_persist_property[DISP_PQ_PERSIST_PROPERTY_MAX];
+	u32 next = 0, change;
+	int i, ret = 0;
+
+	static_assert(DISP_PQ_PERSIST_PROPERTY_MAX == 3);
+	for (i = 0; i < ARRAY_SIZE(engines); i++)
+		if (old[i])
+			next |= engines[i];
+	mutex_lock(&x6833b_property_lock);
+	change = *mask ^ next;
+	for (i = 0; i < 2; i++) {
+		relay.enable = i;
+		relay.relay_engines = change & (i ? next : ~next);
+		if (!relay.relay_engines)
+			continue;
+		ret = disp_pq_proxy_virtual_relay_engines(crtc, &relay);
+		if (ret) {
+			ret = ret < 0 ? ret : -EAGAIN;
+			goto out;
+		}
+		*mask ^= relay.relay_engines;
+	}
+	ret = disp_pq_proxy_virtual_get_persist_property(crtc, properties);
+out:
+	mutex_unlock(&x6833b_property_lock);
+	return ret;
+}
+
+int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
+		    struct mtk_drm_pq_param *request, unsigned int trigger)
+{
+	struct mtk_drm_private *priv = dev->dev_private;
+	struct mtk_drm_pq_config_ctl ctl = { .len = 1, .check_trigger = trigger };
+	unsigned int type = request->cmd >> 16, cmd = request->cmd & 0xffff;
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_ddp_comp *comp;
+	struct drm_crtc *crtc;
+	const struct pq_cmd_prop *prop;
+
+	if (!priv || !priv->data || priv->data->mmsys_id != MMSYS_MT6789 || !priv->crtc[0])
+		return -ENODEV;
+	crtc = priv->crtc[0];
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (!mtk_crtc->pq_data || !(mtk_crtc->crtc_caps.crtc_ability & ABILITY_PQ) ||
+	    atomic_read(&mtk_crtc->pq_data->pipe_info_filled) != 1)
+		return -EAGAIN;
+	if (mtk_crtc->is_dual_pipe || type >= MTK_DISP_PQ_NUM)
+		return -EOPNOTSUPP;
+	prop = disp_pq_get_pq_cmd_prop(cmd);
+	if (cmd != PQ_AAL_INIT_DRE30 && cmd != PQ_CCORR_SET_PQ_CAPS &&
+	    (!prop || prop->size != request->size))
+		return -EINVAL;
+	if (type == MTK_DISP_VIRTUAL_TYPE) {
+		switch (cmd) {
+		case PQ_VIRTUAL_SET_PROPERTY:
+			return x6833b_properties(crtc, request->data);
+		case PQ_VIRTUAL_RELAY_ENGINES:
+			return disp_pq_proxy_virtual_relay_engines(crtc, request->data);
+		case PQ_VIRTUAL_GET_IRQ:
+			comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, MTK_DISP_CCORR, 0);
+			if (IS_ERR_OR_NULL(comp))
+				return -ENODEV;
+			return disp_ccorr_act_get_irq(comp, request->data);
+		default:
+			return -EINVAL;
+		}
+	}
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, pq_module_matches[type].type, 0);
+	if (IS_ERR_OR_NULL(comp) || comp->mtk_crtc != mtk_crtc)
+		return -ENODEV;
+	if (type == MTK_DISP_PQ_AAL) {
+		struct mtk_disp_aal_primary *aal = comp_to_aal(comp)->primary_data;
+
+		if (!aal || !aal->aal_fo || !aal->aal_fo->mtk_aal_support ||
+		    aal->aal_fo->mtk_dre30_support)
+			return -EOPNOTSUPP;
+	}
+	if (cmd == PQ_CCORR_SET_CCORR) {
+		struct DRM_DISP_CCORR_COEF_T *coef = request->data;
+
+		/* The 5.10 first word selects CCORR0. 6.12 selects its transfer function. */
+		coef->linear = READ_ONCE(comp_to_ccorr(comp)->is_linear);
+	}
+	if (trigger) {
+		if (!READ_ONCE(mtk_crtc->enabled) || !mtk_crtc->gce_obj.client[CLIENT_CFG])
+			return -EAGAIN;
+		return pq_frame_config(crtc, NULL, &ctl, true, request);
+	}
+	return mtk_ddp_comp_pq_ioctl_transact(comp, cmd, request->data, request->size);
+}
+#endif
 
 static void disp_pq_helper_fill_tuning_table(struct mtk_ddp_comp *comp,
 	int comp_type, int path_order, resource_size_t pa, resource_size_t companion_pa)
