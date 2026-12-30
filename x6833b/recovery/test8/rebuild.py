@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Rebuild the pinned TEST8 recovery from local inputs; never flash it."""
+"""Rebuild the pinned TEST8 or TEST9 recovery from local inputs; never flash it."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -55,6 +55,15 @@ def add_header(name, inode):
     return header + bytes(-len(header) % 4)
 
 
+def update_listener(stage):
+    # Trustonic 510 FSD2 reports the STH2 listener before Daemon running.
+    legacy = b'/^Start listening to secure world( |$)/'
+    supported = b'/^(Start listening to secure world|run: Start listening for request from STH2)( |$)/'
+    if stage.count(legacy) != 1:
+        raise ValueError('Unexpected MobiCore readiness check')
+    return stage.replace(legacy, supported)
+
+
 def ramdisk(files, trailer, args, pins):
     for name, inode in pins['extra'].items():
         files[name] = (add_header(name, inode), b'')
@@ -86,6 +95,8 @@ def ramdisk(files, trailer, args, pins):
             if data[key].count(before) != 1:
                 raise ValueError(key)
             data[key] = data[key].replace(before, after)
+    if args.test9:
+        data['fox-stage'] = update_listener(data['fox-stage'])
     raw = bytearray()
     for name, (header, _) in files.items():
         payload = data[name]
@@ -94,11 +105,17 @@ def ramdisk(files, trailer, args, pins):
         raw.extend(bytes(-len(payload) % 4))
     raw.extend(trailer)
     raw.extend(bytes(-len(raw) % 512))
+    if args.test9:
+        # Preserve the trailing newc padding inherited from repacking TEST8.
+        raw.extend(bytes(512))
     return subprocess.check_output(['lz4', '-l', '-12', '-c'], input=raw)
 
 
 def build(args, root):
     pins = json.loads((HERE / 'inputs.json').read_text())
+    if args.test9:
+        pins['extra']['test9-check.sh'] = 8257537
+        pins['result'] = 'e431b3cdcef11b0bf2ca5ffd4a8811f368768e58456aa923f437bb449c1e421d'
     base = checked(args.base, pins['base'])
     files, trailer, first, dt, table = unpack(base)
     (root / 'base.dtb').write_bytes(dt[64:u(base, 2100)])
@@ -130,6 +147,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('base', 'overlay', 'modules', 'fstab', 'output'):
         parser.add_argument(key, type=Path)
+    parser.add_argument('--test9', action='store_true', help='Build the phone-tested TEST9 image')
     parser.add_argument('--avbtool', default='avbtool')
     with tempfile.TemporaryDirectory() as directory:
         build(parser.parse_args(), Path(directory))
