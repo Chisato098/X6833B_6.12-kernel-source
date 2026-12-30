@@ -20,7 +20,7 @@ from test9_stage import (ANDROID, DLKM, REPORT, SIGNATURE, check_versions, norm,
 
 TEST11 = '5bf4600d49fe3277a921e92432b5ebf0dee108077036b37c1f5ef776ce3a5960'
 CANDIDATES = 'f2f2aa4916f59559ca6fdbcfcae310eb4db3a1596620e4bb5dbd8c8bf5fb6b2d'
-BOARD = set('mtk-scp-audio fair fs3xxx_haptic look_around shrink_slabd trans_sched vcp'.split())
+BOARD = set('audio_ipi mtk-scp-audio fair fs3xxx_haptic look_around shrink_slabd trans_sched vcp'.split())
 PERF = {'fpsgo', 'pnpmgr', 'tran_fre', 'mtk_fpsgo_v3'}
 STORAGE = {'dev_gc', 'defrag_gc_ko'}
 REPEATED = {'fpsgo.ko', 'tran_fre.ko'}
@@ -32,7 +32,7 @@ def production(bundle, folder, mode, btf, release):
     """Only select deployment objects from an exact, production-mode build."""
     data = json.loads((folder / 'build.json').read_text())
     keys = {'board': BOARD, 'perf': PERF, 'gc': STORAGE}[mode]
-    expected = keys | ({'aw862xx_haptic', 'mtk_gpueb', 'scp', 'audio_ipi'} if mode == 'board' else set())
+    expected = keys | ({'aw862xx_haptic', 'mtk_gpueb', 'scp'} if mode == 'board' else set())
     require(data.get('ports', 'board') == mode and data['release'] == release and
             data['image'] == IMAGE_SHA and data['kernel_symvers'] == SYM_SHA and
             data['base_btf'] == btf and set(data['modules']) == {n + '.ko' for n in expected} and
@@ -91,7 +91,8 @@ def layout(mods, base, rows):
             set(early + automatic + rc + optional) == mods.keys() and len(mods) == 356,
             'unexpected release inventory')
     for g in GROUPS:
-        require([n for n in result[g] if n in base[g]] == base[g], 'reordered TEST2: ' + g)
+        order = ports.transport_first(base[g]) if g == 'vendor_dlkm' else base[g]
+        require([n for n in result[g] if n in base[g]] == order, 'reordered TEST2: ' + g)
     return result
 
 
@@ -156,7 +157,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
             (early / n).write_bytes(files[n])
         for group in GROUPS[1:]:
             for n in base[group]:
-                if n != ports.CORE:
+                if n not in (ports.CORE, 'audio_ipi.ko'):
                     shutil.copyfile(baseline / DLKM['PREFIX'] / n, late / n)
         for n, (source, split) in new.items():
             require(not (late / n).exists() and not (early / n).exists(), 'duplicate: ' + n)
