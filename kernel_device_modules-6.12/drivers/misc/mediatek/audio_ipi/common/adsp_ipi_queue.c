@@ -34,7 +34,7 @@
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
-#include <scp_helper.h>
+#include <scp.h>
 #include <scp_audio_ipi.h>
 #endif
 
@@ -61,7 +61,7 @@
  */
 
 #define MAX_DSP_MSG_NUM_IN_QUEUE (64)
-#if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
+#if IS_ENABLED(CONFIG_MTK_SCP_AUDIO) && !IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 #define SCP_SHARE_BUF_SIZE 128
 #define DSP_MSG_BUFFER_SIZE ((SCP_SHARE_BUF_SIZE) - 16)
 #else
@@ -545,7 +545,8 @@ int dsp_send_msg_to_queue(
 		pr_info("dsp_id: %u error!!", dsp_id);
 		return -EOVERFLOW;
 	}
-	if (buf == NULL || len > DSP_MSG_BUFFER_SIZE) {
+	if (buf == NULL || len > DSP_MSG_BUFFER_SIZE ||
+	    (dsp_id == AUDIO_OPENDSP_USE_RV_A && len > MAX_IPI_MSG_BUF_SIZE)) {
 		pr_info("buf: %p, len: %u!! return", buf, len);
 		return -EFAULT;
 	}
@@ -675,7 +676,8 @@ int dsp_dispatch_ipi_handler_to_queue(
 
 	if (dsp_id >= NUM_OPENDSP_TYPE)
 		return -EOVERFLOW;
-	if (buf == NULL || len > DSP_MSG_BUFFER_SIZE)
+	if (buf == NULL || len > DSP_MSG_BUFFER_SIZE ||
+	    (dsp_id == AUDIO_OPENDSP_USE_RV_A && len > MAX_IPI_MSG_BUF_SIZE))
 		return -EFAULT;
 	if (ipi_handler == NULL)
 		return -EFAULT;

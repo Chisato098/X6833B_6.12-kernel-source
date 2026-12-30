@@ -237,14 +237,16 @@ bool check_print_msg_info(const struct ipi_msg_t *p_ipi_msg)
 
 static void audio_ipi_msg_dispatcher(int id, void *data, unsigned int len)
 {
-	struct ipi_msg_t *p_ipi_msg = NULL;
+	struct ipi_msg_t message = {};
+	struct ipi_msg_t *p_ipi_msg = &message;
 
 	if (data == NULL)
 		return;
 	if (len < IPI_MSG_HEADER_SIZE || len > MAX_IPI_MSG_BUF_SIZE)
 		return;
 
-	p_ipi_msg = (struct ipi_msg_t *)data;
+	memcpy(&message, data, len);
+	message.task_scene = audio_scene_from_wire(message.task_scene);
 	if (check_msg_format(p_ipi_msg, len) != 0)
 		return;
 
@@ -435,6 +437,7 @@ int audio_send_ipi_filled_msg(struct ipi_msg_t *p_ipi_msg)
 
 int send_message_to_dsp(const struct ipi_msg_t *p_ipi_msg)
 {
+	struct ipi_msg_t wire;
 	int send_status = 0;
 	uint32_t wait_ms = 0;
 
@@ -465,10 +468,14 @@ int send_message_to_dsp(const struct ipi_msg_t *p_ipi_msg)
 		return 0;
 	}
 
+	wire = *p_ipi_msg;
+	wire.task_scene = audio_scene_to_wire(p_ipi_msg->task_scene);
+	if (wire.task_scene >= AUDIO_IPI_WIRE_SCENES)
+		return -EOPNOTSUPP;
 	send_status = dsp_send_msg_to_queue(
 			      dsp_id,
 			      ipi_id,
-			      (void *)p_ipi_msg,
+			      &wire,
 			      get_message_buf_size(p_ipi_msg),
 			      wait_ms);
 

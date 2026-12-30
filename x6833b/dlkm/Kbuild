@@ -52,8 +52,9 @@ scp_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/include/mt-plat \
 	-DCONFIG_MTK_AEE_AED_MODULE=1
 CFLAGS_scp_dvfs.o += -include $(vendor)/include/linux/mfd/mt6397/core.h
 audio_ipi_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/scp/include \
-	-I$(mtk)/audio_ipi/include -I$(mtk)/adsp/include -I$(mtk)/audio_scp \
-	-DCONFIG_MTK_AUDIODSP_SUPPORT_MODULE=1 -DMTK_AUDIO_IPI_ADSP_BASE_ONLY
+	-I$(mtk)/audio_ipi/include -I$(mtk)/adsp/include -I$(vendor)/sound/soc/mediatek/audio_scp \
+	-DCONFIG_MTK_AUDIODSP_SUPPORT_MODULE=1 -DMTK_AUDIO_IPI_ADSP_BASE_ONLY \
+	-DCONFIG_MTK_SCP_AUDIO_MODULE=1 -DMTK_AUDIO_IPI_X6833B
 $(foreach m,fs3xxx_haptic aw862xx_haptic mtk_gpueb vcp mtk-scp-audio scp audio_ipi,\
 	$(foreach unit,$($(m)-y),$(eval CFLAGS_$(unit) += $($(m)_flags))))
 endif

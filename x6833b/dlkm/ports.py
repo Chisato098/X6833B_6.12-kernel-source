@@ -21,6 +21,17 @@ BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test
 SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp'}
 TINYSYS = {'scp.ko': '5c6f82b79470b96550a56dcdaabd3e033116ffc87e59e863134526a3d72ff4c9',
            'audio_ipi.ko': '183e1993b83f9e4f918d132521672d793c97b7691adf778c365b08009010e218'}
+AUDIO_IMPORTS = set(('hook_scp_ipi_queue_recv_msg_handler is_audio_mbox_init_done is_scp_ready '
+                     'scp_A_register_notify scp_audio_ipi_registration scp_get_reserve_mem_phys '
+                     'scp_get_reserve_mem_size scp_get_reserve_mem_virt scp_send_message').split())
+
+
+def transport_first(order):
+    """The 5.10 audio IPC device requires the SCP mailbox as a hard dependency."""
+    names = list(order)
+    names.remove('mtk-scp-audiocommon.ko')
+    names.insert(names.index('audio_ipi.ko'), 'mtk-scp-audiocommon.ko')
+    return names
 
 
 def prepare(src, out, mode):
@@ -108,6 +119,19 @@ def verify_providers(bundle, out):
         if digest(before) != h or module_export_records(before) != module_export_records(after):
             raise ValueError('unexpected provider or export contract: ' + name)
         ref, actual = [REPORT['read_module'](p) for p in (before, after)]
+        if name == 'audio_ipi.ko':
+            old, new = (module_versions(p)[0] for p in (before, after))
+            if set(actual.depends) != {'adsp', 'scp', 'mtk_scp_audiocommon'} or \
+                    actual.vermagic != ref.vermagic or actual.aliases != ref.aliases or \
+                    new.keys() - old.keys() != AUDIO_IMPORTS or not old.items() <= new.items():
+                raise ValueError('unexpected audio IPI transport or ABI')
+            with after.open('rb') as f:
+                symbols = ELFFile(f).get_section_by_name('.symtab')
+                size = symbols.get_symbol_by_name('g_audio_task_info')[0]['st_size']
+            if size != 264:
+                raise ValueError('wrong audio HAL task table')
+            result[name] = {'reference': h, 'hal_bytes': size, 'transports': sorted(actual.depends)}
+            continue
         if set(ref.depends) != set(actual.depends) or ref.aliases != actual.aliases or \
                 ref.vermagic != actual.vermagic or module_versions(before) != module_versions(after):
             raise ValueError('unexpected tinysys provider ABI: ' + name)

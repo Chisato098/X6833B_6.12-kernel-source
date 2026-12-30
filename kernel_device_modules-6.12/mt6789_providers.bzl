@@ -26,7 +26,18 @@ TRUSTED_MEM_SUBMODULES = [":tmem"] if _X6833B else [":tmem", ":tmem_ffa"]
 SEC_HEAP_DEFINES = ["MTK_SEC_HEAP_NO_APUSYS"] if _X6833B else []
 
 # adsp-v2 is a platform extension for other SoCs. X6833B builds adsp.ko.
-AUDIO_IPI_DEFINES = ["MTK_AUDIO_IPI_ADSP_BASE_ONLY"] if _X6833B else []
+AUDIO_IPI_DEFINES = [
+    "MTK_AUDIO_IPI_ADSP_BASE_ONLY",
+    "MTK_AUDIO_IPI_X6833B",
+    "CONFIG_MTK_SCP_AUDIO_MODULE=1",
+] if _X6833B else []
+
+# Keep the transport independent of its consumers. The speaker DT nodes
+# remain disabled on the shipping board; audio_ipi checks mailbox readiness.
+AUDIO_IPI_DEPS = [
+    "//kernel_device_modules-{}/drivers/misc/mediatek/scp/rv:scp".format(kernel_version),
+    "//kernel_device_modules-{}/sound/soc/mediatek/audio_scp:mtk-scp-audiocommon".format(kernel_version),
+] if _X6833B else []
 
 # The X6833B Mali node has no physical-memory-group-manager phandle.
 # Kbase still checks the DT at probe time and supplies its native manager.

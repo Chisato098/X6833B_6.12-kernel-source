@@ -12,10 +12,11 @@ import tempfile
 from board_guest import bindings
 from build import digest
 import guest
-from pair import IMAGE_SHA, SYM_SHA, require
+from pair import HERE, IMAGE_SHA, SYM_SHA, require
 from ports_guest import closure
 from remote import Remote
 from test9_stage import REPORT, check_versions, norm, read_symvers
+from vcu_guest import clients
 
 SCP = '/soc/scp@10500000'
 DVFS = '/soc/scp-dvfs'
@@ -124,7 +125,7 @@ def peer_files(probes, bundle, stage):
     return files
 
 
-def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, firmware, log, mode):
+def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, firmware, log, mode, llvm):
     board = json.loads((trial / 'build.json').read_text())
     require(board['image'] == digest(pair / 'Image') == IMAGE_SHA and
             board['kernel_symvers'] == SYM_SHA, 'wrong BSP')
@@ -140,6 +141,13 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, f
                 actions += f'if insmod {SPM}; then exit 3; fi\nif grep -q spm-irq /proc/interrupts; then exit 4; fi\n'
             else:
                 actions += f'insmod {SPM}\ngrep spm-irq /proc/interrupts\n'
+        elif name == 'audio_ipi.ko' and llvm:
+            actions += '''insmod audio_ipi.ko
+sha256sum /sys/kernel/btf/audio_ipi
+key=$(cat /sys/class/misc/audio_ipi/dev)
+mknod /dev/audio_ipi c ${key%:*} ${key#*:}
+for bits in 32 64; do timeout 30 /client$bits; done
+'''
         elif name == 'mtk-scp-audio.ko':
             actions += '''for pass in 1 2 3; do
     insmod mtk-scp-audio.ko
@@ -159,12 +167,20 @@ done
     require(not errors, str(errors[:3]))
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
+        if llvm:
+            files.update({p.name: p for p in clients(llvm, work, HERE / 'ports/audio_client.c')})
         tree, registers = tree_file(fixture, merged, work, spi=138 if mode == 'wrong-irq' else 137)
         remote = Remote()
         text = guest.run(pair / 'Image', tree, busybox, actions, files, log, timeout=360,
                          registers=registers, firmware=firmware, ram_peer=remote)
     print(remote.verify(False))
     validate(text, mode)
+    if llvm:
+        require(re.findall(r'^AUDIO-OK:(\d+) 33 scenes, 264 bytes, 223 rejected IDs$', text, re.M)
+                == ['32', '64'] and 'AUDIO-FAIL' not in text and
+                board['split_btf']['audio_ipi.ko'] + '  /sys/kernel/btf/audio_ipi\n' in text,
+                'missing audio IPI HAL checks')
+        print('Audio IPI: ARM32 and ARM64 HAL table, page boundaries, unavailable DSP and scene IDs OK')
     require(re.findall('^SCP-AUDIO:(.)$', text, re.M) == list('123') and
             text.count(board['split_btf']['mtk-scp-audio.ko'] + '  /sys/kernel/btf/mtk_scp_audio\n') == 3,
             'missing audio lifecycle checks')
@@ -193,4 +209,5 @@ if __name__ == '__main__':
     for name in 'pair bundle stage drm trial probes merged fixture busybox firmware log'.split():
         parser.add_argument(name, type=Path)
     parser.add_argument('--mode', choices=('board', 'wrong-irq'), default='board')
+    parser.add_argument('--llvm', type=Path, help='exercise both stock audio HAL layouts')
     execute(**vars(parser.parse_args()))

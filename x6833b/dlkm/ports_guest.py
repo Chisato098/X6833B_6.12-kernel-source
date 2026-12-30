@@ -118,7 +118,10 @@ def closure(stage, drm, bundle, trial, board, roots):
     manifest = json.loads((stage / 'stages.json').read_text())
     paths = {}
     for part in ('vendor_boot', 'vendor_dlkm'):
-        for name in manifest[part]:
+        order = manifest[part]
+        if part == 'vendor_dlkm' and 'audio_ipi.ko' in board['modules']:
+            order = ports.transport_first(order)
+        for name in order:
             rel = part + '/lib/modules/' + name
             require(digest(stage / rel) == manifest['sha256'][rel], 'modified dependency ' + name)
             paths[name] = stage / rel

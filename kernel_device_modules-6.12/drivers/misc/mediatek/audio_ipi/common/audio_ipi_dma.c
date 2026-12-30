@@ -93,12 +93,18 @@ struct audio_ipi_dma_t {
 	uint32_t size;
 	uint8_t  resv_128[108];
 
-	struct audio_region_t region[TASK_SCENE_SIZE][NUM_AUDIO_IPI_DMA_PATH];
+	struct audio_region_t region[AUDIO_IPI_WIRE_SCENES][NUM_AUDIO_IPI_DMA_PATH];
 	uint32_t checksum;
 
 	/* the beginning of pool data: regions allocated from pool_offset */
 	uint32_t pool_offset;
 };
+
+#ifdef MTK_AUDIO_IPI_X6833B
+static_assert(sizeof(struct audio_region_t) == 384);
+static_assert(offsetof(struct audio_ipi_dma_t, checksum) == 25472);
+static_assert(offsetof(struct audio_ipi_dma_t, pool_offset) == 25476);
+#endif
 
 
 /* queue */
@@ -241,7 +247,7 @@ void audio_ipi_dma_dump_worker(struct work_struct *work)
 
 	if (__ratelimit(&dump_limit)) {
 		pr_notice("dump dsp_id %d gen_pool_alloc status", dsp_id);
-		for (i = 0; i < TASK_SCENE_SIZE; i++) {
+		for (i = 0; i < AUDIO_IPI_WIRE_SCENES; i++) {
 			if (g_dma[dsp_id]->region[i][0].size == 0 &&
 				g_dma[dsp_id]->region[i][1].size == 0)
 				continue;
@@ -294,9 +300,11 @@ int init_audio_ipi_dma_by_dsp(const uint32_t dsp_id)
 	}
 
 	ret = get_reserve_mem_size(dsp_id, &mem_id, &size);
-	if (ret != 0 || mem_id == 0xFFFFFFFF || size == 0) {
+	if (ret != 0 || mem_id == 0xFFFFFFFF || size < sizeof(*dma)) {
 		pr_info("dsp_id(%u), mem_id(%u), size(%u) ret %d error!!",
 			dsp_id, mem_id, size, ret);
+		if (!ret)
+			ret = -ENOSPC;
 		goto IPI_DMA_INIT_EXIT;
 	}
 
@@ -334,7 +342,7 @@ int init_audio_ipi_dma_by_dsp(const uint32_t dsp_id)
 	dma->pool_offset = DO_BYTE_ALIGN(dma->pool_offset,
 					 g_cache_alilgn_mask[dsp_id]);
 
-	if (dma->size < dma->pool_offset) {
+	if (dma->size <= dma->pool_offset) {
 		pr_notice("size %u < pool_offset %u",
 			  dma->size, dma->pool_offset);
 		ret = -ENOMEM;
@@ -707,7 +715,7 @@ int audio_ipi_dma_alloc_region(const uint8_t task,
 		pr_info("dma_pool[%u] is NULL!!!task = %d", dsp_id, task);
 		return -ENOMEM;
 	}
-	if (task >= TASK_SCENE_SIZE) {
+	if (audio_scene_to_wire(task) >= AUDIO_IPI_WIRE_SCENES) {
 		pr_info("task: %d", task);
 		return -EOVERFLOW;
 	}
@@ -736,7 +744,7 @@ int audio_ipi_dma_alloc_region(const uint8_t task,
 			continue;
 		}
 
-		region = &g_dma[dsp_id]->region[task][i];
+		region = &g_dma[dsp_id]->region[audio_scene_to_wire(task)][i];
 
 		new_addr = gen_pool_alloc(g_dma_pool[dsp_id], size[i]);
 		if (new_addr == 0) {
@@ -777,10 +785,10 @@ int audio_ipi_dma_alloc_region(const uint8_t task,
 	if (ret == 0) {
 		AUD_LOG_V("task %d, a2d sz 0x%x, offset 0x%x, d2a sz 0x%x, offset 0x%x, (%zu/%zu)",
 			task,
-			g_dma[dsp_id]->region[task][0].size,
-			g_dma[dsp_id]->region[task][0].offset,
-			g_dma[dsp_id]->region[task][1].size,
-			g_dma[dsp_id]->region[task][1].offset,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][0].size,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][0].offset,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][1].size,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][1].offset,
 			gen_pool_avail(g_dma_pool[dsp_id]),
 			gen_pool_size(g_dma_pool[dsp_id]));
 
@@ -796,7 +804,7 @@ int audio_ipi_dma_alloc_region(const uint8_t task,
 			AUDIO_IPI_MSG_ONLY,
 			AUDIO_IPI_MSG_NEED_ACK,
 			AUD_CTL_MSG_A2D_DMA_UPDATE_REGION,
-			task,
+			audio_scene_to_wire(task),
 			0,
 			NULL);
 	}
@@ -838,7 +846,7 @@ int audio_ipi_dma_free_region(const uint8_t task)
 		pr_info("dma_pool[%u] is NULL!!!", dsp_id);
 		return -ENOMEM;
 	}
-	if (task >= TASK_SCENE_SIZE) {
+	if (audio_scene_to_wire(task) >= AUDIO_IPI_WIRE_SCENES) {
 		pr_info("task: %d", task);
 		return -EOVERFLOW;
 	}
@@ -858,7 +866,7 @@ int audio_ipi_dma_free_region(const uint8_t task)
 	g_region_reg_flag[task] = false;
 
 	for (i = 0; i < NUM_AUDIO_IPI_DMA_PATH; i++) {
-		region = &g_dma[dsp_id]->region[task][i];
+		region = &g_dma[dsp_id]->region[audio_scene_to_wire(task)][i];
 
 		if (region->read_idx != region->write_idx) {
 			pr_notice("region[%d][%d]: %u != %u",
@@ -885,10 +893,10 @@ int audio_ipi_dma_free_region(const uint8_t task)
 	if (ret == 0) {
 		AUD_LOG_V("task %d, a2d sz 0x%x, offset 0x%x, d2a sz 0x%x, offset 0x%x, (%zu/%zu)",
 			task,
-			g_dma[dsp_id]->region[task][0].size,
-			g_dma[dsp_id]->region[task][0].offset,
-			g_dma[dsp_id]->region[task][1].size,
-			g_dma[dsp_id]->region[task][1].offset,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][0].size,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][0].offset,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][1].size,
+			g_dma[dsp_id]->region[audio_scene_to_wire(task)][1].offset,
 			gen_pool_avail(g_dma_pool[dsp_id]),
 			gen_pool_size(g_dma_pool[dsp_id]));
 
@@ -903,7 +911,7 @@ int audio_ipi_dma_free_region(const uint8_t task)
 			AUDIO_IPI_MSG_ONLY,
 			AUDIO_IPI_MSG_NEED_ACK,
 			AUD_CTL_MSG_A2D_DMA_UPDATE_REGION,
-			task,
+			audio_scene_to_wire(task),
 			0,
 			NULL);
 	}
@@ -1228,7 +1236,7 @@ int audio_ipi_dma_write_region(const uint8_t task,
 	int ret = 0;
 	uint32_t dsp_id = audio_get_dsp_id(task);
 
-	if (task >= TASK_SCENE_SIZE) {
+	if (audio_scene_to_wire(task) >= AUDIO_IPI_WIRE_SCENES) {
 		pr_info("task: %d", task);
 		return -EOVERFLOW;
 	}
@@ -1252,7 +1260,7 @@ int audio_ipi_dma_write_region(const uint8_t task,
 
 	mutex_lock(&region_lock);
 
-	region = &g_dma[dsp_id]->region[task][AUDIO_IPI_DMA_AP_TO_DSP];
+	region = &g_dma[dsp_id]->region[audio_scene_to_wire(task)][AUDIO_IPI_DMA_AP_TO_DSP];
 	DUMP_REGION(ipi_dbg, "region", region, data_size);
 
 	/* keep the data index before write */
@@ -1278,7 +1286,7 @@ int audio_ipi_dma_read_region(const uint8_t task,
 	int ret = 0;
 	uint32_t dsp_id = audio_get_dsp_id(task);
 
-	if (task >= TASK_SCENE_SIZE) {
+	if (audio_scene_to_wire(task) >= AUDIO_IPI_WIRE_SCENES) {
 		pr_info("task: %d", task);
 		return -EOVERFLOW;
 	}
@@ -1299,7 +1307,7 @@ int audio_ipi_dma_read_region(const uint8_t task,
 		return -ENODATA;
 	}
 
-	region = &g_dma[dsp_id]->region[task][AUDIO_IPI_DMA_DSP_TO_AP];
+	region = &g_dma[dsp_id]->region[audio_scene_to_wire(task)][AUDIO_IPI_DMA_DSP_TO_AP];
 	DUMP_REGION(ipi_dbg, "region", region, data_size);
 
 	/* check read index */
@@ -1327,7 +1335,7 @@ int audio_ipi_dma_drop_region(const uint8_t task,
 	int ret = 0;
 	uint32_t dsp_id = audio_get_dsp_id(task);
 
-	if (task >= TASK_SCENE_SIZE)
+	if (audio_scene_to_wire(task) >= AUDIO_IPI_WIRE_SCENES)
 		return -EOVERFLOW;
 	if (dsp_id >= NUM_OPENDSP_TYPE)
 		return -ENODEV;
@@ -1336,7 +1344,7 @@ int audio_ipi_dma_drop_region(const uint8_t task,
 	if (drop_size == 0)
 		return -ENODATA;
 
-	region = &g_dma[dsp_id]->region[task][AUDIO_IPI_DMA_DSP_TO_AP];
+	region = &g_dma[dsp_id]->region[audio_scene_to_wire(task)][AUDIO_IPI_DMA_DSP_TO_AP];
 	DUMP_REGION(ipi_dbg, "region", region, drop_size);
 
 	/* check read index */
@@ -1564,6 +1572,8 @@ static int hal_dma_front(
 	}
 
 	memcpy(msg_queue->tmp_buf_k2h, *pp_ipi_msg, sizeof(struct ipi_msg_t));
+	((struct ipi_msg_t *)msg_queue->tmp_buf_k2h)->task_scene =
+		audio_scene_to_wire((*pp_ipi_msg)->task_scene);
 
 	audio_ringbuf_copy_to_linear(
 		msg_queue->tmp_buf_k2h + sizeof(struct ipi_msg_t),

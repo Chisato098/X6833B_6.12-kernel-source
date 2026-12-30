@@ -1,6 +1,6 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
-load("//kernel_device_modules-6.12:mt6789_providers.bzl", "AUDIO_IPI_DEFINES")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "AUDIO_IPI_DEFINES", "AUDIO_IPI_DEPS")
 load("@mgk_info//:kernel_version.bzl", "kernel_version")
 
 package(
@@ -58,6 +58,6 @@ define_mgk_ddk_ko(
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/audio_scp",
     ],
     ko_deps = [
-		"//kernel_device_modules-{}/drivers/misc/mediatek/adsp:adsp".format(kernel_version),
-	],
+        "//kernel_device_modules-{}/drivers/misc/mediatek/adsp:adsp".format(kernel_version),
+    ] + AUDIO_IPI_DEPS,
 )

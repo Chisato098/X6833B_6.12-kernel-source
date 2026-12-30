@@ -9,6 +9,7 @@
 #include <linux/types.h>
 #include <audio_ipi_platform_common.h>
 #include <audio_task.h>
+#include <audio_ipi_wire.h>
 #include <linux/mutex.h>
 
 /* by chip */
@@ -45,7 +46,7 @@ struct audio_task_info_t {
 #define AUDIO_IPI_IOCTL_INIT_DSP     _IOW(AUDIO_IPI_IOC_MAGIC, 20, unsigned int)
 #define AUDIO_IPI_IOCTL_REG_DMA      _IOW(AUDIO_IPI_IOC_MAGIC, 21, unsigned int)
 
-extern struct audio_task_info_t g_audio_task_info[TASK_SCENE_SIZE];
+extern struct audio_task_info_t g_audio_task_info[AUDIO_IPI_WIRE_SCENES];
 
 extern struct mutex reg_dma_lock;
 extern struct mutex init_dsp_lock;

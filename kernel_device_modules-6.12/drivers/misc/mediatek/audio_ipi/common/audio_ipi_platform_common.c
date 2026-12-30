@@ -11,7 +11,7 @@
 
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
 #include <scp_audio_ipi.h>
-#include <scp_helper.h>
+#include <scp.h>
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
@@ -95,10 +95,9 @@ bool is_audio_use_adsp(const uint32_t dsp_id)
 	if (dsp_id >= NUM_OPENDSP_TYPE)
 		return false;
 
-	if (ipi_dsp_id_to_adsp_cid(dsp_id) >= get_adsp_core_total())
-		return false;
-
-	return true;
+	return dsp_id >= AUDIO_OPENDSP_USE_HIFI3_A &&
+		dsp_id <= AUDIO_OPENDSP_USE_HIFI3_B &&
+		dsp_id - AUDIO_OPENDSP_USE_HIFI3_A < get_adsp_core_total();
 #endif
 }
 
@@ -122,7 +121,7 @@ uint32_t scp_cid_to_ipi_dsp_id(const uint32_t core_id) /* enum scp_core_id */
 	}
 
 	dsp_id = core_id + AUDIO_OPENDSP_USE_RV_A;
-	if (dsp_id > NUM_OPENDSP_TYPE) {
+	if (dsp_id >= NUM_OPENDSP_TYPE) {
 		pr_notice("invalid core_id %u", core_id);
 		return AUDIO_OPENDSP_ID_INVALID;
 	}

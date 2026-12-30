@@ -27,9 +27,8 @@
 #include <audio_ipi_queue.h>
 
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
-#include <scp_helper.h>
+#include <scp.h>
 #include <scp_audio_ipi.h>
-#include <scp_feature_define.h>
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
@@ -83,7 +82,12 @@ struct audio_ipi_reg_feature_t {
  *                     global var
  * =============================================================================
  */
-struct audio_task_info_t g_audio_task_info[TASK_SCENE_SIZE];
+struct audio_task_info_t g_audio_task_info[AUDIO_IPI_WIRE_SCENES];
+#ifdef MTK_AUDIO_IPI_X6833B
+static_assert(sizeof(g_audio_task_info) == 264);
+static_assert(sizeof(struct ipi_msg_t) == 112);
+static_assert(sizeof(struct audio_ipi_reg_dma_t) == 20);
+#endif
 DEFINE_MUTEX(init_dsp_lock);
 DEFINE_MUTEX(reg_dma_lock);
 
@@ -164,6 +168,9 @@ static int parsing_ipi_msg_from_user_space(
 		retval = -1;
 		goto parsing_exit;
 	}
+	ipi_msg.task_scene = audio_scene_from_wire(ipi_msg.task_scene);
+	if (ipi_msg.task_scene >= TASK_SCENE_SIZE)
+		return -EINVAL;
 	msg_len = get_message_buf_size(&ipi_msg);
 	retval = check_msg_format(&ipi_msg, msg_len);
 	if (retval != 0)
@@ -288,9 +295,11 @@ static int parsing_ipi_msg_from_user_space(
 	if (data_type == AUDIO_IPI_DMA) /* clear sensitive addr info */
 		memset(&ipi_msg.dma_info, 0, IPI_MSG_DMA_INFO_SIZE);
 
+	ipi_msg.task_scene = audio_scene_to_wire(ipi_msg.task_scene);
 	retval = copy_to_user(user_data_ptr,
 			      &ipi_msg,
 			      sizeof(struct ipi_msg_t));
+	ipi_msg.task_scene = audio_scene_from_wire(ipi_msg.task_scene);
 	if (retval) {
 		pr_info("copy_to_user err, id = 0x%x", ipi_msg.msg_id);
 		retval = -EFAULT;
@@ -590,6 +599,9 @@ static long audio_ipi_ioctl(
 			break;
 		}
 
+		dma_reg.task = audio_scene_from_wire(dma_reg.task);
+		if (dma_reg.task >= TASK_SCENE_SIZE)
+			return -EINVAL;
 		mutex_lock(&reg_dma_lock);
 		if (dma_reg.reg_flag)
 			retval = audio_ipi_dma_alloc_region(dma_reg.task,
@@ -672,16 +684,16 @@ static int __init audio_ipi_init(void)
 		scp_A_register_notify(&audio_ctrl_notifier_scp);
 #endif
 
-	for (task_id = 0; task_id < TASK_SCENE_SIZE; task_id++) {
+	for (task_id = 0; task_id < AUDIO_IPI_WIRE_SCENES; task_id++) {
 		task_info = &g_audio_task_info[task_id];
 
-		dsp_id = audio_get_dsp_id(task_id);
+		dsp_id = audio_get_dsp_id(audio_scene_from_wire(task_id));
 
 		task_info->dsp_id = dsp_id;
 		task_info->is_dsp_support = is_audio_dsp_support(dsp_id);
 		task_info->is_adsp = is_audio_use_adsp(dsp_id);
 		task_info->is_scp = is_audio_use_scp(dsp_id);
-		task_info->task_ctrl = get_audio_controller_task(dsp_id);
+		task_info->task_ctrl = audio_scene_to_wire(get_audio_controller_task(dsp_id));
 	}
 
 	ret = misc_register(&audio_ipi_device);

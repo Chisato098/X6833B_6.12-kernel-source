@@ -138,6 +138,13 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 	case TASK_SCENE_PHONE_CALL:
 		if (get_adsp_core_total() > 1)
 			dsp_id = AUDIO_OPENDSP_USE_HIFI3_B;
+#ifdef MTK_AUDIO_IPI_X6833B
+		else
+			dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+		break;
+	case TASK_SCENE_PHONE_CALL_SUB:
+		dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
+#else
 		else if (get_adsp_core_total() > 0)
 			dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
 		else if (SCP_CORE_TOTAL > 0)
@@ -148,6 +155,7 @@ uint32_t audio_get_dsp_id(const uint8_t task)
 			dsp_id = AUDIO_OPENDSP_USE_HIFI3_A;
 		else if (SCP_CORE_TOTAL > 0)
 			dsp_id = AUDIO_OPENDSP_USE_RV_A;
+#endif
 		break;
 	default:
 		pr_notice("task %d not support!!", task);
