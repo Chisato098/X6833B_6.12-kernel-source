@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise the SCP probe, mailbox and SPM IRQ with a diskless QEMU peer."""
+import argparse
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+from board_guest import bindings
+from build import digest
+import guest
+from pair import IMAGE_SHA, SYM_SHA, require
+from ports_guest import closure
+from test9_stage import REPORT, check_versions, norm, read_symvers
+
+SCP = '/soc/scp@10500000'
+DVFS = '/soc/scp-dvfs'
+AUDIO = '/snd_scp_audio'
+SPM = 'mtk-lpm-plat-v1-legacy.ko'
+RESERVED = '''
+    peripheral@72000000 { reg = <0 0x72000000 0 0x400000>; no-map; };
+    scp@73000000 {
+        compatible = "mediatek,reserve-memory-scp_share";
+        reg = <0 0x73000000 0 0x1000000>; no-map;
+    };
+'''
+SUPPLIERS = '''
+    osc: syscon@700f0000 { compatible = "syscon"; reg = <0 0x700f0000 0 0x1000>; };
+    ctrl: syscon@700f1000 { compatible = "syscon"; reg = <0 0x700f1000 0 0x1000>; };
+    infra@700e0000 { compatible = "mediatek,infracfg_ao"; reg = <0 0x700e0000 0 0x1000>; };
+    mux: scp-mux { compatible = "fixed-factor-clock"; #clock-cells = <0>;
+        clocks = <&pll0>; clock-mult = <1>; clock-div = <1>; };
+'''
+
+
+def tree_file(fixture, merged, work, audio=False, spi=137):
+    bindings(merged)
+
+    def get(*args):
+        return subprocess.check_output(['fdtget', *args], text=True).strip().split()
+
+    def copy(node, omit):
+        result = ''
+        for name in get('-p', merged, node):
+            if name in omit or name == 'phandle':
+                continue
+            data = get('-t', 'bx', merged, node, name)
+            raw = ' '.join(b.zfill(2) for b in data)
+            result += name + (' = [' + raw + ']' if raw else '') + ';\n'
+        return result
+
+    dts = subprocess.check_output(['dtc', '-q', '-I', 'dtb', '-O', 'dts', fixture / 'lab.dtb'], text=True)
+    require('linux,dummy-virt' in dts and dts.count('reserved-memory {') == 1, 'expected QEMU virt')
+    dts = dts.replace('/ {', '/ {\n x6833b,scp-ram;', 1)
+    index = dts.index('sram@70000000 {')
+    dts = dts[:index] + RESERVED + dts[index:dts.rindex('};')] + SUPPLIERS
+    for i, mhz in enumerate((26, 624, 546, 400, 312, 273, 208, 330)):
+        dts += f'pll{i}: pll{i} {{ compatible = "fixed-clock"; #clock-cells = <0>; clock-frequency = <{mhz*1000000}>; }};\n'
+    rails = ['dvfsrc-vscp', 'sshub-vcore', 'sshub-vsram']
+    for i, name in enumerate(rails):
+        uv = 750000 if i == 2 else 550000
+        dts += f'''rail{i}: {name} {{ compatible = "regulator-fixed"; regulator-name = "{name}";
+            regulator-min-microvolt = <{uv}>; regulator-max-microvolt = <{uv}>; }};\n'''
+    dts += 'scp-dvfs {\n' + copy(DVFS, ['clocks', 'gpio-base', 'fmeter-clksys', 'ulposc-clksys',
+                                         'scp-clk-ctrl', *(name + '-supply' for name in rails)])
+    dts += 'clocks = <&mux ' + ' '.join(f'&pll{i}' for i in range(8)) + '>;\n'
+    dts += 'fmeter-clksys = <&ctrl>; ulposc-clksys = <&osc>; scp-clk-ctrl = <&ctrl>;\n'
+    dts += ''.join(f'{name}-supply = <&rail{i}>;\n' for i, name in enumerate(rails)) + '};\n'
+    dts += 'scp@70100000 {\n' + copy(SCP, ['reg', 'interrupts'])
+    regs = [int(v, 16) for v in get('-tx', merged, SCP, 'reg')]
+    require(len(regs) == 112 and regs[:4] == [0, 0x10500000, 0, 0xc0000], 'wrong V908 memory layout')
+    for i in range(1, len(regs), 4):
+        require(0x10500000 <= regs[i] <= 0x107fffff, 'unsupported register offset')
+        regs[i] = {1: 0x70100000, 13: 0x701c0000}.get(i, regs[i] - 0x10500000 + 0x72000000)
+    dts += 'reg = <' + ' '.join(hex(n) for n in regs) + '>;\n'
+    dts += 'interrupts = <' + ' '.join(f'0 {n} 4' for n in range(150, 157)) + '>;\n'
+    dts += 'scp-read-infra-irq-status = "enable"; };\n'
+    dts += 'snd_scp_audio {\n' + copy(AUDIO, ['status'] if audio else []) + '};\n};\n'
+    tree = work / 'scp.dtb'
+    subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', tree, '-'], input=dts.encode(), check=True)
+    if spi != 137:
+        subprocess.run(['fdtput', '-t', 'u', tree, '/spm@70030000', 'interrupts', '0', str(spi), '4'], check=True)
+    for old, new, keys in [(SCP, '/scp@70100000', ['recv-table', 'send-table', 'scp-mem-tbl', 'memorydump',
+                                                       'scp-feature-tbl', 'secure-dump', 'mbox-count', 'reg-names']),
+                           (DVFS, '/scp-dvfs', ['dvfs-opp', 'clock-names', 'do-ulposc-cali', 'ulposc-cali-config',
+                                                'ulposc-cali-target', 'scp-dvfs-disable', 'secure-access'])]:
+        for key in keys:
+            require(get('-tbx', merged, old, key) == get('-tbx', tree, new, key), 'changed ' + key)
+    # SRAM loader descriptor, initial 250 MHz and the remote lock acknowledgement.
+    registers = work / 'sram.bin'
+    data = bytearray((fixture / 'sram.bin').read_bytes())
+    struct.pack_into('<14I', data, 0x100004, 0x72000000, 0x10000, 0, 0, 0, 0, 0, 56, 0, 0, 0,
+                     0x72010000, 0x10000, 0)
+    struct.pack_into('<I', data, 0xe0b10, 0xa0)
+    struct.pack_into('<I', data, 0x1c0050, 250)
+    registers.write_bytes(data)
+    return tree, registers
+
+
+def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, firmware, log, mode):
+    tests = json.loads((probes / 'build.json').read_text())
+    board = json.loads((trial / 'build.json').read_text())
+    require(board['image'] == tests['image'] == digest(pair / 'Image') == IMAGE_SHA and
+            board['kernel_symvers'] == tests['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA
+            and tests['ports'] == 'scp-test', 'wrong BSP')
+    board['modules'] = {n: h for n, h in board['modules'].items() if n in ('mtk-scp-audio.ko', 'scp.ko', 'audio_ipi.ko')}
+    files, _ = closure(stage, drm, bundle, trial, board, [norm(SPM), 'mtk_scp_audio'])
+    actions = 'set -eu\ncd /lib/modules\n'
+    for path in list(files):
+        name = Path(path).name
+        if name == 'scp.ko':
+            actions += 'insmod /virt-fmeter.ko\ninsmod scp.ko\ninsmod /virt-scp.ko\n'
+            actions += '''test "$(cat /sys/module/virt_scp/parameters/replies)" = 3
+test "$(cat /sys/module/virt_fmeter/parameters/samples)" -ge 24
+test -e /sys/class/misc/scp/dev
+test -e /sys/bus/platform/devices/70100000.scp/driver
+test -e /sys/bus/platform/devices/scp-dvfs/driver
+test -e /sys/bus/platform/devices/700e0000.infra/driver
+grep MBOX_SCP_ISR /proc/interrupts
+rmmod virt_scp
+'''
+        elif name == SPM:
+            if mode == 'wrong-irq':
+                actions += f'if insmod {SPM}; then exit 3; fi\nif grep -q spm-irq /proc/interrupts; then exit 4; fi\n'
+            else:
+                actions += f'insmod {SPM}\ngrep spm-irq /proc/interrupts\n'
+        elif name == 'mtk-scp-audio.ko':
+            actions += '''for pass in 1 2 3; do
+    insmod mtk-scp-audio.ko
+    sha256sum /sys/kernel/btf/mtk_scp_audio
+    test -d /sys/bus/platform/drivers/snd_scp_audio
+    test ! -e /sys/bus/platform/devices/snd_scp_audio
+    rmmod mtk_scp_audio
+    test ! -e /sys/bus/platform/drivers/snd_scp_audio
+    echo SCP-AUDIO:$pass
+done
+'''
+        else:
+            actions += 'insmod ' + name + '\n'
+    for name, h in tests['modules'].items():
+        require(digest(probes / name) == h, 'test changed')
+        files[name] = probes / name
+    count, errors = check_versions([REPORT['read_module'](f) for f in files.values()],
+                                   read_symvers(bundle / 'vmlinux.symvers'))
+    require(not errors, str(errors[:3]))
+    with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        work = Path(tmp).resolve()
+        tree, registers = tree_file(fixture, merged, work, spi=138 if mode == 'wrong-irq' else 137)
+        text = guest.run(pair / 'Image', tree, busybox, actions, files, log, timeout=360,
+                         registers=registers, firmware=firmware)
+    validate(text, mode)
+    require(re.findall('^SCP-AUDIO:(.)$', text, re.M) == list('123') and
+            text.count(board['split_btf']['mtk-scp-audio.ko'] + '  /sys/kernel/btf/mtk_scp_audio\n') == 3,
+            'missing audio lifecycle checks')
+    print(mode, len(files), 'objects,', count, 'versions checked')
+
+
+def validate(text, mode):
+    irqs = re.findall(r'^\s*\d+:((?:\s+\d+){8})\s+GICv3 185 Level\s+MBOX_SCP_ISR$', text, re.M)
+    require(len(irqs) == 1 and sum(map(int, irqs[0].split())) == 4, 'expected four GIC mailbox interrupts')
+    for line in ('VIRT-SCP: three oscillator cycles', 'VIRT-SCP: release after calibration and 26M request',
+                 'VIRT-SCP: ready, 3 calibration replies via mailbox IRQ', 'ulposc calibration all done'):
+        require(text.count(line) == 1, 'missing or repeated event ' + line)
+    # This BusyBox tries finit_module then init_module on EPERM. The second
+    # attempt also has to obtain and unwind the same IRQ without EBUSY.
+    require(text.count('VIRT-SPM: IRQ 169 armed') == int(mode != 'wrong-irq') and
+            text.count('ATF rejected SPM pending IRQ: -1') == (2 if mode == 'wrong-irq' else 0) and
+            not re.search('scp_timeout_times|cali #[0-9]+ fail|IPI .*send fail|scp_awake_lock failed|'
+                          'scp_dvfs.*failed|scp_dvfs.*error|image size ERROR|resource request failed|'
+                          'should not end here|wrong vcore voltage|wrong vsram voltage', text, re.I),
+            'unexpected SCP or SPM failure')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in 'pair bundle stage drm trial probes merged fixture busybox firmware log'.split():
+        parser.add_argument(name, type=Path)
+    parser.add_argument('--mode', choices=('board', 'wrong-irq'), default='board')
+    execute(**vars(parser.parse_args()))

@@ -18,11 +18,16 @@ PERF_MODES = ('pnp', 'perf', 'perf-test')
 GC_MODES = ('gc', 'gc-test')
 GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
 BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test'}
+SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp'}
 
 
 def prepare(src, out, mode):
     vendor = src / 'kernel_device_modules-6.12'
     files = {'Kbuild': HERE / 'ports/Kbuild'}
+    if mode == 'scp-test':
+        for n in SCP_TESTS:
+            files[n + '.c'] = HERE / 'ports' / (n + '.c')
+        return files, ['clk-common', 'scp'], set(SCP_TESTS)
     if mode == 'board-test':
         for n in sorted(BOARD_TESTS):
             files[n + '.c'] = HERE.parent / 'tests' / (n + '.c')
@@ -95,6 +100,12 @@ def functions(path):
 
 
 def verify(bundle, out, mode):
+    if mode == 'scp-test':
+        for n, provider in SCP_TESTS.items():
+            m = REPORT['read_module'](out / (n + '.ko'))
+            if m.depends != (provider,) or module_export_records(m.path):
+                raise ValueError('unexpected SCP test interface: ' + n)
+        return {'fixtures': sorted(SCP_TESTS)}
     if mode == 'board-test':
         for n in BOARD_TESTS:
             m = REPORT['read_module'](out / (n + '.ko'))
