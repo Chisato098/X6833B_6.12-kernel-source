@@ -2941,42 +2941,34 @@ static int vcp_io_device_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct device *smmu_dev = NULL;
+	u32 id;
 	int ret;
 
 	pr_debug("[VCP_IO] %s", __func__);
 
-	of_property_read_u32(pdev->dev.of_node, "vcp-support",
-		 &vcp_support);
-	if (vcp_support == 0 || vcp_support == 1) {
-		pr_info("Bypass the VCP driver probe\n");
-		return -1;
-	}
+	/* An auxiliary IOMMU ID must never enable the VCP itself. */
+	if (!vcp_support || of_property_read_u32(dev->of_node, "vcp-support", &id) ||
+	    id <= 1 || id > VCP_IOMMU_DEV_NUM)
+		return -ENODEV;
 
 	// VCP iommu devices
 	if (smmu_v3_enabled()) {
 		dev_info(dev, "[VCP] smmu enable\n");
 		smmu_dev = mtk_smmu_get_shared_device(dev);
-		if (smmu_dev)
-			vcp_io_devs[vcp_support-1] = smmu_dev;
-		else
-			dev_info(dev, "[VCP] cannot get smmu shared dev\n");
-	} else
-		vcp_io_devs[vcp_support-1] = dev;
-
-	ret = dma_set_mask_and_coherent(vcp_io_devs[vcp_support-1], DMA_BIT_MASK(64));
-	if (ret) {
-		dev_info(vcp_io_devs[vcp_support-1], "64-bit DMA enable failed\n");
+		if (IS_ERR_OR_NULL(smmu_dev))
+			return smmu_dev ? PTR_ERR(smmu_dev) : -ENODEV;
+		dev = smmu_dev;
+	}
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
+	if (ret)
 		return ret;
+	if (!dev->dma_parms) {
+		dev->dma_parms = devm_kzalloc(dev, sizeof(*dev->dma_parms), GFP_KERNEL);
+		if (!dev->dma_parms)
+			return -ENOMEM;
 	}
-	if (!vcp_io_devs[vcp_support-1]->dma_parms) {
-		vcp_io_devs[vcp_support-1]->dma_parms =
-			devm_kzalloc(vcp_io_devs[vcp_support-1],
-			sizeof(*vcp_io_devs[vcp_support-1]->dma_parms), GFP_KERNEL);
-	}
-	if (vcp_io_devs[vcp_support-1]->dma_parms)
-		dma_set_max_seg_size(vcp_io_devs[vcp_support-1],
-			(unsigned int)DMA_BIT_MASK(64));
-
+	dma_set_max_seg_size(dev, UINT_MAX);
+	vcp_io_devs[id - 1] = dev;
 	return 0;
 }
 
@@ -3162,13 +3154,11 @@ static int vcp_device_probe(struct platform_device *pdev)
 
 	pr_debug("[VCP] %s", __func__);
 
-	pm_runtime_enable(&pdev->dev);
-	of_property_read_u32(pdev->dev.of_node, "vcp-support",
-		 &vcp_support);
-	if (vcp_support == 0) {
-		pr_info("Bypass VCP driver probe\n");
-		return 0;
-	}
+	if (of_property_read_u32(dev->of_node, "vcp-support", &temp_value) ||
+	    !temp_value || temp_value > VCP_IOMMU_DEV_NUM)
+		return -ENODEV;
+	vcp_support = temp_value;
+	pm_runtime_enable(dev);
 	// VCP iommu devices
 	if (smmu_v3_enabled()) {
 		dev_info(dev, "[VCP] smmu enable\n");
@@ -3976,6 +3966,10 @@ static void __exit vcp_exit(void)
 	int i = 0;
 #endif
 
+	/* A board with vcp-support = <0> only registered platform drivers. */
+	if (!driver_init_done)
+		goto unregister_drivers;
+
 #if VCP_LOGGER_ENABLE
 	vcp_logger_uninit();
 #endif
@@ -4001,6 +3995,7 @@ static void __exit vcp_exit(void)
 	for (i = 0; i < VCP_CORE_TOTAL ; i++)
 		del_timer(&vcp_ready_timer[i].tl);
 #endif
+unregister_drivers:
 	platform_driver_unregister(&mtk_vcp_io_acp_codec);
 	platform_driver_unregister(&mtk_vcp_io_acp_venc);
 	platform_driver_unregister(&mtk_vcp_io_acp_vdec);
