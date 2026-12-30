@@ -14,6 +14,7 @@ from build import digest
 import guest
 from pair import IMAGE_SHA, SYM_SHA, require
 from ports_guest import closure
+from remote import Remote
 from test9_stage import REPORT, check_versions, norm, read_symvers
 
 SCP = '/soc/scp@10500000'
@@ -77,7 +78,7 @@ def tree_file(fixture, merged, work, audio=False, spi=137):
         regs[i] = {1: 0x70100000, 13: 0x701c0000}.get(i, regs[i] - 0x10500000 + 0x72000000)
     dts += 'reg = <' + ' '.join(hex(n) for n in regs) + '>;\n'
     dts += 'interrupts = <' + ' '.join(f'0 {n} 4' for n in range(150, 157)) + '>;\n'
-    dts += 'scp-read-infra-irq-status = "enable"; };\n'
+    dts += '};\n'
     dts += 'snd_scp_audio {\n' + copy(AUDIO, ['status'] if audio else []) + '};\n};\n'
     tree = work / 'scp.dtb'
     subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', tree, '-'], input=dts.encode(), check=True)
@@ -89,12 +90,11 @@ def tree_file(fixture, merged, work, audio=False, spi=137):
                                                 'ulposc-cali-target', 'scp-dvfs-disable', 'secure-access'])]:
         for key in keys:
             require(get('-tbx', merged, old, key) == get('-tbx', tree, new, key), 'changed ' + key)
-    # SRAM loader descriptor, initial 250 MHz and the remote lock acknowledgement.
+    # SRAM loader descriptor and initial 250 MHz. The remote handles INFRA SET.
     registers = work / 'sram.bin'
     data = bytearray((fixture / 'sram.bin').read_bytes())
     struct.pack_into('<14I', data, 0x100004, 0x72000000, 0x10000, 0, 0, 0, 0, 0, 56, 0, 0, 0,
                      0x72010000, 0x10000, 0)
-    struct.pack_into('<I', data, 0xe0b10, 0xa0)
     struct.pack_into('<I', data, 0x1c0050, 250)
     registers.write_bytes(data)
     return tree, registers
@@ -160,8 +160,10 @@ done
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
         tree, registers = tree_file(fixture, merged, work, spi=138 if mode == 'wrong-irq' else 137)
+        remote = Remote()
         text = guest.run(pair / 'Image', tree, busybox, actions, files, log, timeout=360,
-                         registers=registers, firmware=firmware)
+                         registers=registers, firmware=firmware, ram_peer=remote)
+    print(remote.verify(False))
     validate(text, mode)
     require(re.findall('^SCP-AUDIO:(.)$', text, re.M) == list('123') and
             text.count(board['split_btf']['mtk-scp-audio.ko'] + '  /sys/kernel/btf/mtk_scp_audio\n') == 3,
@@ -180,7 +182,8 @@ def validate(text, mode):
     require(text.count('VIRT-SPM: IRQ 169 armed') == int(mode != 'wrong-irq') and
             text.count('ATF rejected SPM pending IRQ: -1') == (2 if mode == 'wrong-irq' else 0) and
             not re.search('scp_timeout_times|cali #[0-9]+ fail|IPI .*send fail|scp_awake_lock failed|'
-                          'scp_dvfs.*failed|scp_dvfs.*error|image size ERROR|resource request failed|'
+                           'scp_dvfs.*failed|scp_dvfs.*error|image size ERROR|resource request failed|'
+                           'scp_reousrce_dump|awake scp fail|logger initial fail|logger re-enable ret=-|'
                           'should not end here|wrong vcore voltage|wrong vsram voltage', text, re.I),
             'unexpected SCP or SPM failure')
 

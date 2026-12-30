@@ -5,6 +5,7 @@ import argparse
 import gzip
 import hashlib
 import json
+from contextlib import ExitStack
 from pathlib import Path
 import re
 import shutil
@@ -52,7 +53,8 @@ def check_tfa(rom, image):
         raise ValueError('TF-A does not contain the requested BSP Image')
 
 
-def run(image, dtb, busybox, script, files, log, timeout=180, registers=None, firmware=None):
+def run(image, dtb, busybox, script, files, log, timeout=180, registers=None, firmware=None,
+        ram_peer=None):
     if subprocess.check_output(['fdtget', dtb, '/', 'model']).strip() != b'linux,dummy-virt':
         raise ValueError('expected a QEMU virt DTB')
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
@@ -148,12 +150,21 @@ def run(image, dtb, busybox, script, files, log, timeout=180, registers=None, fi
             metadata['registers'] = hashlib.sha256(registers.read_bytes()).hexdigest()
             shutil.copyfile(registers, work / 'sram.dat')
             command += ['-device', f'loader,file={work}/sram.dat,addr=0x70000000,force-raw=on']
-        with log.open('xb') as stream:
+        with log.open('xb') as stream, ExitStack() as stack:
+            fds = ()
+            if ram_peer:
+                if not firmware or registers is None or ram_mb != 3072:
+                    raise ValueError('RAM peer needs a diskless virt SiP guest')
+                fd = stack.enter_context(ram_peer)
+                fds = (fd,)
+                command[2] += ',memory-backend=labram'
+                command += ['-object', f'memory-backend-file,id=labram,size=3G,share=on,mem-path=/proc/self/fd/{fd}']
+                metadata['ram_peer'] = type(ram_peer).__name__
             with log.with_suffix('.inputs.json').open('x') as manifest:
                 json.dump(metadata, manifest, indent=2)
                 manifest.write('\n')
             subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
-                           check=True, stdin=subprocess.DEVNULL, timeout=timeout)
+                            check=True, stdin=subprocess.DEVNULL, timeout=timeout, pass_fds=fds)
         text = log.read_text(errors='replace')
         if ('X6833B-LAB-OK' not in text or 'X6833B-LAB-FAIL' in text or
                 re.search(r'Kernel panic|Oops:|BUG: |WARNING: CPU|Unable to handle kernel|'

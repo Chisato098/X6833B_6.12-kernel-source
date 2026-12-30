@@ -102,10 +102,13 @@ done
         script += ''.join('load_module /vendor_dlkm/lib/modules/' + n + '\n'
                           for n in groups['insmod'] + groups['optional'])
     resident = []
+    remote = None
     tree, registers = fixture / 'lab.dtb', fixture / 'sram.bin'
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         if scp_peer:
             from scp_guest import tree_file, validate, peer_files
+            from remote import Remote
+            remote = Remote()
             probes, merged = scp_peer
             tree, registers = tree_file(fixture, merged, Path(tmp).resolve())
             files.update(peer_files(probes, bundle, stage))
@@ -118,12 +121,12 @@ done
             files['sums'].write_text(''.join(f'{h}  /{p}\n' for p, h in manifest['sha256'].items()
                                              if p.startswith('vendor_dlkm/')))
         text = run(bundle / 'Image.gz', tree, busybox, script + FOOTER, files, log,
-                   timeout=480, registers=registers, firmware=firmware)
-    if scp_peer:
-        validate(text, 'board')
+                   timeout=480, registers=registers, firmware=firmware, ram_peer=remote)
     result = analyze(text, groups, resident)
     if scp_peer:
-        result['virt_scp'] = {'resident': resident, 'calibration_replies': 3, 'spm_irq': 169}
+        activity = remote.verify(True)
+        validate(text, 'board')
+        result['virt_scp'] = {'resident': resident, 'calibration_replies': 3, 'spm_irq': 169, **activity}
     if drm_trial and meta['split_btf'][DRM] + '  /sys/kernel/btf/mediatek_drm' not in text:
         raise ValueError('DRM runtime BTF mismatch')
     result['capacities'] = [int(n) for n in re.findall(r'^CAP:.*/cpu_capacity (\d+)$', text, re.M)]
