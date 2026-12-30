@@ -109,6 +109,9 @@ def build(args):
     if args.drm:
         import drm_lab
         sources, providers, expected = drm_lab.prepare(src, out, args.drm)
+    elif args.ports:
+        import ports
+        sources, providers, expected = ports.prepare(src, out, args.ports)
     else:
         if len({f.name for f in inputs}) != len(inputs):
             raise ValueError('duplicate source name')
@@ -144,6 +147,8 @@ def build(args):
         cmd.append('X6833B_VCU=' + args.vcu)
     if args.drm:
         cmd.append('X6833B_DRM=' + args.drm)
+    if args.ports:
+        cmd.append('X6833B_PORTS=' + args.ports)
     subprocess.run(cmd + ['modules'], env=env, check=True)
     modules = [out / (Path(l).stem + '.ko') for l in (out / 'modules.order').read_text().splitlines()]
     if {m.stem for m in modules} != expected or len(modules) != len(expected):
@@ -185,6 +190,9 @@ def build(args):
             report['sources']['ddk.mk'] = digest(out / 'ddk.mk')
         if args.drm in ('base', 'target'):
             report['contract'] = drm_lab.verify_build(bundle, out, args.drm)
+    if args.ports:
+        report['ports'] = args.ports
+        report['contract'] = ports.verify(bundle, out, args.ports)
     (out / 'build.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
@@ -199,5 +207,6 @@ if __name__ == '__main__':
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
     mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
                       help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')
+    mode.add_argument('--ports', choices=('fps-base',), help='isolated vendor_dlkm ports')
     parser.add_argument('--gendwarfksyms', type=Path, help='path to stable gendwarfksyms executable')
     build(parser.parse_args())
