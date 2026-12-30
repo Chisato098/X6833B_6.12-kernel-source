@@ -14,6 +14,7 @@ gc=/sys/devices/gc-ram
 p=/sys/module/dev_gc/parameters
 e=/sys/module/defrag_gc_ko/parameters/event
 proc=/proc/defrag_gc_status
+service=/sys/bus/platform/devices/x6833b-ufs-maintenance
 eq() {
     actual=$(cat "$1")
     if test "$actual" != "$2"; then
@@ -31,8 +32,16 @@ events() {
     for n in "$@"; do echo "$n" >"$e"; done
 }
 for pass in 1 2 3; do
-    insmod dev_gc.ko
-    insmod defrag_gc_ko.ko
+    if test "$pass" = 1; then
+        insmod dev_gc.ko
+        insmod defrag_gc_ko.ko
+    else
+        insmod defrag_gc_ko.ko
+        eq "$proc" off
+        test ! -e "$service"
+        insmod dev_gc.ko
+    fi
+    test -L "$service/driver"
     sha256sum /sys/kernel/btf/dev_gc /sys/kernel/btf/defrag_gc_ko
     eq "$proc" off
     if test "$ram" = 1; then
@@ -136,14 +145,24 @@ for pass in 1 2 3; do
         eq "$p/holds" 1
         echo GC-RAM:$pass
     fi
-    rmmod defrag_gc_ko
-    test ! -e "$proc"
-    if test "$ram" = 1; then
-        eq "$p/holds" 0
-        eq "$gc/manual_gc" off
-        echo 1 >"$gc/manual_gc"
+    if test "$pass" = 2; then
+        rmmod dev_gc
+        eq "$proc" off
+        test ! -e "$service"
+        if test "$ram" = 1; then eq "$e" 0; fi
+        rmmod defrag_gc_ko
+    else
+        rmmod defrag_gc_ko
+        test ! -e "$service/driver"
+        if test "$ram" = 1; then
+            eq "$p/holds" 0
+            eq "$gc/manual_gc" off
+            echo 1 >"$gc/manual_gc"
+        fi
+        rmmod dev_gc
     fi
-    rmmod dev_gc
+    test ! -e "$proc"
+    test ! -e "$service"
     test ! -e "$gc"
     test ! -e /sys/module/dev_gc
     test ! -e /sys/module/defrag_gc_ko

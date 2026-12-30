@@ -30,6 +30,7 @@ struct controller {
 static DEFINE_MUTEX(binding);
 static DEFINE_MUTEX(access);
 static bool stopping;
+static struct platform_device *service;
 static struct controller ctrl;
 enum operation { STATUS, START, STOP };
 static void release_power(struct work_struct *work);
@@ -210,7 +211,7 @@ static int query(enum operation op, u32 *status, u8 *lifetime, bool automatic)
 	return 0;
 }
 
-int x6833b_gc_start(u8 *lifetime)
+static int start_gc(u8 *lifetime)
 {
 	int ret;
 
@@ -221,9 +222,8 @@ int x6833b_gc_start(u8 *lifetime)
 	mutex_unlock(&access);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(x6833b_gc_start);
 
-int x6833b_gc_stop(void)
+static int stop_gc(void)
 {
 	int ret;
 
@@ -232,9 +232,8 @@ int x6833b_gc_stop(void)
 	mutex_unlock(&access);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(x6833b_gc_stop);
 
-int x6833b_gc_status(u32 *status)
+static int get_status(u32 *status)
 {
 	int ret;
 
@@ -245,7 +244,12 @@ int x6833b_gc_status(u32 *status)
 	mutex_unlock(&access);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(x6833b_gc_status);
+
+static const struct x6833b_gc_ops ops = {
+	.start = start_gc,
+	.stop = stop_gc,
+	.status = get_status,
+};
 
 static ssize_t read_gc(char *buf, bool raw)
 {
@@ -478,6 +482,12 @@ static int __init device_gc_init(void)
 	ret = register_pm_notifier(&pm_nb);
 	if (ret)
 		return ret;
+	service = platform_device_register_data(NULL, X6833B_GC_SERVICE,
+						PLATFORM_DEVID_NONE, &ops, sizeof(ops));
+	if (IS_ERR(service)) {
+		unregister_pm_notifier(&pm_nb);
+		return PTR_ERR(service);
+	}
 #ifdef X6833B_GC_TEST
 	ret = ram_attach();
 #else
@@ -485,14 +495,17 @@ static int __init device_gc_init(void)
 	if (!ret)
 		bus_for_each_dev(&platform_bus_type, NULL, NULL, scan);
 #endif
-	if (ret)
+	if (ret) {
+		platform_device_unregister(service);
 		unregister_pm_notifier(&pm_nb);
+	}
 	return ret;
 }
 module_init(device_gc_init);
 
 static void __exit device_gc_exit(void)
 {
+	platform_device_unregister(service);
 	unregister_pm_notifier(&pm_nb);
 	mutex_lock(&binding);
 	stopping = true;

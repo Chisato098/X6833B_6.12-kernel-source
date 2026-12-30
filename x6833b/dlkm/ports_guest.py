@@ -175,7 +175,7 @@ def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None, m
              'pnp': ['fpsgo', 'pnpmgr'], 'perf': ['fpsgo', 'pnpmgr', 'tran_fre'],
              'perf-test': ['fpsgo', 'fps_test', 'pnpmgr', 'tran_fre', 'perf_test']}
     if mode in ports.GC_MODES:
-        files, versions = closure(stage, drm, bundle, trial, board, ['defrag_gc_ko'])
+        files, versions = closure(stage, drm, bundle, trial, board, ['dev_gc', 'defrag_gc_ko'])
         storage_guest(pair, fixture, busybox, log, board, files, mkfs)
         print(f'{mode}: {len(files)} modules, {versions} versions, 3 reloads, 16 MiB F2FS verified')
         return

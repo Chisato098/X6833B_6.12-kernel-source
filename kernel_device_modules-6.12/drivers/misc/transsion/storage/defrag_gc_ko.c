@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/namei.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/statfs.h>
@@ -32,9 +33,9 @@ static struct proc_dir_entry *entry;
 static void gc_work(struct work_struct *unused);
 static DECLARE_DELAYED_WORK(maintenance, gc_work);
 
-/* Workqueue-owned state. Only touch outside the worker after a synchronous
- * drain. A generation change invalidates a request already in progress.
- */
+/* All calls into the controller finish before unbind returns. */
+static DEFINE_MUTEX(service_lock);
+static const struct x6833b_gc_ops *provider;
 static bool started;
 static unsigned int runs, percent_used;
 static u8 lifetime;
@@ -102,12 +103,52 @@ static bool data_matches(dev_t candidate)
 
 static void finish_gc(void)
 {
+	lockdep_assert_held(&service_lock);
 	if (started) {
-		if (x6833b_gc_stop())
+		if (provider->stop())
 			pr_warn_ratelimited("defrag_gc: device stop unavailable\n");
 		started = false;
 	}
 }
+
+static int controller_available(struct platform_device *pdev)
+{
+	const struct x6833b_gc_ops *ops = dev_get_platdata(&pdev->dev);
+	int ret = 0;
+
+	if (pdev->dev.of_node || !ops || !ops->start || !ops->stop || !ops->status)
+		return -ENODEV;
+	mutex_lock(&service_lock);
+	if (provider)
+		ret = -EBUSY;
+	else
+		provider = ops;
+	mutex_unlock(&service_lock);
+	return ret;
+}
+
+static void controller_removed(struct platform_device *pdev)
+{
+	unsigned long flags;
+
+	mutex_lock(&service_lock);
+	spin_lock_irqsave(&state_lock, flags);
+	epoch++;
+	phase = IDLE;
+	spin_unlock_irqrestore(&state_lock, flags);
+	finish_gc();
+	provider = NULL;
+	mutex_unlock(&service_lock);
+}
+
+static struct platform_driver maintenance_driver = {
+	.probe = controller_available,
+	.remove = controller_removed,
+	.driver = {
+		.name = X6833B_GC_SERVICE,
+		.suppress_bind_attrs = true,
+	},
+};
 
 static void gc_work(struct work_struct *unused)
 {
@@ -119,11 +160,12 @@ static void gc_work(struct work_struct *unused)
 	int ret = -ECANCELED;
 	bool valid;
 
+	mutex_lock(&service_lock);
 	spin_lock_irqsave(&state_lock, flags);
 	gen = epoch;
 	state = phase;
 	candidate = volume;
-	valid = off && !suspended && !exiting && time_before(jiffies, deadline);
+	valid = provider && off && !suspended && !exiting && time_before(jiffies, deadline);
 	spin_unlock_irqrestore(&state_lock, flags);
 	if (state != ACTIVE)
 		finish_gc();
@@ -132,11 +174,11 @@ static void gc_work(struct work_struct *unused)
 		valid = gen == epoch && phase == PENDING;
 		spin_unlock_irqrestore(&state_lock, flags);
 		if (valid) {
-			ret = x6833b_gc_start(&lifetime);
+			ret = provider->start(&lifetime);
 			started = !ret;
 		}
 	} else if (valid && state == ACTIVE && started) {
-		ret = x6833b_gc_status(&status);
+		ret = provider->status(&status);
 		if (!ret && !status) {
 			started = false;
 			record_run(status);
@@ -158,6 +200,7 @@ static void gc_work(struct work_struct *unused)
 	spin_unlock_irqrestore(&state_lock, flags);
 	if (ret)
 		finish_gc();
+	mutex_unlock(&service_lock);
 }
 
 static void screen_state(bool powerdown)
@@ -221,7 +264,9 @@ static int pm_event(struct notifier_block *nb, unsigned long action, void *unuse
 	spin_unlock_irqrestore(&state_lock, flags);
 	if (freeze) {
 		cancel_delayed_work_sync(&maintenance);
+		mutex_lock(&service_lock);
 		finish_gc();
+		mutex_unlock(&service_lock);
 	}
 	return NOTIFY_OK;
 }
@@ -298,8 +343,11 @@ static void find_event(struct tracepoint *tp, void *unused)
 static int show_status(struct seq_file *seq, void *unused)
 {
 	u32 status;
-	int ret = x6833b_gc_status(&status);
+	int ret;
 
+	mutex_lock(&service_lock);
+	ret = provider ? provider->status(&status) : -ENODEV;
+	mutex_unlock(&service_lock);
 	seq_puts(seq, !ret && status ? "on\n" : "off\n");
 	return 0;
 }
@@ -318,7 +366,10 @@ static void withdraw(void)
 	epoch++;
 	spin_unlock_irqrestore(&state_lock, flags);
 	cancel_delayed_work_sync(&maintenance);
+	mutex_lock(&service_lock);
 	finish_gc();
+	mutex_unlock(&service_lock);
+	platform_driver_unregister(&maintenance_driver);
 }
 
 static int __init defrag_init(void)
@@ -336,9 +387,12 @@ static int __init defrag_init(void)
 	for_each_kernel_tracepoint(find_event, NULL);
 	if (!gc_tp || !bio_tp)
 		return -ENOENT;
-	ret = tracepoint_probe_register(gc_tp, gc_end, NULL);
+	ret = platform_driver_register(&maintenance_driver);
 	if (ret)
 		return ret;
+	ret = tracepoint_probe_register(gc_tp, gc_end, NULL);
+	if (ret)
+		goto remove_driver;
 	ret = tracepoint_probe_register(bio_tp, bio_end, NULL);
 	if (ret)
 		goto remove_gc;
@@ -365,6 +419,7 @@ remove_bio:
 remove_gc:
 	tracepoint_probe_unregister(gc_tp, gc_end, NULL);
 	tracepoint_synchronize_unregister();
+remove_driver:
 	withdraw();
 	return ret;
 }

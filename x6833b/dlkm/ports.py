@@ -92,11 +92,15 @@ def functions(path):
 def verify(bundle, out, mode):
     if mode in GC_MODES:
         dev, coord = (out / name for name in ('dev_gc.ko', 'defrag_gc_ko.ko'))
-        if set(module_export_records(dev)) != {'x6833b_gc_' + n for n in ('start', 'stop', 'status')} or \
+        if module_export_records(dev) or \
                 module_export_records(coord) or REPORT['read_module'](dev).depends or \
-                set(REPORT['read_module'](coord).depends) != {'dev_gc', *GC_PROVIDERS}:
+                set(REPORT['read_module'](coord).depends) != set(GC_PROVIDERS):
             raise ValueError('unexpected storage ABI')
         imports = set(module_versions(dev)[0])
+        if not {'platform_device_register_full', 'platform_device_unregister'} <= imports or \
+                not {'__platform_driver_register', 'platform_driver_unregister'} <= \
+                set(module_versions(coord)[0]):
+            raise ValueError('missing storage rendezvous')
         hw = {'ufshcd_query_attr_retry', 'ufshcd_read_desc_param', 'scsi_device_lookup',
               'platform_bus_type', 'bus_register_notifier'}
         if mode == 'gc' and (not hw <= imports or b'gc-ram' in dev.read_bytes() or
