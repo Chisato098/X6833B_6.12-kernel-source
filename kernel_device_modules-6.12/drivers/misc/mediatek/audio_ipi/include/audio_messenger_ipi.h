@@ -211,7 +211,7 @@ bool check_print_msg_info(const struct ipi_msg_t *p_ipi_msg);
 
 void audio_messenger_ipi_init(void);
 
-void audio_reg_recv_message(uint8_t task_scene, recv_message_t recv_message);
+int audio_reg_recv_message(uint8_t task_scene, recv_message_t recv_message);
 
 
 

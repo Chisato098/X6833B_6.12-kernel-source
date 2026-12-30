@@ -12,7 +12,8 @@
 
 #define ADSP_IPI_QUEUE_DEFAULT_WAIT_MS (20)
 
-void ipi_queue_init(void);
+int ipi_queue_init(void);
+void ipi_queue_connect(void);
 void ipi_queue_deinit(void);
 
 int dsp_flush_msg_queue(uint32_t dsp_id);

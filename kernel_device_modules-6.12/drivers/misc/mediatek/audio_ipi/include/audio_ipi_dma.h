@@ -58,7 +58,7 @@ struct ipi_msg_t;
  */
 
 /* kernel */
-void init_audio_ipi_dma(void);
+int init_audio_ipi_dma(void);
 
 void deinit_audio_ipi_dma(void);
 

@@ -84,6 +84,7 @@ struct msg_queue_t {
  */
 
 static struct ipi_queue_handler_t g_ipi_queue_handler[TASK_SCENE_SIZE];
+static DEFINE_MUTEX(queue_create_lock);
 
 
 
@@ -136,6 +137,14 @@ inline bool check_ack_msg_valid(
  * =============================================================================
  */
 
+struct ipi_queue_handler_t *find_ipi_queue_handler(u8 scene)
+{
+	/* Pair with queue publication; ACK delivery must never allocate in IRQ context. */
+	if (scene >= TASK_SCENE_SIZE || !smp_load_acquire(&g_ipi_queue_handler[scene].msg_queue))
+		return NULL;
+	return &g_ipi_queue_handler[scene];
+}
+
 struct ipi_queue_handler_t *create_ipi_queue_handler(const uint8_t task_scene)
 {
 	struct ipi_queue_handler_t *handler = NULL;
@@ -149,15 +158,15 @@ struct ipi_queue_handler_t *create_ipi_queue_handler(const uint8_t task_scene)
 	/* create handler */
 	handler = &g_ipi_queue_handler[task_scene];
 
-	if (handler->msg_queue == NULL) {
-		handler->msg_queue = (void *)create_msg_queue(task_scene);
-		if (handler->msg_queue == NULL) {
-			pr_notice("task_scene %d create fail!!", task_scene);
-			return NULL;
-		}
+	if (find_ipi_queue_handler(task_scene))
+		return handler;
+	mutex_lock(&queue_create_lock);
+	if (!handler->msg_queue) {
+		/* Publish the fully initialized queue to lockless ACK readers. */
+		smp_store_release(&handler->msg_queue, create_msg_queue(task_scene));
 	}
-
-	return handler;
+	mutex_unlock(&queue_create_lock);
+	return find_ipi_queue_handler(task_scene);
 }
 
 

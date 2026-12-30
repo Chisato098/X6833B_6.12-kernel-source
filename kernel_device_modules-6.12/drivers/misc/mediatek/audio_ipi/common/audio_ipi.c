@@ -344,7 +344,7 @@ static int audio_ctrl_event_receive(
 			if (is_audio_use_adsp(dsp_id)) {
 				set_ipi_dma_flag(dsp_id, false);
 
-				handler = get_ipi_queue_handler(scene);
+				handler = find_ipi_queue_handler(scene);
 				if (handler != NULL)
 					flush_ipi_queue_handler(handler);
 			}
@@ -440,6 +440,45 @@ int audio_ipi_init_dsp_hifi3(const uint32_t dsp_id)
 }
 #endif
 
+/*
+ * The SCP core can defer registration/removal while it is notifying. Keep
+ * one transport listener and give removable PCM clients a synchronous chain.
+ */
+static BLOCKING_NOTIFIER_HEAD(audio_scp_clients);
+static DEFINE_MUTEX(audio_scp_event_lock);
+
+int audio_scp_register_client(struct notifier_block *nb)
+{
+#if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
+	int ret;
+
+	if (!nb || !nb->notifier_call)
+		return -EINVAL;
+	if (!is_audio_scp_support())
+		return -ENODEV;
+	mutex_lock(&audio_scp_event_lock);
+	ret = blocking_notifier_chain_register(&audio_scp_clients, nb);
+	if (!ret && is_scp_ready(SCP_A_ID))
+		nb->notifier_call(nb, SCP_EVENT_READY, NULL);
+	mutex_unlock(&audio_scp_event_lock);
+	return ret;
+#else
+	return -ENODEV;
+#endif
+}
+EXPORT_SYMBOL_GPL(audio_scp_register_client);
+
+int audio_scp_unregister_client(struct notifier_block *nb)
+{
+	int ret;
+
+	mutex_lock(&audio_scp_event_lock);
+	ret = blocking_notifier_chain_unregister(&audio_scp_clients, nb);
+	mutex_unlock(&audio_scp_event_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(audio_scp_unregister_client);
+
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
 /* CM4 reboot */
 static int audio_ctrl_event_receive_scp(
@@ -450,6 +489,7 @@ static int audio_ctrl_event_receive_scp(
 	struct ipi_queue_handler_t *handler = NULL;
 	uint8_t scene = 0;
 
+	mutex_lock(&audio_scp_event_lock);
 	switch (event) {
 	case SCP_EVENT_STOP:
 		for (scene = 0; scene < TASK_SCENE_SIZE; scene++) {
@@ -457,7 +497,7 @@ static int audio_ctrl_event_receive_scp(
 			    AUDIO_OPENDSP_USE_RV_A) {
 				set_ipi_dma_flag(AUDIO_OPENDSP_USE_RV_A, false);
 
-				handler = get_ipi_queue_handler(scene);
+				handler = find_ipi_queue_handler(scene);
 				if (handler != NULL)
 					flush_ipi_queue_handler(handler);
 			}
@@ -469,6 +509,8 @@ static int audio_ctrl_event_receive_scp(
 	default:
 		pr_info("event %lu err", event);
 	}
+	blocking_notifier_call_chain(&audio_scp_clients, event, ptr);
+	mutex_unlock(&audio_scp_event_lock);
 	return 0;
 }
 
@@ -578,18 +620,8 @@ static long audio_ipi_ioctl(
 		break;
 	}
 	case AUDIO_IPI_IOCTL_REG_DMA: {
-		if (((void __user *)arg) == NULL) {
-			retval = -1;
-			break;
-		}
-		retval = copy_from_user(
-				 &dma_reg,
-				 (void __user *)arg,
-				 sizeof(struct audio_ipi_reg_dma_t));
-		if (retval != 0) {
-			pr_notice("dma reg copy_from_user retval %d", retval);
-			break;
-		}
+		if (copy_from_user(&dma_reg, (void __user *)arg, sizeof(dma_reg)))
+			return -EFAULT;
 		check_sum = dma_reg.magic_footer + dma_reg.magic_header;
 		if (check_sum != 0xFFFFFFFF) {
 			pr_notice("dma reg check fail! header(0x%x) footer(0x%x)",
@@ -641,8 +673,17 @@ static ssize_t audio_ipi_read(
 
 
 
+static bool audio_ipi_ready;
+
+static int audio_ipi_open(struct inode *inode, struct file *file)
+{
+	/* Pair with publication of the task table and all active transports. */
+	return smp_load_acquire(&audio_ipi_ready) ? 0 : -EAGAIN;
+}
+
 static const struct file_operations audio_ipi_ops = {
 	.owner          = THIS_MODULE,
+	.open           = audio_ipi_open,
 	.read           = audio_ipi_read,
 	.unlocked_ioctl = audio_ipi_ioctl,
 #ifdef CONFIG_COMPAT
@@ -668,22 +709,6 @@ static int __init audio_ipi_init(void)
 	int ret = 0;
 
 
-	ipi_queue_init();
-
-	audio_task_manager_init();
-	audio_messenger_ipi_init();
-
-	init_audio_ipi_dma();
-
-#if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
-	adsp_register_notify(&audio_ctrl_notifier);
-#endif
-
-#if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
-	if (is_audio_scp_support())
-		scp_A_register_notify(&audio_ctrl_notifier_scp);
-#endif
-
 	for (task_id = 0; task_id < AUDIO_IPI_WIRE_SCENES; task_id++) {
 		task_info = &g_audio_task_info[task_id];
 
@@ -702,17 +727,72 @@ static int __init audio_ipi_init(void)
 		return ret;
 	}
 
+#ifdef MTK_AUDIO_IPI_X6833B
+	/* A board without an audio DSP needs only the HAL capability table. */
+	if (!get_adsp_core_total() && !is_audio_scp_support())
+		goto ready;
+#endif
+	ret = init_audio_ipi_dma();
+	if (ret)
+		goto unregister;
+	ret = ipi_queue_init();
+	if (ret) {
+		deinit_audio_ipi_dma();
+		goto unregister;
+	}
+#ifdef MTK_AUDIO_IPI_X6833B
+	/*
+	 * Live ADSP/SCP hooks lack a synchronous detach operation. Keep the
+	 * transport resident once published. PCM receivers can still unbind.
+	 */
+	__module_get(THIS_MODULE);
+#endif
+	ipi_queue_connect();
+	audio_messenger_ipi_init();
+#if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
+	if (get_adsp_core_total())
+		adsp_register_notify(&audio_ctrl_notifier);
+#endif
+#if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
+	if (is_audio_scp_support())
+		scp_A_register_notify(&audio_ctrl_notifier_scp);
+#endif
+#ifdef MTK_AUDIO_IPI_X6833B
+ready:
+#endif
+	/* Release the open gate only after the table and hooks are usable. */
+	smp_store_release(&audio_ipi_ready, true);
+	return 0;
+
+unregister:
+	misc_deregister(&audio_ipi_device);
 	return ret;
 }
 
 
 static void __exit audio_ipi_exit(void)
 {
-	ipi_queue_deinit();
-	audio_task_manager_deinit();
-	deinit_audio_ipi_dma();
-
 	misc_deregister(&audio_ipi_device);
+#ifndef MTK_AUDIO_IPI_X6833B
+#if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
+	if (get_adsp_core_total()) {
+		adsp_unregister_notify(&audio_ctrl_notifier);
+		adsp_ipi_unregistration(ADSP_IPI_AUDIO);
+		unhook_ipi_queue_send_msg_handler();
+		unhook_ipi_queue_recv_msg_hanlder();
+	}
+#endif
+#if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
+	if (is_audio_scp_support()) {
+		scp_A_unregister_notify(&audio_ctrl_notifier_scp);
+		scp_audio_ipi_unregistration(SCP_AUDIO_IPI_AUDIO);
+		unhook_scp_ipi_queue_recv_msg_handler();
+	}
+#endif
+	ipi_queue_deinit();
+	deinit_audio_ipi_dma();
+#endif
+	audio_task_manager_deinit();
 }
 
 #ifdef MTK_AUDIO_IPI_ADSP_BASE_ONLY

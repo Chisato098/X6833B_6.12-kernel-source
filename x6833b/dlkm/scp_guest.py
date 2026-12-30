@@ -142,7 +142,14 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, f
             else:
                 actions += f'insmod {SPM}\ngrep spm-irq /proc/interrupts\n'
         elif name == 'audio_ipi.ko' and llvm:
-            actions += '''insmod audio_ipi.ko
+            actions += '''for attempt in 1 2 3; do
+    insmod audio_ipi.ko
+    test -e /sys/class/misc/audio_ipi/dev
+    rmmod audio_ipi
+    test ! -e /sys/class/misc/audio_ipi/dev
+    echo AUDIO-DETACH:$attempt
+done
+insmod audio_ipi.ko
 sha256sum /sys/kernel/btf/audio_ipi
 key=$(cat /sys/class/misc/audio_ipi/dev)
 mknod /dev/audio_ipi c ${key%:*} ${key#*:}
@@ -176,7 +183,8 @@ done
     print(remote.verify(False))
     validate(text, mode)
     if llvm:
-        require(re.findall(r'^AUDIO-OK:(\d+) 33 scenes, 264 bytes, 223 rejected IDs$', text, re.M)
+        require(re.findall('^AUDIO-DETACH:(.)$', text, re.M) == list('123') and
+                re.findall(r'^AUDIO-OK:(\d+) 33 scenes, 264 bytes, 223 rejected IDs$', text, re.M)
                 == ['32', '64'] and 'AUDIO-FAIL' not in text and
                 board['split_btf']['audio_ipi.ko'] + '  /sys/kernel/btf/audio_ipi\n' in text,
                 'missing audio IPI HAL checks')

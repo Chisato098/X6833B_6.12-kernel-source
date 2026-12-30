@@ -53,6 +53,9 @@ int main(void)
 	CHECK(ioctl(fd, INIT_DSP, (char *)tasks + 1) == -1 && errno == EFAULT);
 	CHECK(ioctl(fd, INIT_DSP, NULL) == -1 && errno == EFAULT);
 	CHECK(ioctl(fd, INIT_DSP ^ 0x10000, tasks) < 0 && errno == ENOTTY);
+	CHECK(ioctl(fd, REG_DMA, page + PAGE - 19) < 0 && errno == EFAULT);
+	CHECK(ioctl(fd, REG_DMA, NULL) < 0 && errno == EFAULT);
+	CHECK(!read(fd, msg, sizeof(msg)));
 	for (int i = 33; i <= 255; i++) {
 		region[1] = 0x100 | i;
 		CHECK(ioctl(fd, REG_DMA, region) < 0 && errno == EINVAL);

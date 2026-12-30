@@ -324,8 +324,8 @@ int ipi_queue_init_by_dsp(uint32_t dsp_id)
 	for (dsp_path = 0; dsp_path < DSP_NUM_PATH; dsp_path++) {
 		msg_queue = &g_dsp_msg_queue[dsp_id][dsp_path];
 		ret = dsp_init_single_msg_queue(msg_queue, dsp_id, dsp_path);
-		if (ret != 0)
-			WARN_ON(1);
+		if (ret)
+			return ret;
 	}
 
 	return ret;
@@ -432,39 +432,39 @@ int scp_dispatch_ipi_hanlder_to_queue_wrap(
 }
 #endif
 
-void ipi_queue_init(void)
+void ipi_queue_connect(void)
 {
-	uint32_t dsp_id = 0;
-	uint32_t dsp_path = 0;
-	struct dump_ipi_worker_t *worker = NULL;
-
-	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++) {
-		if (is_audio_dsp_support(dsp_id))
-			ipi_queue_init_by_dsp(dsp_id);
-	}
-
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
-	hook_ipi_queue_send_msg_handler(dsp_send_msg_to_queue_wrap);
-	hook_ipi_queue_recv_msg_hanlder(dsp_dispatch_ipi_handler_to_queue_wrap);
+	if (get_adsp_core_total()) {
+		hook_ipi_queue_send_msg_handler(dsp_send_msg_to_queue_wrap);
+		hook_ipi_queue_recv_msg_hanlder(dsp_dispatch_ipi_handler_to_queue_wrap);
+	}
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
 	if (is_audio_scp_support())
 		hook_scp_ipi_queue_recv_msg_handler(scp_dispatch_ipi_hanlder_to_queue_wrap);
 #endif
+}
 
+int ipi_queue_init(void)
+{
+	unsigned int dsp_id, dsp_path;
+	struct dump_ipi_worker_t *worker;
+	int ret;
 
 	dump_workqueue = create_workqueue("audio_ipi_dump_workqueue");
-	if (!dump_workqueue) {
-		pr_info("%s, create audio_ipi_dump_workqueue fail!", __func__);
-		WARN_ON(1);
-	}
+	if (!dump_workqueue)
+		return -ENOMEM;
 
 	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++) {
-#if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 		if (!is_audio_dsp_support(dsp_id))
 			continue;
-#endif
+		ret = ipi_queue_init_by_dsp(dsp_id);
+		if (ret) {
+			ipi_queue_deinit();
+			return ret;
+		}
 		for (dsp_path = 0; dsp_path < DSP_NUM_PATH; dsp_path++) {
 			worker = &g_dsp_msg_queue[dsp_id][dsp_path].dump_worker;
 			worker->dsp_id = dsp_id;
@@ -472,13 +472,28 @@ void ipi_queue_init(void)
 			INIT_WORK(&worker->work, audio_ipi_queue_dump_worker);
 		}
 	}
+	return 0;
 }
 
 void ipi_queue_deinit(void)
 {
+	unsigned int dsp, path;
+
+	for (dsp = 0; dsp < NUM_OPENDSP_TYPE; dsp++) {
+		for (path = 0; path < DSP_NUM_PATH; path++) {
+			struct dsp_msg_queue_t *queue = &g_dsp_msg_queue[dsp][path];
+
+			if (!queue->thread_enable)
+				continue;
+			WRITE_ONCE(queue->enable, false);
+			kthread_stop(queue->dsp_thread_task);
+			queue->thread_enable = false;
+			queue->dsp_thread_task = NULL;
+		}
+	}
 	if (dump_workqueue) {
-		flush_workqueue(dump_workqueue);
 		destroy_workqueue(dump_workqueue);
+		dump_workqueue = NULL;
 	}
 }
 
@@ -915,8 +930,8 @@ static int dsp_get_queue_element(
 					  * use data_race to bypass.
 					  */
 					 (!dsp_check_queue_empty(data_race(msg_queue)) ||
-					  !msg_queue->thread_enable));
-			if (msg_queue->thread_enable == false) {
+					  kthread_should_stop()));
+			if (kthread_should_stop()) {
 				pr_info("thread disable");
 				retval = -1;
 				break;
@@ -1043,8 +1058,7 @@ static int dsp_init_single_msg_queue(
 					     thread_name);
 	if (IS_ERR(msg_queue->dsp_thread_task)) {
 		pr_info("can not create %s kthread", thread_name);
-		WARN_ON(1);
-		msg_queue->thread_enable = false;
+		return PTR_ERR(msg_queue->dsp_thread_task);
 	} else {
 		msg_queue->thread_enable = true;
 		dsb(SY);

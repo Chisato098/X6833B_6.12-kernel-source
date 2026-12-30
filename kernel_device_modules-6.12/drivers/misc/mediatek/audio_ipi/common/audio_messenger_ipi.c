@@ -7,6 +7,8 @@
 
 #include <linux/string.h>
 #include <linux/spinlock.h>
+#include <linux/srcu.h>
+#include <audio_task_manager.h>
 #include <linux/errno.h>
 
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
@@ -49,7 +51,9 @@
  * =============================================================================
  */
 
-recv_message_t recv_message_array[TASK_SCENE_SIZE];
+DEFINE_STATIC_SRCU(audio_callbacks);
+static DEFINE_MUTEX(audio_callback_lock);
+static recv_message_t __rcu recv_message_array[TASK_SCENE_SIZE];
 
 
 /*
@@ -251,14 +255,20 @@ static void audio_ipi_msg_dispatcher(int id, void *data, unsigned int len)
 		return;
 
 	if (p_ipi_msg->ack_type == AUDIO_IPI_MSG_ACK_BACK) {
-		send_message_ack(get_ipi_queue_handler(p_ipi_msg->task_scene),
+		send_message_ack(find_ipi_queue_handler(p_ipi_msg->task_scene),
 				 p_ipi_msg);
 	} else if (p_ipi_msg->data_type == AUDIO_IPI_DMA &&
 		   p_ipi_msg->target_layer == AUDIO_IPI_LAYER_TO_HAL)
 		audio_ipi_dma_msg_to_hal(p_ipi_msg);
 	else {
-		if (recv_message_array[p_ipi_msg->task_scene] != NULL)
-			recv_message_array[p_ipi_msg->task_scene](p_ipi_msg);
+		recv_message_t callback;
+		int idx = srcu_read_lock(&audio_callbacks);
+
+		callback = srcu_dereference(recv_message_array[message.task_scene],
+					    &audio_callbacks);
+		if (callback)
+			callback(p_ipi_msg);
+		srcu_read_unlock(&audio_callbacks, idx);
 	}
 }
 
@@ -278,8 +288,6 @@ void audio_messenger_ipi_init(void)
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 	int ret_adsp = 0;
 #endif
-	int i = 0;
-
 #if IS_ENABLED(CONFIG_MTK_SCP_AUDIO)
 	if (is_audio_scp_support()) {
 		ret_scp = scp_audio_ipi_registration(
@@ -292,6 +300,8 @@ void audio_messenger_ipi_init(void)
 #endif
 
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
+	if (!get_adsp_core_total())
+		return;
 	ret_adsp = adsp_ipi_registration(
 			   ADSP_IPI_AUDIO,
 			   audio_ipi_msg_dispatcher,
@@ -299,21 +309,42 @@ void audio_messenger_ipi_init(void)
 	if (ret_adsp != 0)
 		pr_notice("adsp_ipi_registration fail!!");
 #endif
-
-	for (i = 0; i < TASK_SCENE_SIZE; i++)
-		recv_message_array[i] = NULL;
 }
 
 
-void audio_reg_recv_message(uint8_t task_scene, recv_message_t recv_message)
+int audio_reg_recv_message(u8 scene, recv_message_t callback)
 {
-	if (task_scene >= TASK_SCENE_SIZE) {
-		pr_info("not support task_scene %d!!", task_scene);
-		return;
-	}
+	int ret = 0;
 
-	recv_message_array[task_scene] = recv_message;
+	if (scene >= TASK_SCENE_SIZE || !callback)
+		return -EINVAL;
+	mutex_lock(&audio_callback_lock);
+	if (scene == TASK_SCENE_RV_SPK_PROCESS && rcu_access_pointer(recv_message_array[scene]))
+		ret = -EBUSY;
+	else
+		rcu_assign_pointer(recv_message_array[scene], callback);
+	mutex_unlock(&audio_callback_lock);
+	return ret;
 }
+
+/* The queue is shared with senders. Only detach and drain this receiver. */
+int audio_task_unregister_callback(u8 scene, recv_message_t callback)
+{
+	int ret = -ENOENT;
+
+	if (scene >= TASK_SCENE_SIZE || !callback)
+		return -EINVAL;
+	mutex_lock(&audio_callback_lock);
+	if (rcu_access_pointer(recv_message_array[scene]) == callback) {
+		RCU_INIT_POINTER(recv_message_array[scene], NULL);
+		ret = 0;
+	}
+	mutex_unlock(&audio_callback_lock);
+	if (!ret)
+		synchronize_srcu(&audio_callbacks);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(audio_task_unregister_callback);
 
 
 int audio_send_ipi_msg(

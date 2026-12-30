@@ -384,7 +384,12 @@ int init_audio_ipi_dma_by_dsp(const uint32_t dsp_id)
 		goto IPI_DMA_INIT_EXIT;
 	}
 
-	hal_dma_init_msg_queue(&g_hal_dma_queue, dma->size);
+	ret = hal_dma_init_msg_queue(&g_hal_dma_queue, dma->size);
+	if (ret) {
+		gen_pool_destroy(g_dma_pool[dsp_id]);
+		g_dma_pool[dsp_id] = NULL;
+		goto IPI_DMA_INIT_EXIT;
+	}
 	g_dma[dsp_id] = dma;
 
 
@@ -395,31 +400,33 @@ IPI_DMA_INIT_EXIT:
 	return ret;
 }
 
-void init_audio_ipi_dma(void)
+int init_audio_ipi_dma(void)
 {
 	uint32_t dsp_id = 0;
+	int ret;
 
 	spin_lock_init(&dma_dump_wq_lock);
 
 	dump_workqueue = alloc_workqueue("audio_ipi_dma_dump", WQ_UNBOUND, 1);
-	if (!dump_workqueue) {
-		pr_info("%s, create audio_ipi_dma_dump fail!", __func__);
-		WARN_ON(1);
-	}
+	if (!dump_workqueue)
+		return -ENOMEM;
 
 	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++) {
 		if (is_audio_dsp_support(dsp_id)) {
-			init_audio_ipi_dma_by_dsp(dsp_id);
+			ret = init_audio_ipi_dma_by_dsp(dsp_id);
+			if (ret && ret != -ENODEV) {
+				deinit_audio_ipi_dma();
+				return ret;
+			}
 			INIT_WORK(&g_ipi_dma_dump_work[dsp_id].work, audio_ipi_dma_dump_worker);
 			g_ipi_dma_dump_work[dsp_id].dsp_id = dsp_id;
 		}
 	}
+	return 0;
 }
 
 int deinit_audio_ipi_dma_by_dsp(const uint32_t dsp_id)
 {
-	int i = 0;
-
 	if (dsp_id >= NUM_OPENDSP_TYPE) {
 		pr_info("dsp_id(%u) invalid!!!", dsp_id);
 		return -ENODEV;
@@ -427,8 +434,7 @@ int deinit_audio_ipi_dma_by_dsp(const uint32_t dsp_id)
 	if (g_dma[dsp_id] == NULL)
 		return 0;
 
-	for (i = 0 ; i < TASK_SCENE_SIZE; i++)
-		audio_ipi_dma_free_region(i);
+	audio_ipi_dma_free_region_all_task(dsp_id);
 
 	if (g_dma_pool[dsp_id] != NULL) {
 		gen_pool_destroy(g_dma_pool[dsp_id]);
@@ -436,27 +442,24 @@ int deinit_audio_ipi_dma_by_dsp(const uint32_t dsp_id)
 	}
 	g_dma[dsp_id] = NULL;
 
-	hal_dma_deinit_msg_queue(&g_hal_dma_queue);
-
 	return 0;
 }
 
 void deinit_audio_ipi_dma(void)
 {
+	struct workqueue_struct *wq;
 	uint32_t dsp_id = 0;
 	unsigned long flags;
 
-	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++) {
-		if (is_audio_dsp_support(dsp_id))
-			deinit_audio_ipi_dma_by_dsp(dsp_id);
-	}
-
 	spin_lock_irqsave(&dma_dump_wq_lock, flags);
-	if (dump_workqueue) {
-		flush_workqueue(dump_workqueue);
-		destroy_workqueue(dump_workqueue);
-	}
+	wq = dump_workqueue;
+	dump_workqueue = NULL;
 	spin_unlock_irqrestore(&dma_dump_wq_lock, flags);
+	if (wq)
+		destroy_workqueue(wq);
+	for (dsp_id = 0; dsp_id < NUM_OPENDSP_TYPE; dsp_id++)
+		deinit_audio_ipi_dma_by_dsp(dsp_id);
+	hal_dma_deinit_msg_queue(&g_hal_dma_queue);
 }
 
 int audio_ipi_dma_init_dsp(const uint32_t dsp_id)
@@ -1595,25 +1598,20 @@ static int hal_dma_init_msg_queue(struct hal_dma_queue_t *msg_queue,
 		return -EFAULT;
 	}
 
-	if (msg_queue->dma_data.base ||
-	    msg_queue->tmp_buf_d2k ||
-	    msg_queue->tmp_buf_k2h) {
-		pr_info("already init!! %u %u", msg_queue->dma_data.size, size);
-		if (dma_rb_sz > msg_queue->dma_data.size) {
-			vfree(msg_queue->dma_data.base);
+	/* All DSPs share a single HAL queue. Grow it before attaching the hooks. */
+	if (msg_queue->dma_data.base) {
+		void *base;
 
-			msg_queue->dma_data.size = dma_rb_sz;
-			msg_queue->dma_data.base = vmalloc(dma_rb_sz);
-			msg_queue->dma_data.read = msg_queue->dma_data.base;
-			msg_queue->dma_data.write = msg_queue->dma_data.base;
-		}
-
-		if (msg_queue->tmp_buf_d2k == NULL)
-			msg_queue->tmp_buf_d2k = vmalloc(MAX_DSP_DMA_WRITE_SIZE);
-
-		if (msg_queue->tmp_buf_k2h == NULL)
-			msg_queue->tmp_buf_k2h = vmalloc(MAX_DSP_DMA_WRITE_SIZE);
-
+		if (dma_rb_sz <= msg_queue->dma_data.size)
+			return 0;
+		base = vmalloc(dma_rb_sz);
+		if (!base)
+			return -ENOMEM;
+		vfree(msg_queue->dma_data.base);
+		msg_queue->dma_data.size = dma_rb_sz;
+		msg_queue->dma_data.base = base;
+		msg_queue->dma_data.read = base;
+		msg_queue->dma_data.write = base;
 		return 0;
 	}
 
@@ -1636,7 +1634,10 @@ static int hal_dma_init_msg_queue(struct hal_dma_queue_t *msg_queue,
 
 	msg_queue->tmp_buf_d2k = vmalloc(MAX_DSP_DMA_WRITE_SIZE);
 	msg_queue->tmp_buf_k2h = vmalloc(MAX_DSP_DMA_WRITE_SIZE);
-
+	if (!msg_queue->dma_data.base || !msg_queue->tmp_buf_d2k || !msg_queue->tmp_buf_k2h) {
+		hal_dma_deinit_msg_queue(msg_queue);
+		return -ENOMEM;
+	}
 
 	return 0;
 }

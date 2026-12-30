@@ -37,6 +37,7 @@ struct ipi_queue_handler_t *create_ipi_queue_handler(const uint8_t task_scene);
 void destroy_ipi_queue_handler(struct ipi_queue_handler_t *handler);
 
 struct ipi_queue_handler_t *get_ipi_queue_handler(const uint8_t task_scene);
+struct ipi_queue_handler_t *find_ipi_queue_handler(u8 scene);
 
 void disable_ipi_queue_handler(struct ipi_queue_handler_t *handler);
 

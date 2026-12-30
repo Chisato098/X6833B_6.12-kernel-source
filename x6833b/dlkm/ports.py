@@ -22,8 +22,12 @@ SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp'}
 TINYSYS = {'scp.ko': '5c6f82b79470b96550a56dcdaabd3e033116ffc87e59e863134526a3d72ff4c9',
            'audio_ipi.ko': '183e1993b83f9e4f918d132521672d793c97b7691adf778c365b08009010e218'}
 AUDIO_IMPORTS = set(('hook_scp_ipi_queue_recv_msg_handler is_audio_mbox_init_done is_scp_ready '
-                     'scp_A_register_notify scp_audio_ipi_registration scp_get_reserve_mem_phys '
-                     'scp_get_reserve_mem_size scp_get_reserve_mem_virt scp_send_message').split())
+                      'scp_A_register_notify scp_audio_ipi_registration scp_get_reserve_mem_phys '
+                      'scp_get_reserve_mem_size scp_get_reserve_mem_virt scp_send_message '
+                      'delayed_work_timer_fn __srcu_read_lock __srcu_read_unlock synchronize_srcu '
+                      '__module_get kthread_stop blocking_notifier_chain_register '
+                      'blocking_notifier_chain_unregister blocking_notifier_call_chain').split())
+AUDIO_EXPORTS = {'audio_scp_register_client', 'audio_scp_unregister_client', 'audio_task_unregister_callback'}
 
 
 def transport_first(order):
@@ -116,14 +120,18 @@ def verify_providers(bundle, out):
     result = {}
     for name, h in TINYSYS.items():
         before, after = bundle / 'modules' / name, out / name
-        if digest(before) != h or module_export_records(before) != module_export_records(after):
+        ref_exports, exports = map(module_export_records, (before, after))
+        extras = AUDIO_EXPORTS if name == 'audio_ipi.ko' else set()
+        if digest(before) != h or not ref_exports.items() <= exports.items() or \
+                exports.keys() - ref_exports.keys() != extras:
             raise ValueError('unexpected provider or export contract: ' + name)
         ref, actual = [REPORT['read_module'](p) for p in (before, after)]
         if name == 'audio_ipi.ko':
             old, new = (module_versions(p)[0] for p in (before, after))
             if set(actual.depends) != {'adsp', 'scp', 'mtk_scp_audiocommon'} or \
                     actual.vermagic != ref.vermagic or actual.aliases != ref.aliases or \
-                    new.keys() - old.keys() != AUDIO_IMPORTS or not old.items() <= new.items():
+                    new.keys() - old.keys() != AUDIO_IMPORTS or old.keys() - new.keys() != {'__flush_workqueue'} or \
+                    any(new[k] != old[k] for k in new.keys() & old.keys()):
                 raise ValueError('unexpected audio IPI transport or ABI')
             with after.open('rb') as f:
                 symbols = ELFFile(f).get_section_by_name('.symtab')
