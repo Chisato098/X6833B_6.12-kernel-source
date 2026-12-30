@@ -48,6 +48,10 @@ def select(names, modules, magic, builtin):
     for name in names:
         stem = name.removesuffix('.ko')
         target = REPLACEMENTS.get(stem, stem)
+        # Older BSPs omit the board GPUEB target entirely. Keep that case
+        # unresolved until its 6.12 provider is present in this bundle.
+        if stem == 'gpueb' and 'mtk_gpueb' in modules:
+            target = 'mtk_gpueb'
         key = normalize(target)
         if key not in modules:
             if stem in REPLACEMENTS:

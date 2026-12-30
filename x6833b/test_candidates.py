@@ -14,6 +14,12 @@ def modules(*names):
 
 
 class CandidateTest(unittest.TestCase):
+    def test_gpueb_requires_concrete_provider(self):
+        for available, expected in [((), 'unresolved'), (('mtk_gpueb',), 'mtk_gpueb.ko')]:
+            rows, roots = VERIFY['select'](['gpueb.ko'], modules(*available), MAGIC, set())
+            self.assertEqual(rows, {'gpueb.ko': expected})
+            self.assertEqual(roots, list(available))
+
     def test_select_soc_providers_before_filename_matches(self):
         for old, chosen in VERIFY['REPLACEMENTS'].items():
             with self.subTest(old=old):

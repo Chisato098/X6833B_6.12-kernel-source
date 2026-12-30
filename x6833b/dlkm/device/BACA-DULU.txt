@@ -1,0 +1,86 @@
+X6833B DLKM TEST2 RAM | OrangeFox TEST9, slot a, kernel 6.12.121 X6833B
+
+JANGAN FLASH. Jangan pilih Install ZIP, fastboot flash, wipe atau format.
+Paket ini tidak mengganti boot, vendor_boot, vendor_dlkm, super atau vbmeta.
+Selama uji, partisi aktif hanya dibaca untuk memeriksa identitas dan ukuran.
+Jika Android mengalami layar hitam, simpan laporan LAYAR1 dahulu. Tidak perlu
+reboot. Gunakan folder baru untuk TEST2, jangan campur dengan berkas TEST1.
+Baterai disarankan di atas 50%. Jangan ekstrak atau flash modul.ram.gz.
+
+Tujuan: uji baca arsip modul 6.12 di RAM. Driver mtk-vcu.ko sudah mendukung
+dua ukuran pesan (88 dan 72 byte). Skrip mengenali dua versi Android toolbox
+yang telah diuji. Skrip ini tidak memasang driver baru ke Android dan tidak
+memperbaiki layar secara langsung. Untuk kasus layar hitam cukup uji baca.
+
+Pilihan 1 — PC dengan ADB yang sudah diizinkan dan Python 3.8+
+  1. Ekstrak ZIP ke PC. Masuk OrangeFox TEST9, sambungkan satu HP ke PC.
+     Tidak perlu memasukkan PIN atau membuka /data untuk cara ini.
+  2. Buka terminal di folder uji.py. Periksa bahwa adb devices melihat HP.
+  3. Jalankan salah satu:
+     Windows:       py -3 uji.py
+     Linux/macOS:   python3 uji.py
+     Jika adb.exe ada di folder ini, gunakan py -3 uji.py --adb .\adb.exe
+   4. Kirim dlkm-ram2.txt dari PC. Untuk mengulang gunakan --hasil ulang.txt.
+      Jangan cabut USB atau tinggalkan recovery selama uji berlangsung.
+
+Pilihan 2 — langsung di terminal OrangeFox TEST9
+  1. Ekstrak ZIP ke satu folder, misalnya /sdcard/Download/DLKM2.
+     Gunakan cara ini hanya jika penyimpanan sudah bisa dibaca.
+  2. Buka Terminal lalu sesuaikan lokasi berikut dengan folder hasil ekstraksi:
+     cd /sdcard/Download/DLKM2
+     sh uji.sh
+  3. Kirim foto hasil teks dari Terminal. Jangan mengirim PIN atau log penuh.
+
+Hasil uji baca yang lulus: status=DLKM_TEST2_FS_OK
+Jika muncul STOP atau kesalahan lain, hentikan dan kirim teks kesalahannya.
+Jangan mengubah izin SELinux, verifikasi AVB, atau memaksa pemuatan modul.
+Tidak ada unggahan otomatis. Bila USB putus, sisa berkas di /tmp hilang
+saat recovery di-boot ulang. Skrip tidak melakukan reboot.
+
+Uji modul tambahan (opsional, ada risiko hang atau reboot)
+  Hanya bila uji baca di atas lulus dan tertulis early_live=186/186.
+  Simpan dulu pekerjaan lain. Jangan jalankan bersamaan dengan uji lain,
+  instalasi ROM, pencadangan, atau perubahan partisi.
+
+    Windows:             py -3 uji.py --modul
+    Linux/macOS:         python3 uji.py --modul
+    Terminal OrangeFox:  sh uji.sh --modul
+
+  Skrip mengulang uji baca, kemudian memuat lima modul pustaka di kernel
+  recovery: mii, trancam_driver_elapsedtime, mtk_vcodec_common,
+  mtk_cm_ipi_legacy_v1 dan mtk_cm_mgr_legacy_v1. Tidak ada pemuatan otomatis
+  saat boot berikutnya. Skrip memeriksa status Live dan build ID, lalu
+  melepas kelimanya dalam urutan terbalik. Tidak memaksa pemuatan/pelepasan.
+  Jika salah satu sudah aktif sejak awal, uji ini akan berhenti.
+
+  Hasil lulus: status=DLKM_TEST2_MODUL_OK. Kirim dlkm-modul2.txt atau foto.
+  Bila ada STOP, simpan hasilnya. Bila pemuatan terputus atau pelepasan
+  gagal, masuk ulang ke Recovery TEST9 untuk mengosongkan sesi kernel.
+  Tidak perlu wipe atau flash ulang. Jangan jalankan probe secara langsung.
+
+Apa yang diuji
+  • Kecocokan X6833B, kernel 6.12, slot _a, kedua hash boot dan TEST9,
+    modul mtk_mmc, zram, BTF jika tersedia, serta dukungan EROFS.
+  • Jumlah modul tahap pertama yang sudah berstatus Live, ukuran dan hash
+    vendor_dlkm_a jika pemetaannya tersedia. Jika belum dipetakan, skrip
+    mencoba membaca ukuran dari metadata super dengan lpdump. Keterangan
+    unknown berarti ukurannya masih perlu dikonfirmasi.
+  • Arsip modul.ram.gz diperiksa sebelum dibuka di /tmp. Isinya berupa
+    EROFS berisi 158 modul dan 4 indeks. Program
+    memeriksanya lewat loop read-only dan mount privat noexec,nodev,nosuid.
+    SHA-256 isi, label SELinux, UID/GID dan mode diperiksa. modprobe -D
+    membaca dependensi untuk 158 berkas .ko tanpa memuatnya. Mount dilepas,
+    loop uji dilepas otomatis, berkas sementara dihapus.
+
+Mode bawaan tidak memuat modul. Uji lima pustaka juga tidak menguji perangkat
+keras kamera, codec, audio, modem, atau boot Android. Hanya di RAM, berkas
+vendor_dlkm.test memakai hashtree SHA-256 dan FEC, dengan footer lokal NONE
+seperti referensi. Otorisasi oleh
+vbmeta ROM belum diketahui. Mengganti nama berkas tidak membuatnya aman
+untuk flash. Simpan boot dan recovery yang sekarang.
+
+Status port: dari 202 nama stock, 38 disediakan oleh tahap awal TEST9,
+150 masuk image uji bersama 8 dependensi tambahan, 2 built-in, 7 ditahan
+dari daftar uji dan 5 belum tersedia. Rincian ada di inventaris.tsv.
+Sepuluh modul terkait SCP, audio, sensor dan daya gagal dimuat di QEMU.
+Belum ada hasil uji TEST2 pada HP asli.

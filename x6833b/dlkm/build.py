@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Build isolated 6.12 lab modules with versioned exports from a checked BSP."""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import struct
+import subprocess
+import sys
+
+from elftools.elf.elffile import ELFFile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from module_abi import module_export_records, module_versions, read_symvers
+REPORT = runpy.run_path(str(HERE.parent / 'report-bsp.py'))
+
+BOARD = {
+    'fair': 'drivers/misc/transsion/tran_sched',
+    'shrink_slabd': 'drivers/misc/transsion/shrink_slabd',
+    'fs3xxx_haptic': 'drivers/misc/fs3xxx_haptic',
+    'aw862xx_haptic': 'drivers/misc/haptic_nv',
+    'mtk_gpueb': 'drivers/gpu/mediatek/gpueb',
+    'vcp': 'drivers/misc/mediatek/vcp/rv',
+    'mtk-scp-audio': 'sound/soc/mediatek/audio_scp',
+}
+BOARD_PROVIDERS = ('mtk_tinysys_ipi mtk-mbox irq-dbg clk-common mtk-smi-dbg vcp_status '
+                   'system_heap scp audio_ipi mtk-scp-audiocommon').split()
+VCU_PROVIDERS = ('aee_aed mtk-vcodec-common mtk-cmdq-drv-ext iommu_gz '
+                 'cmdq-sec-drv mtk_sec_heap').split()
+
+
+def digest(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def image_btf(image):
+    """Extract the one complete, non-split BTF blob from an arm64 BSP Image."""
+    blobs = []
+    for match in re.finditer(b'\x9f\xeb\x01\x00\x18\x00\x00\x00', image):
+        offset = match.start()
+        if offset + 24 > len(image):
+            continue
+        types, type_len, strings, str_len = struct.unpack_from('<4I', image, offset + 8)
+        start = offset + 24 + strings
+        end = start + str_len
+        if (types == 0 and type_len >= 12 and type_len % 4 == 0 and strings == type_len
+                and str_len > 1 and end <= len(image) and image[start] == image[end - 1] == 0):
+            blobs.append(image[offset:end])
+    if len(blobs) != 1:
+        raise ValueError('expected a single complete base BTF in the target Image')
+    return blobs[0]
+
+
+def board_sources(src):
+    kbuild = (HERE / 'Kbuild').read_text().replace('\\\n', ' ')
+    for mod, directory in BOARD.items():
+        units = re.search(r'^' + re.escape(mod) + r'-y := (.+)$', kbuild, re.M)
+        for obj in units[1].split() if units else [mod + '.o']:
+            yield src / 'kernel_device_modules-6.12' / directory / Path(obj).with_suffix('.c')
+
+
+def build(args):
+    src = HERE.parent.parent
+    out = args.out.resolve()
+    bundle = args.bundle.resolve()
+    gki = args.gki.resolve()
+    if out.is_relative_to(HERE) or out.is_relative_to(gki) or out.is_relative_to(bundle):
+        raise ValueError('use a separate output directory')
+    out.mkdir(parents=True)
+    local = read_symvers(gki / 'vmlinux.symvers')
+    available = read_symvers(bundle / 'vmlinux.symvers')
+    shared = local.keys() & available.keys()
+    # Rust symbol names and the set of protected GKI exports vary between
+    # these two builds. Every final import must also resolve on the BSP.
+    if 'module_layout' not in shared or any(local[k] != available[k] for k in shared):
+        raise ValueError('conflicting local and BSP vmlinux symbol versions')
+    release = (bundle / 'kernel.release').read_text().strip()
+    if (gki / 'include/config/kernel.release').read_text().strip() != release:
+        raise ValueError('GKI release differs from the target')
+    REPORT['check_image'](bundle / 'Image.gz', release, (bundle / 'module-cert.x509').read_bytes())
+    image = gzip.decompress((bundle / 'Image.gz').read_bytes())
+    base = out / 'target'
+    base.mkdir()
+    (base / 'vmlinux').write_bytes(image_btf(image))
+    providers = ['transsion_tranlog']
+    inputs = [HERE / name for name in ('Kbuild', 'look_around.c', 'look_window.h',
+                                        'trans_sched.c', 'trans_sched_abi.h')]
+    expected = {'look_around', 'trans_sched'}
+    if args.board:
+        inputs.extend(board_sources(src))
+        providers.extend(BOARD_PROVIDERS)
+        expected.update(BOARD)
+    if args.vcu:
+        vcu = src / 'kernel_device_modules-6.12/drivers/media/platform/mtk-vcu'
+        inputs = [HERE / 'vcu/Kbuild', vcu / 'mtk_vcu.c', vcu / 'mtk_vcodec_mem.c',
+                  vcu / 'mtk_vcu.h', vcu / 'mtk_vcodec_mem.h']
+        providers = VCU_PROVIDERS
+        expected = {'mtk-vcu'}
+        if args.vcu == 'guest':
+            inputs.append(HERE / 'vcu/vcu_peer.c')
+            expected.add('vcu_peer')
+    if len({f.name for f in inputs}) != len(inputs):
+        raise ValueError('duplicate source name')
+    for f in inputs:
+        shutil.copyfile(f, out / f.name)
+    lines = []
+    for name in providers:
+        p = bundle / 'modules' / (name + '.ko')
+        for sym, (crc, kind, ns) in module_export_records(p).items():
+            if sym in available:
+                raise ValueError(f'duplicate symbol {sym}')
+            available[sym] = crc
+            lines.append(f'{crc:#010x}\t{sym}\t{name}\t{kind}\t{ns}\n')
+    extra = out / 'providers.symvers'
+    extra.write_text(''.join(lines))
+    env = dict(os.environ, LOCALVERSION='', KBUILD_GENDWARFKSYMS_STABLE='1')
+    if args.tools:
+        tools = args.tools.resolve()
+        env['PATH'] = str(tools / 'bin') + os.pathsep + env['PATH']
+        env['LD_LIBRARY_PATH'] = str(tools / 'lib64') + os.pathsep + env.get('LD_LIBRARY_PATH', '')
+    if args.llvm:
+        env['PATH'] = str(args.llvm.resolve()) + ':' + env['PATH']
+    # Generate split BTF against the exact booted base. Distilling the local
+    # GKI base cannot uniquely resolve several same-size BSP type names.
+    cmd = ['make', '-s', '--no-print-directory', '-j4', '-C', src, 'ARCH=arm64', 'LLVM=1',
+           f'O={gki}', f'M={out}', f'KBUILD_EXTRA_SYMBOLS={extra}', f'mixed-build-prefix={base}/',
+           'RESOLVE_BTFIDS_FLAGS=--fatal_warnings', 'X6833B_BOARD=' + ('y' if args.board else 'n')]
+    if args.gendwarfksyms:
+        cmd.append(f'gendwarfksyms={args.gendwarfksyms.resolve()} --stable')
+    if args.vcu:
+        cmd.append('X6833B_VCU=' + args.vcu)
+    subprocess.run(cmd + ['modules'], env=env, check=True)
+    modules = [out / (Path(l).stem + '.ko') for l in (out / 'modules.order').read_text().splitlines()]
+    if {m.stem for m in modules} != expected or len(modules) != len(expected):
+        raise ValueError('unexpected set of built modules')
+    split = {}
+    for m in modules:
+        with m.open('rb') as stream:
+            elf = ELFFile(stream)
+            sec = elf.get_section_by_name('.BTF')
+            if not sec or sec.data_size <= 24 or elf.get_section_by_name('.BTF.base'):
+                raise ValueError(f'{m.name} requires BSP-specific split BTF')
+            split[m.name] = hashlib.sha256(sec.data()).hexdigest()
+    records = {m: module_versions(m) for m in modules}
+    for m, (_, exports) in records.items():
+        if available.keys() & exports.keys():
+            raise ValueError(f'{m.name} duplicates a provider export')
+        available.update(exports)
+    for m, (imports, exports) in records.items():
+        bad = [k for k, crc in imports.items() if available.get(k) != crc]
+        if bad or b'vermagic=' + release.encode() + b' ' not in m.read_bytes():
+            raise ValueError(f'{m.name} target ABI mismatch {bad}')
+        print(f'{m.name} {len(imports)} imports, {len(exports)} exports')
+    report = {'release': release, 'sources': {f.name: digest(f) for f in inputs},
+              'providers': {n: digest(bundle / 'modules' / (n + '.ko')) for n in providers},
+              'modules': {m.name: digest(m) for m in modules},
+              'image': hashlib.sha256(image).hexdigest(), 'base_btf': digest(base / 'vmlinux'),
+              'split_btf': split,
+              'shared_versions': len(shared), 'kernel_symvers': digest(bundle / 'vmlinux.symvers'),
+               'build_symvers': digest(gki / 'vmlinux.symvers')}
+    if args.vcu:
+        report['vcu'] = args.vcu
+        reference = bundle / 'modules/mtk-vcu.ko'
+        report['reference'] = digest(reference)
+        if module_export_records(out / 'mtk-vcu.ko') != module_export_records(reference):
+            raise ValueError('VCU exports changed; review the board configuration and headers')
+    (out / 'build.json').write_text(json.dumps(report, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('gki', 'bundle', 'out'):
+        parser.add_argument(name, type=Path)
+    parser.add_argument('--llvm', type=Path, help='Android LLVM bin directory')
+    parser.add_argument('--tools', type=Path, help='Android kernel tools with bin/ and lib64/')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--board', action='store_true', help='also compile the seven board additions')
+    mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
+    parser.add_argument('--gendwarfksyms', type=Path, help='path to stable gendwarfksyms executable')
+    build(parser.parse_args())

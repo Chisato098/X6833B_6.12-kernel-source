@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+vendor := $(srctree)/kernel_device_modules-6.12
+mtk := $(vendor)/drivers/misc/mediatek
+obj-m += mtk-vcu.o
+mtk-vcu-y := mtk_vcu.o mtk_vcodec_mem.o
+ccflags-y += -I$(vendor)/include -I$(vendor)/include/linux/soc/mediatek \
+	-I$(mtk)/include/mt-plat -I$(mtk)/include -I$(mtk)/vcp/rv \
+	-I$(mtk)/cmdq -I$(mtk)/cmdq/mailbox -I$(mtk)/iommu \
+	-I$(mtk)/vcp/include -I$(mtk)/trusted_mem -DCONFIG_MTK_CMDQ_MBOX_EXT_MODULE=1 \
+	-I$(vendor)/drivers/dma-buf/heaps -DCONFIG_MTK_AEE_FEATURE=1 \
+	-DCONFIG_MTK_AEE_AED_MODULE=1 -DCONFIG_MTK_IOMMU_MISC_SECURE=1
+ifeq ($(X6833B_VCU),target)
+ccflags-y += -DCONFIG_DEVICE_MODULES_MTK_IOMMU_MODULE=1
+else ifeq ($(X6833B_VCU),guest)
+# QEMU virt has no MTK IOMMU. The guest only opens the IPI queue; no mmap,
+# buffers or CMDQ transactions. Never distribute this fixture as a board KO.
+ccflags-y += -include linux/iommu.h
+obj-m += vcu_peer.o
+else
+$(error Select X6833B_VCU=target or guest)
+endif

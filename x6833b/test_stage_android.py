@@ -89,7 +89,8 @@ class AndroidStageTest(unittest.TestCase):
     def test_unvalidated_candidates_cannot_enter_automatic_staging(self):
         for name in ('mtk-scp-audio', 'shrink_slabd', 'mtk_chg_det', 'aw862xx_haptic',
                      'usb_meta', 'fs3xxx_haptic', 'spmi-mtk-pmif', 'tran_fastcharge_voltage',
-                     'mtk_gpueb', 'gpueb', 'meta'):
+                     'mtk_gpueb', 'gpueb', 'meta', 'look_around', 'trans_sched', 'fair', 'vcp',
+                     'dev_gc', 'defrag_gc_ko', 'fpsgo', 'tran_fre', 'pnpmgr'):
             with self.subTest(module=name):
                 key = STAGE['normalize'](name)
                 self.assertIn(key, STAGE['HOLD'])
@@ -100,6 +101,12 @@ class AndroidStageTest(unittest.TestCase):
                 overrides = {'EARLY': [], 'REPORT': dict(STAGE['REPORT'], STORAGE_ROOTS=[])}
                 with patch.dict(STAGE['plan'].__globals__, overrides):
                     self.assertEqual(STAGE['plan'](mods, {'stock': labels}), ([], [], [], []))
+                    for label in ('vendor_dlkm.insmod', 'vendor_dlkm.optional'):
+                        labels[label] = labels['vendor_dlkm.load']
+                        labels['vendor_dlkm.load'] = {}
+                        self.assertEqual(STAGE['plan'](mods, {'stock': labels}), ([], [], [], []))
+                        labels['vendor_dlkm.load'] = labels[label]
+                        labels[label] = {}
                     mods['consumer'] = module('consumer', (key,))
                     labels['vendor_dlkm.load']['consumer.ko'] = 'consumer.ko'
                     with self.assertRaisesRegex(ValueError, 'held driver was added via a dependency'):

@@ -1,0 +1,45 @@
+X6833B • DLKM CHECK1 • OrangeFox TEST9, slot a
+
+Jalankan dari komputer. Jangan instal ZIP lewat recovery atau fastboot.
+Tujuan: mencocokkan kernel ponsel dengan modul 6.12. Hasil lulus hanya
+memastikan identitas TEST9. Belum menguji boot Android atau driver fisik.
+
+1. Ekstrak ZIP. Masuk OrangeFox TEST9 yang sudah stabil, tunggu USB ADB
+   siap. Tidak perlu membuka /data. Jangan pindah slot, wipe, atau format.
+2. Buka terminal di folder yang berisi cek.py dan cek.sh. Gunakan Python 3.8+
+   dan Android Platform Tools. Pastikan adb devices menunjukkan satu ponsel
+   yang sudah diizinkan. Jika adb belum ada di PATH, tambahkan opsi
+   --adb "lokasi/adb" atau --adb ".\adb.exe" sesuai lokasi pada PC.
+3. Periksa sekaligus simpan salinan kernel untuk analisis:
+
+   Windows:      py -3 cek.py --kernel
+   Linux/macOS:  python3 cek.py --kernel
+
+   Hasil di PC: hasil-test9/kernel-test9.zip (Image.gz dan cek.txt).
+   Kirim ZIP hasil itu secara privat jika bersedia membagikan kernel.
+   Tidak ada unggahan otomatis. Tidak perlu mengirim seluruh boot.img.
+   Jika gagal, cukup kirim cek.txt atau pesan gagal. Untuk mengulangi,
+   gunakan folder hasil baru, misalnya tambahkan --out cek-kedua.
+
+Untuk pemeriksaan saja, hapus opsi --kernel. Tanpa Python, gunakan perintah
+berikut melalui CMD Windows atau shell Linux/macOS dari folder ekstraksi:
+
+   adb shell -T sh -s < cek.sh > cek.txt
+
+Di terminal OrangeFox, jika ZIP sudah diekstrak ke Download dan storage
+sudah terbaca, pemeriksaan teks juga bisa dijalankan dari folder cek.sh:
+
+   sh cek.sh
+
+Jangan pasang partisi tambahan demi pemeriksaan ini. Kirim foto hasil teks
+jika tidak ada PC. Perintah ini hanya melakukan pemeriksaan identitas.
+
+Jika ada STOP, hentikan. Jangan mengubah verifikasi untuk melanjutkan.
+
+Yang dibaca: identitas perangkat/slot/kernel, ID mtk_mmc, hash zram dan BTF
+jika tersedia, status BTF beberapa modul yang aktif, dukungan EROFS,
+ukuran pemetaan DLKM yang sudah aktif, hash
+boot_a dan vendor_boot_a. Opsi --kernel membaca header dan bagian kernel dari
+boot_a, lalu memeriksa format ARM64, build ID dan BTF bila tersedia. Ramdisk,
+isi /data, PIN, nomor seri, log pribadi dan kunci tidak disalin. Tidak ada
+penulisan ke ponsel, pemuatan modul, reboot atau perubahan pengaturan AVB.

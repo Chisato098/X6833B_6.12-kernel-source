@@ -1,0 +1,45 @@
+X6833B LAYAR1 | Diagnostik layar hitam | OrangeFox TEST9, slot a
+
+Jangan flash ZIP ini. Jangan pilih Install, wipe atau format. Tetap di
+OrangeFox yang sekarang agar rekaman boot sebelumnya tidak tertimpa.
+Tidak perlu masuk Android, membuka /data, atau mengganti boot/vendor_boot.
+
+Cara utama: PC dengan ADB yang sudah diizinkan
+1. Ekstrak ZIP ke PC. Hubungkan satu HP di OrangeFox TEST9.
+2. Buka Command Prompt (cmd.exe) atau terminal Linux/macOS di folder layar.sh.
+   Pastikan adb devices menampilkan HP. Jangan kirim nomor seri.
+3. Jalankan satu perintah ini. Gunakan nama file baru jika sudah ada laporan:
+
+   adb shell -T sh -s < layar.sh > layar.txt
+
+   Dari PowerShell, gunakan:
+   cmd /c "adb shell -T sh -s < layar.sh > layar.txt"
+
+4. Tunggu sampai perintah selesai. Buka layar.txt di PC. Kirim file teks itu
+   setelah memeriksa isinya. Sertakan nama file dan partisi yang kamu flash
+   sebelumnya jika masih ingat. Jangan ulangi flash untuk mencari tahu.
+
+Tanpa PC: hanya jika penyimpanan sudah bisa dibaca dan bisa menyimpan hasil.
+Ekstrak ZIP ke folder sendiri, misalnya /sdcard/Download/LAYAR1. Di Terminal
+OrangeFox jalankan (sesuaikan lokasi). Untuk menyimpan hasil ke kartu SD,
+ganti jalur keluaran dengan jalur kartu yang sudah bisa ditulis.
+
+   cd /sdcard/Download/LAYAR1
+   sh layar.sh > layar.txt
+   cat layar.txt
+
+Simpan atau kirim hasil sebelum meninggalkan recovery. Perubahan di penyimpanan
+internal TEST9 dapat hilang setelah reboot. Bila tidak bisa menyimpan laporan,
+jalankan sh layar.sh dan foto bagian vendor_dlkm_match, pstore dan led_policy.
+
+Baris akhir: status=LAYAR1_SELESAI. Ini tanda pemeriksaan selesai, bukan tanda
+Android sudah bisa boot. Jika ada STOP, unavailable, unknown, pstore_files=0,
+atau laporan terputus, kirim hasil yang ada. Jangan memaksa mount atau reboot.
+
+Skrip membaca identitas TEST9, hash partisi vendor_dlkm_a, jalur backlight,
+dan baris log boot terpilih dari pstore jika ada. Jika TEST9 sudah mengenali
+HiOS, skrip mencoba membaca berkas EROFS pada pemetaan yang sudah ada melalui
+mount privat read-only, noexec, nodev, nosuid di direktori sementara /tmp.
+Skrip tidak memuat modul, mengubah partisi atau kebijakan SELinux, menghapus
+log, melakukan reboot atau mengunggah hasil. Tidak ada image dalam ZIP.
+Periksa potongan log sebelum berbagi. Jangan kirim PIN, dump atau log penuh.

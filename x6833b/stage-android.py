@@ -53,6 +53,7 @@ tkv_recovery isee iommu_test mtk-scpsys-bringup clk-bringup mtk-spmi-pmic
 rt9471 sc8548_charger mtk_pep40 mtk_pep20 mtk_pep mtk_pd_charging mtk_pep50
 mtk-scp-audio shrink_slabd mtk_chg_det aw862xx_haptic usb_meta fs3xxx_haptic spmi-mtk-pmif
 tran_fastcharge_voltage mtk_gpueb gpueb meta
+fair vcp trans_sched look_around fpsgo pnpmgr tran_fre dev_gc defrag_gc_ko
 '''.split()))
 
 
@@ -118,8 +119,10 @@ def plan(mods, report):
         raise ValueError('storage provider deferred past first-stage mount')
     main = roots('vendor_boot.load') + roots('vendor_dlkm.load')
     late = ordered(mods, (k for k in main if k not in HOLD), early)
-    rc = [k for k in roots('vendor_dlkm.insmod') if k not in roots('vendor_dlkm.load')]
-    optional = ordered(mods, roots('vendor_dlkm.optional'), early + late + rc)
+    rc = [k for k in roots('vendor_dlkm.insmod')
+          if k not in HOLD and k not in roots('vendor_dlkm.load')]
+    optional = ordered(mods, (k for k in roots('vendor_dlkm.optional') if k not in HOLD),
+                       early + late + rc)
     validate_rc(mods, rc, early + late)
     if HOLD.intersection(early + late + rc + optional):
         raise ValueError('a held driver was added via a dependency')

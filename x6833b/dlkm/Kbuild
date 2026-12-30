@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+vendor := $(srctree)/kernel_device_modules-6.12
+mtk := $(vendor)/drivers/misc/mediatek
+trans := $(vendor)/drivers/misc/transsion
+ccflags-y += -I$(trans)
+obj-m += look_around.o
+obj-m += trans_sched.o
+
+# Out-of-tree lab rebuilds for the seven modules absent from the BSP dist.
+# Use per-object include paths: the vendor headers override some GKI names.
+ifeq ($(X6833B_BOARD),y)
+obj-m += fair.o shrink_slabd.o fs3xxx_haptic.o aw862xx_haptic.o
+obj-m += mtk_gpueb.o vcp.o mtk-scp-audio.o
+fs3xxx_haptic-y := fshaptic.o fshaptic3001.o fs3001_stream.o fs3001_ff.o
+aw862xx_haptic-y := aw8624.o aw862xx.o haptic_nv.o
+mtk_gpueb-y := gpueb.o gpueb_ipi.o gpueb_logger.o gpueb_plat_service.o \
+	gpueb_reserved_mem.o gpueb_gpumpu.o gpueb_hwvoter_dbg.o gpueb_debug.o \
+	gpueb_timesync.o ghpm_wrapper.o ghpm_debug.o
+vcp-y := vcp_helper.o vcp_excep.o vcp_irq.o vcp_logger.o vcp_l1c.o vcp_vcpctl.o \
+	vcp_feature_table.o vcp_awake.o vcp_hwvoter_dbg.o
+mtk-scp-audio-y := mtk-scp-audio-driver.o mtk-scp-audio-mem-control.o \
+	mtk-scp-audio-pcm.o scp_audio_buf.o
+CFLAGS_fair.o += -I$(trans)/tran_sched
+CFLAGS_shrink_slabd.o += -I$(trans)/tranlog
+fs3xxx_haptic_flags := -I$(vendor)/drivers/misc/fs3xxx_haptic
+aw862xx_haptic_flags := -I$(vendor)/drivers/misc/haptic_nv
+mtk_gpueb_flags := -I$(vendor)/drivers/gpu/mediatek/gpueb/include \
+	-I$(vendor)/include -I$(mtk)/include/mt-plat \
+	-include $(vendor)/include/linux/soc/mediatek/mtk_sip_svc.h
+vcp_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/include/mt-plat \
+	-I$(mtk)/vcp/rv -I$(mtk)/vcp/include -I$(vendor)/drivers/clk/mediatek \
+	-I$(vendor)/drivers/iommu/arm/arm-smmu-v3 -I$(vendor)/drivers/dma-buf/heaps \
+	-DCONFIG_DEVICE_MODULES_MTK_SMI_MODULE=1 -DCONFIG_MTK_TINYSYS_VCP_SUPPORT=1 \
+	-include $(vendor)/include/linux/soc/mediatek/mtk_sip_svc.h \
+	-include $(vendor)/include/soc/mediatek/smi.h -DDEBUG_DO -fno-pic
+mtk-scp-audio_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/scp/include \
+	-I$(mtk)/audio_ipi/include -I$(vendor)/sound/soc/mediatek/audio_scp
+$(foreach m,fs3xxx_haptic aw862xx_haptic mtk_gpueb vcp mtk-scp-audio,\
+	$(foreach unit,$($(m)-y),$(eval CFLAGS_$(unit) += $($(m)_flags))))
+endif

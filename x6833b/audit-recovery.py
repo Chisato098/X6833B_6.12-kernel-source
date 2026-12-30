@@ -46,6 +46,15 @@ HOLD_NOTES = {
     'tran_fastcharge_voltage': 'Voltage transaction component only; stock fast-charge policy, USB owner and physical protections remain unvalidated.',
     'mtk_gpueb': 'New-generation GPUEB: physical reservation ownership, IPI/logger init/unwind and stock firmware protocol remain unvalidated.',
     'gpueb': 'Stock-name GPUEB candidate is unresolved; do not stage it merely by filename.',
+    'fair': 'Stock scheduler hook semantics and coexistence with the MT6789 VIP provider require device tests.',
+    'vcp': 'VCP firmware, memory reservations and wake-up handshakes need MT6789 validation.',
+    'look_around': 'Reclaim tested with synthetic workloads only; physical memory pressure and policy unverified.',
+    'trans_sched': 'Scheduler accounting and ioctl tests do not validate the stock Android scheduling policy.',
+    'fpsgo': 'The OEM XGF callbacks are separate from the MediaTek FPSGO core.',
+    'pnpmgr': 'Private FPSGO GCC controls and thermal policy are unavailable on this BSP.',
+    'tran_fre': 'Frame forecasting and frequency-ceiling integration need the missing OEM FPSGO hooks.',
+    'dev_gc': 'Stock UFS maintenance commands target a different device revision; no validated 6.12 path.',
+    'defrag_gc_ko': 'Legacy F2FS defragmentation uses private 4.19 interfaces; storage safety unverified.',
 }
 UNRESOLVED_NOTES = {
     'aw862xx_haptic.ko': 'GPL haptic_nv development port exists separately; no validated stock FF/streaming/chip/firmware replacement.',

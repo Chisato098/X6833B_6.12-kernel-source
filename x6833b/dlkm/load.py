@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise either an EROFS Android stage or a separate ELF candidate closure on virt."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import tempfile
+
+from guest import run
+
+HEADER = '''set -e
+load_module() {
+    echo START:${1##*/}
+    if insmod "$1"; then echo PASS:${1##*/}; else echo FAIL:${1##*/}; fi
+}
+'''
+
+FOOTER = '''
+for a in /sys/devices/system/cpu/cpu[0-7]/cpu_capacity; do echo "CAP:$a $(cat $a)"; done
+echo MODULES-BEGIN
+cat /proc/modules
+echo MODULES-END
+'''
+
+
+def analyze(text, groups):
+    events = re.findall(r'^(START|PASS|FAIL):([\w.+-]+\.ko)$', text, re.M)
+    expected = [n for names in groups.values() for n in names]
+    if (len(events) != 2 * len(expected) or len(expected) != len(set(expected)) or
+            any(events[2 * i] != ('START', n) or events[2 * i + 1] not in (('PASS', n), ('FAIL', n))
+                for i, n in enumerate(expected))):
+        raise ValueError('incomplete or reordered guest attempts')
+    passed = [name for state, name in events if state == 'PASS']
+    loaded = set(re.findall(r'^([\w.-]+) \d+ \d+ .* Live ',
+                            text.split('MODULES-BEGIN\n')[1].split('MODULES-END')[0], re.M))
+    keys = {n[:-3].replace('-', '_') for n in passed}
+    if keys != loaded:
+        raise ValueError(f'loaded set and syscall results disagree: {sorted(keys ^ loaded)}')
+    if re.search('disagrees about version|module verification failed|Required key not available|'
+                 'invalid module format|Unknown symbol .*err -22', text, re.I):
+        raise ValueError('module ABI or signature error')
+    return {key: {'attempted': len(names), 'loaded': sum(n in passed for n in names),
+                  'failures': [n for n in names if n not in passed]} for key, names in groups.items()}
+
+
+def execute(stage, erofs, bundle, fixture, busybox, log, closure=False, firmware=None):
+    manifest = json.loads((stage / 'stages.json').read_text())
+    report = json.loads((stage / 'candidates.json').read_text())
+    script = HEADER
+    if closure:
+        groups = {'board_cpu': ['mediatek-cpufreq-hw.ko'],
+                  'vendor_dlkm.all': report['checks']['vendor_dlkm.all']['dependency_order']}
+        files = {'lib/modules/' + n: bundle / 'modules' / n for g in groups.values() for n in g}
+        script += ''.join('load_module /' + p + '\n' for p in files)
+    else:
+        groups = {k: manifest[k] for k in ('vendor_boot', 'vendor_dlkm', 'insmod', 'optional')}
+        files = {'lib/modules/' + n: stage / 'vendor_boot/lib/modules' / n for n in groups['vendor_boot']}
+        for path, source in files.items():
+            if hashlib.sha256(source.read_bytes()).hexdigest() != manifest['sha256']['vendor_boot/' + path]:
+                raise ValueError('first-stage content changed')
+        script += ''.join('load_module /' + p + '\n' for p in files)
+        files['test.erofs'] = erofs
+        script += '''mknod /dev/loop0 b 7 0
+losetup -r /dev/loop0 /test.erofs
+mount -t erofs -o ro /dev/loop0 /vendor_dlkm
+sha256sum -c /sums >/dev/null
+cd /vendor_dlkm/lib/modules
+for m in $(cat modules.load); do load_module /vendor_dlkm/lib/modules/$m; done
+'''
+        script += ''.join('load_module /vendor_dlkm/lib/modules/' + n + '\n'
+                          for n in groups['insmod'] + groups['optional'])
+    with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        if not closure:
+            files['sums'] = Path(tmp) / 'sha256sums'
+            files['sums'].write_text(''.join(f'{h}  /{p}\n' for p, h in manifest['sha256'].items()
+                                             if p.startswith('vendor_dlkm/')))
+        text = run(bundle / 'Image.gz', fixture / 'lab.dtb', busybox, script + FOOTER, files, log,
+                   timeout=480, registers=fixture / 'sram.bin', firmware=firmware)
+    result = analyze(text, groups)
+    result['capacities'] = [int(n) for n in re.findall(r'^CAP:.*/cpu_capacity (\d+)$', text, re.M)]
+    print(json.dumps(result, indent=2))
+    with log.with_suffix('.results.json').open('x') as output:
+        json.dump(result, output, indent=2)
+        output.write('\n')
+    return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('stage', 'erofs', 'bundle', 'fixture', 'busybox', 'log'):
+        parser.add_argument(arg, type=Path)
+    parser.add_argument('--closure', action='store_true')
+    parser.add_argument('--firmware', type=Path)
+    execute(**vars(parser.parse_args()))
