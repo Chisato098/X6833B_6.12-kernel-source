@@ -1,0 +1,102 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Optional OrangeFox terminal command: sh /cek11. Only print fixed labels and counts.
+export PATH=/system/bin LC_ALL=C
+if [ "$(getprop ro.bootmode)" != recovery ] || [ "$(getprop ro.boot.hardware)" != mt6789 ] ||
+   [ "$(getprop ro.boot.slot_suffix)" != _a ] || [ ! -x /system/bin/recovery ]; then
+    echo 'STOP: perlu OrangeFox X6833B slot a'
+    exit 1
+fi
+case "$(getprop ro.product.device)" in
+    X6833B|Infinix-X6833B) ;;
+    *) echo 'STOP: model'; exit 1 ;;
+esac
+
+echo 'TEST11 / OrangeFox / slot a'
+led=/sys/class/leds/lcd-backlight
+case "$(readlink -f "$led/brightness" 2>/dev/null)" in
+    /sys/devices/platform/soc/soc:mtk_leds/leds/lcd-backlight/brightness) node=mtk_leds ;;
+    /sys/devices/platform/soc/soc:mtk-leds/leds/lcd-backlight/brightness) node=mtk-leds ;;
+    *) node='?' ;;
+esac
+level=$(cat "$led/brightness" 2>/dev/null)
+case "$level" in ''|*[!0-9]*) level='?' ;; esac
+drm='?'
+case "$(sha256sum /sys/module/mediatek_drm/notes/.note.gnu.build-id 2>/dev/null)" in
+    'f1a7bd10482f61735fc4f970642b6951bb5bc5a751d5aeda609fa1b709edd8f5  '*) drm=TEST10 ;;
+esac
+echo "Recovery: $node BL=$level DRM=$drm"
+
+# Only check an already mounted vendor partition. Recovery's /vendor can be a stub.
+regular() {
+    [ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ] && [ "$(readlink -f "$1" 2>/dev/null)" = "$1" ]
+}
+policy=/vendor_root/etc/selinux/vendor_file_contexts
+if regular "$policy"; then
+    awk '$1=="/sys/devices/platform/soc/soc:mtk_leds/leds/lcd-backlight/brightness" {old++}
+         $1=="/sys/devices/platform/soc/soc:mtk-leds/leds/lcd-backlight/brightness" {new++}
+         END {print "ROM: mtk_leds=" old+0 " mtk-leds=" new+0}' "$policy"
+else
+    echo 'ROM: vendor_root tidak terbaca'
+fi
+
+# A reset may leave no old console. Never substitute recovery's current dmesg.
+logs=0
+for f in /sys/fs/pstore/console-ramoops-0 /sys/fs/pstore/dmesg-ramoops-0 /proc/last_kmsg; do
+    regular "$f" || continue
+    logs=$((logs+1))
+    head -c 4194304 "$f" 2>/dev/null | strings | awk -v src="${f##*/}" '
+        /X6833B HRT: legacy bytes=/ {ok++}
+        /X6833B legacy cmd=.* status=-22/ {invalid++}
+        /X6833B legacy cmd=.* status=-95/ {unsupported++}
+        /gles invalid|check_disp_info fail|layering_rule_start error|X6833B HRT: unknown cmd/ {hrt++}
+        /hwcomposer|graphics.composer/ && /received signal (6|11)( |$)/ {hwc++}
+        /avc: *denied/ && /mtk_hal_light/ && /brightness/ {light++}
+        /Kernel panic|Internal error: Oops/ {panic++}
+        END {print src ": HRT=" ok+0 " err=" hrt+0 " -22=" invalid+0 " -95=" unsupported+0
+             print "HWC=" hwc+0 " BL-denied=" light+0 " panic=" panic+0}'
+done
+if [ "$logs" = 0 ]; then echo 'Konsol sebelumnya: kosong'; fi
+
+# Only inspect existing Android system records. Do not mount/decrypt, open apps,
+# print names of files or processes, copy crash text, or save anything to disk.
+if ! awk '$2=="/data" && ($3=="f2fs" || $3=="ext4") {found=1} END {exit !found}' /proc/mounts; then
+    echo '/data belum terpasang. Lewati.'
+    exit 0
+fi
+echo 'Riwayat (menit lalu, bisa dari boot lama):'
+{
+    for f in /data/system/dropbox/SYSTEM_BOOT@* /data/system/dropbox/SYSTEM_RESTART@* \
+             /data/system/dropbox/system_server_crash@* /data/system/dropbox/system_server_watchdog@*; do
+        regular "$f" || continue
+        case "${f##*/}" in
+            SYSTEM_BOOT@*) tag=BOOT ;;
+            SYSTEM_RESTART@*) tag=RESTART ;;
+            *) tag=SERVER ;;
+        esac
+        stamp=$(stat -c %Y "$f" 2>/dev/null) && echo "$tag $stamp"
+    done
+    for f in /data/tombstones/tombstone_[0-9][0-9]; do
+        regular "$f" || continue
+        stamp=$(stat -c %Y "$f" 2>/dev/null) || continue
+        head -c 16384 "$f" 2>/dev/null | awk -v stamp="$stamp" '
+            /^Cmdline: |^pid: .*>>> / {
+                if (/hwcomposer|graphics[.]composer/) who="HWC"
+                else if (/surfaceflinger/) who="SF"
+                else if (/android[.]hardware[.]light/) who="LIGHT"
+                else if (/com[.]android[.]systemui/) who="UI"
+                else if (/system_server/) who="SERVER"
+            }
+            /^signal [0-9]+ / {sig=$2+0}
+            /^backtrace:/ {exit}
+            END {if (who!="" && sig>0 && sig<=64) print who,stamp,sig}'
+    done
+} | awk -v now="$(date +%s)" '
+    $2~/^[0-9]+$/ && $2>when[$1] {when[$1]=$2; sig[$1]=$3}
+    END {
+        for (k in when) if (when[k]>0) {
+            n++; age=now>=when[k] ? int((now-when[k])/60) : "?"
+            print k "=" age (sig[k] ? " signal=" sig[k] : "")
+        }
+        if (!n) print "Tidak ada penanda yang terbaca"
+    }'
