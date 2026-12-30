@@ -46,7 +46,7 @@ CFLAGS_tran-sched-probe.o += -I$(DEVICE_MODULES_PATH)/drivers/misc/transsion/tra
 CFLAGS_scp-audio-iter-test.o += -I$(DEVICE_MODULES_PATH)/sound/soc/mediatek/audio_scp
 CFLAGS_fs3001-lifecycle-test.o += -I$(DEVICE_MODULES_PATH)/drivers/misc/fs3xxx_haptic
 else ifeq ($(X6833B_PORTS),scp-test)
-obj-m := virt-fmeter.o virt-scp.o
+obj-m := virt-fmeter.o virt-scp.o virt-rv.o
 ccflags-y += -I$(DEVICE_MODULES_PATH)/include \
 	-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/scp/include \
 	-I$(DEVICE_MODULES_PATH)/drivers/clk/mediatek

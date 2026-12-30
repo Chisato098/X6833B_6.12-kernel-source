@@ -56,12 +56,19 @@ class Remote:
             self.control = register(self.log, 0x100)
             self.voice_irq = register(self.voice, 0x100)
             self.audio_irq = register(self.mailbox, 0x100)
+            self.map_extra(stack, fd)
             thread = threading.Thread(target=self.run, name='virt-SCP')
             thread.start()
             stack.callback(thread.join)
             stack.callback(self.stop.set)
             self.stack = stack.pop_all()
         return fd
+
+    def map_extra(self, stack, fd):
+        pass
+
+    def audio_message(self, chan, data):
+        self.audio.append((chan, data))
 
     def __exit__(self, *exc):
         self.stack.close()
@@ -97,7 +104,7 @@ class Remote:
             chan, length, options, cookie = struct.unpack_from('<4I', self.mailbox, 0)
             if chan >= 10 or length > 112 or (options, cookie) != (0xffff0000, 0xdeadbeef):
                 raise ValueError('invalid MT6789 audio mailbox header')
-            self.audio.append((chan, self.mailbox[16:16 + length]))
+            self.audio_message(chan, self.mailbox[16:16 + length])
             _store(self.audio_irq, 0, 3)
 
     def verify(self, full):
@@ -117,3 +124,42 @@ class Remote:
             raise ValueError(f'unexpected voice initialization: {self.vow}')
         return {'awake_pairs': len(self.locks) // 2, 'logger': len(self.logger), 'voice': len(self.vow),
                 'shutdown': len(self.shutdown)}
+
+
+class AudioRemote(Remote):
+    """Only for the opt-in QEMU speaker tree; the board has no audio mailbox."""
+
+    def map_extra(self, stack, fd):
+        self.ready = register(self.mailbox, 0x110)
+        self.clear = register(self.mailbox, 0x10c)
+        self.mem = stack.enter_context(mmap.mmap(fd, 0x201000, offset=0x3354a000))
+        self.regions = []
+        self.acks = 0
+
+    def audio_message(self, chan, data):
+        magic, scene, layers, kind, ack, msg, arg, arg2 = struct.unpack_from('<H4BH2I', data)
+        if chan != 9 or magic != 0x8888 or scene not in (26, 32) or layers not in (0x20, 0x21):
+            raise ValueError('wrong RV audio scene or direction')
+        if (kind == 0 and len(data) != 16) or (kind == 1 and len(data) != arg + 16):
+            raise ValueError('wrong RV IPI size')
+        self.audio.append((scene, msg, arg, arg2, data[16:]))
+        if msg == 0xadd0:
+            if scene != 32 or data[16:] != struct.pack('<QQ', 0x7354a700, 0x200000):
+                raise ValueError('wrong AUDIO_IPI_MEM_ID address or length')
+            if struct.unpack_from('<II', self.mem, 0x700 + 25472) != (25472, 25600):
+                raise ValueError('incorrect legacy DMA metadata')
+        if msg == 0xadd1:
+            if scene != 32 or arg != 26:
+                raise ValueError('wrong RV DMA controller or region')
+            row = 0x700 + 128 + 26 * 2 * 384
+            self.regions.append(tuple(struct.unpack_from('<II', self.mem, row + d) for d in (0, 384)))
+        if ack != 1:
+            return
+        if _load(self.ready, 2):
+            raise ValueError('previous reply still pending')
+        struct.pack_into('<4I', self.mailbox, 128, 9, 16, 0xffff0000, 0xdeadbeef)
+        struct.pack_into('<H4BH2I', self.mailbox, 144, 0x8888, scene, (layers & 15) * 16 + 2,
+                         0, 2, msg, 1, arg2)
+        _store(self.clear, 1, 3)
+        _store(self.ready, 1, 3)
+        self.acks += 1
