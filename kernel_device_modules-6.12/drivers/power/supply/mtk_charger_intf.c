@@ -59,8 +59,10 @@
 #include <linux/mfd/mt6397/core.h>/* PMIC MFD core header */
 #include <linux/regmap.h>
 #include <linux/of_platform.h>
+#include <linux/pm_runtime.h>
 
 #include "mtk_charger.h"
+#include "mtk_charger_ovp.h"
 
 int get_uisoc(struct mtk_charger *info)
 {
@@ -570,20 +572,16 @@ int get_charger_zcv(struct mtk_charger *info,
 	return ret;
 }
 
-#define PMIC_RG_VCDT_HV_EN_ADDR		0xb88
-#define PMIC_RG_VCDT_HV_EN_MASK		0x1
-#define PMIC_RG_VCDT_HV_EN_SHIFT	11
-
-static void pmic_set_register_value(struct regmap *map,
-	unsigned int addr,
-	unsigned int mask,
-	unsigned int shift,
-	unsigned int val)
+static int mtk_ovp_regmap_update(void *data, unsigned int addr,
+			       unsigned int mask, unsigned int value)
 {
-	regmap_update_bits(map,
-		addr,
-		mask << shift,
-		val << shift);
+	return regmap_update_bits(data, addr, mask, value);
+}
+
+static int mtk_ovp_regmap_read(void *data, unsigned int addr, unsigned int *value)
+{
+	/* Verify the device, not a possibly successful cache-only update. */
+	return regmap_read_bypassed(data, addr, value);
 }
 
 unsigned int pmic_get_register_value(struct regmap *map,
@@ -606,33 +604,62 @@ int disable_hw_ovp(struct mtk_charger *info, int en)
 	struct device_node *pmic_node;
 	struct platform_device *pmic_pdev;
 	struct mt6397_chip *chip;
-	struct regmap *regmap;
+	struct mtk_ovp_io io = { .update = mtk_ovp_regmap_update, .read = mtk_ovp_regmap_read };
+	int ret, cleanup;
 
+	if (!info || !info->pdev || (en != 0 && en != 1))
+		return -EINVAL;
 	pmic_node = of_parse_phandle(info->pdev->dev.of_node, "pmic", 0);
 	if (!pmic_node) {
 		chr_err("get pmic_node fail\n");
-		return -1;
+		return -ENODEV;
+	}
+	/* The old literal field is MT6357-only. The supplied X6833B DT names
+	 * MT6366; refuse it until its actual protection owner supplies a checked
+	 * implementation, instead of writing unrelated registers successfully.
+	 */
+	if (!of_device_is_compatible(pmic_node, "mediatek,mt6357")) {
+		of_node_put(pmic_node);
+		return -EOPNOTSUPP;
 	}
 
 	pmic_pdev = of_find_device_by_node(pmic_node);
+	of_node_put(pmic_node);
 	if (!pmic_pdev) {
 		chr_err("get pmic_pdev fail\n");
-		return -1;
+		return -EPROBE_DEFER;
 	}
+	/* of_find_device_by_node owns a device reference, not driver data.
+	 * Serialize with the PMIC's withdrawal while using its typed regmap.
+	 */
+	device_lock(&pmic_pdev->dev);
 	chip = dev_get_drvdata(&(pmic_pdev->dev));
-
-	if (!chip) {
+	if (!pmic_pdev->dev.driver || !chip || !chip->regmap) {
 		chr_err("get chip fail\n");
-		return -1;
+		ret = -ENODEV;
+	} else if (chip->chip_id != MT6357_CHIP_ID) {
+		ret = -EOPNOTSUPP;
+	} else {
+		ret = pm_runtime_resume_and_get(&pmic_pdev->dev);
+		if (ret < 0)
+			goto unlock;
+		io.data = chip->regmap;
+		ret = mtk_ovp_mt6357_program(&io, en);
+		if (ret && !en) {
+			/* An uncertain disable must attempt to re-arm protection; even
+			 * successful recovery never hides the original error.
+			 */
+			cleanup = mtk_ovp_mt6357_program(&io, true);
+			if (cleanup)
+				chr_err("OVP re-arm failed: %d (original %d)\n", cleanup, ret);
+		}
+		pm_runtime_mark_last_busy(&pmic_pdev->dev);
+		cleanup = pm_runtime_put_autosuspend(&pmic_pdev->dev);
+		if (!ret && cleanup < 0)
+			ret = cleanup;
 	}
-
-	regmap = chip->regmap;
-
-	pmic_set_register_value(regmap,
-		PMIC_RG_VCDT_HV_EN_ADDR,
-		PMIC_RG_VCDT_HV_EN_SHIFT,
-		PMIC_RG_VCDT_HV_EN_MASK,
-		en);
-
-	return 0;
+unlock:
+	device_unlock(&pmic_pdev->dev);
+	put_device(&pmic_pdev->dev);
+	return ret;
 }

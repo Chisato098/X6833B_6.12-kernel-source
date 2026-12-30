@@ -141,6 +141,7 @@ define_mgk_ddk_ko(
         "mtk_charger.h",
         "mtk_charger_algorithm_class.h",
         "mtk_smartcharging.h",
+        "mtk_charger_ovp.h",
     ]),
     includes = ["."],
     ko_deps = [

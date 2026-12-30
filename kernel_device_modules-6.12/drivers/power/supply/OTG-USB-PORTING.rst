@@ -30,6 +30,11 @@ latches a fault instead of reporting a restored normal route.
 The real main charger/controller must register tran_usb_guard. It owns hardware
 AND software OVP, calibrated JEITA/PCB/bypass policy, source/sink arbitration and
 bounded cleanup. No such physical guardian is implemented by these candidates.
+The actual framework's checked OVP repair now validates MT6357 identity/bitmask,
+checks uncached readback and propagates failures before relaxing software OVP.
+The supplied MT6366 remains unsupported, not a successful protection operation.
+Grouped RAM tests cover that actual path, but do not supply a guardian. See
+CHARGER-OVP-PORTING.rst; do not infer physical high-voltage permission from it.
 Missing guardian or real mux/supplier always refuses operation. Registration
 alone is not permission, and no constant-success guardian is supplied. In
 particular, loading the module on QEMU does not exercise pin routing or boost.

@@ -114,24 +114,15 @@ const char *chg_get_cmd(void)
 int chr_get_debug_level(void)
 {
 	struct power_supply *psy;
-	static struct mtk_charger *info;
+	struct mtk_charger *info;
 	int ret;
 
-	if (info == NULL) {
-		psy = power_supply_get_by_name("mtk-master-charger");
-		if (psy == NULL)
-			ret = CHRLOG_DEBUG_LEVEL;
-		else {
-			info =
-			(struct mtk_charger *)power_supply_get_drvdata(psy);
-			if (info == NULL)
-				ret = CHRLOG_DEBUG_LEVEL;
-			else
-				ret = info->log_level;
-		}
-	} else
-		ret = info->log_level;
-
+	psy = power_supply_get_by_name("mtk-master-charger");
+	if (!psy)
+		return CHRLOG_DEBUG_LEVEL;
+	info = power_supply_get_drvdata(psy);
+	ret = info ? READ_ONCE(info->log_level) : CHRLOG_DEBUG_LEVEL;
+	power_supply_put(psy);
 	return ret;
 }
 EXPORT_SYMBOL(chr_get_debug_level);
@@ -2307,23 +2298,19 @@ static DEVICE_ATTR_RW(enable_power_path);
 
 int mtk_chg_enable_vbus_ovp(bool enable)
 {
-	static struct mtk_charger *pinfo;
-	int ret = 0;
+	struct mtk_charger *pinfo;
+	int ret;
 	u32 sw_ovp = 0;
 	struct power_supply *psy;
 
-	if (pinfo == NULL) {
-		psy = power_supply_get_by_name("mtk-master-charger");
-		if (psy == NULL) {
-			chr_err("[%s]psy is not rdy\n", __func__);
-			return -1;
-		}
-
-		pinfo = (struct mtk_charger *)power_supply_get_drvdata(psy);
-		if (pinfo == NULL) {
-			chr_err("[%s]mtk_gauge is not rdy\n", __func__);
-			return -1;
-		}
+	/* Do not retain a global cached driver-data pointer across withdrawal. */
+	psy = power_supply_get_by_name("mtk-master-charger");
+	if (!psy)
+		return -ENODEV;
+	pinfo = power_supply_get_drvdata(psy);
+	if (!pinfo) {
+		ret = -ENODEV;
+		goto put;
 	}
 
 	if (enable)
@@ -2331,13 +2318,22 @@ int mtk_chg_enable_vbus_ovp(bool enable)
 	else
 		sw_ovp = pinfo->data.vbus_sw_ovp_voltage;
 
-	/* Enable/Disable SW OVP status */
-	pinfo->data.max_charger_voltage = sw_ovp;
-
-	disable_hw_ovp(pinfo, enable);
+	if (!sw_ovp || sw_ovp > INT_MAX) {
+		ret = -ERANGE;
+		goto put;
+	}
+	/* Publish a relaxed software limit ONLY after the real hardware operation
+	 * and readback succeed. Unsupported PMIC is an error, not permission.
+	 */
+	ret = disable_hw_ovp(pinfo, enable);
+	if (ret)
+		goto put;
+	WRITE_ONCE(pinfo->data.max_charger_voltage, sw_ovp);
 
 	chr_err("[%s] en:%d ovp:%d\n",
 			    __func__, enable, sw_ovp);
+put:
+	power_supply_put(psy);
 	return ret;
 }
 EXPORT_SYMBOL(mtk_chg_enable_vbus_ovp);
