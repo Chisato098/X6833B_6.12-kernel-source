@@ -64,7 +64,7 @@ def validate_replay(text, btf):
 def validate_picture(text, btf):
     values = [2559, 0, 4095, 4095, 1400, 1329, 1400, 1723, 1100, 1723, 0, 0, 0, 1638]
     expected = [(bits, level, level * 39385 // 4095) for bits in (32, 64)
-                for level in ([1228, 1274] if bits == 32 else [1228]) + values]
+                for level in ([1638, 1638, 1, 0, 0, 1228, 1274] if bits == 32 else [1228]) + values]
     observed = re.findall(r'^PQ_PWM:bits=(\d+) level=(\d+) ns=(\d+)$', text, re.M)
     require([tuple(map(int, row)) for row in observed] == expected,
             'unexpected AAL or CCORR duty cycle')
@@ -190,7 +190,7 @@ echo DRM_UNLOADED
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     if picture:
         validate_picture(text, virtual['split_btf'][REPLAY])
-        print('PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, 31 measured virtual PWM states')
+        print('PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, 36 measured virtual PWM states')
     elif replay:
         validate_replay(text, virtual['split_btf'][REPLAY])
         print('DSI: nine mode decisions; HRT: two BSP negative controls, 24 matched pairs, 48 frames, software CRTC')

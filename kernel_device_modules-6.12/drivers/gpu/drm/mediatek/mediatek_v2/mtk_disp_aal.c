@@ -455,6 +455,11 @@ static void disp_aal_refresh_trigger(struct work_struct *work_item)
 }
 
 #ifdef X6833B_DRM_LEGACY
+/* These callbacks use a void * and therefore bypass modversion checks. */
+static_assert(offsetof(struct led_conf_info, brightness_hw_changed) == 0x1e8);
+static_assert(offsetof(struct led_conf_info, led_type) == 0x1f8);
+static_assert(sizeof(struct led_conf_info) == 0x200);
+
 /* On this single-panel device CCORR and AAL both drive the same PWM. An
  * outstanding service reply must never undo a newer LED-off notification.
  * Drop this lock before taking the CRTC lock or requesting another frame.

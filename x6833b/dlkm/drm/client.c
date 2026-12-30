@@ -591,6 +591,22 @@ static void picture(int fd)
 	uint32_t *coef = guarded(60), *size = guarded(12), caps[] = {13, 1, 1};
 	uint32_t on = 1, off = 0;
 
+	if (BITS == 32) {
+		/* Registration applies the DT default directly. The HAL has not
+		 * requested a level or delegated control to AAL yet.
+		 */
+		check_duty(1638);
+		edge(fd, 1);
+		param[63] = 1120;
+		CHECK(!ioctl(fd, 0xc1206472, param));
+		check_duty(1638);
+		set_brightness(1);
+		check_duty(1);
+		set_brightness(0);
+		check_duty(0);
+		CHECK(!ioctl(fd, 0xc1206472, param));
+		check_duty(0);
+	}
 	edge(fd, 0);
 	CHECK(ioctl(fd, 0xc00c6475, size) < 0 && errno == EAGAIN);
 	set_brightness(1228);
