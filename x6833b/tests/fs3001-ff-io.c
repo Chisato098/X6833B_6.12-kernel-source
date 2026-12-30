@@ -269,6 +269,8 @@ static void control_tests(int fd, int effect_id)
 	attribute_request("duration", "500", 0);
 	attribute_request("cont", "1", 0);
 	wait_state(1, 1);
+	/* GO precedes timer arming in the same worker. Sample the settled state. */
+	status(1);
 	check(value("wake") == 1 && value("timer") == 1, "continuous control owns wakeup/timer");
 	attribute_request("cont", "0", 0);
 	wait_state(0, 0);
