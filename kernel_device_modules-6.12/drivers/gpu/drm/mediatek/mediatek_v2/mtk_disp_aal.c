@@ -47,6 +47,9 @@
 #include "mtk_dmdp_aal.h"
 #include "mtk_drm_trace.h"
 #include "mtk_debug.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 
 #if IS_ENABLED(CONFIG_MTK_MME_SUPPORT)
 #include "mmevent_function.h"
@@ -451,6 +454,29 @@ static void disp_aal_refresh_trigger(struct work_struct *work_item)
 		mtk_crtc_check_trigger(comp->mtk_crtc, false, true);
 }
 
+#ifdef X6833B_DRM_LEGACY
+/* On this single-panel device CCORR and AAL both drive the same PWM. An
+ * outstanding service reply must never undo a newer LED-off notification.
+ * Drop this lock before taking the CRTC lock or requesting another frame.
+ */
+static DEFINE_MUTEX(x6833b_backlight_lock);
+
+void x6833b_ccorr_level(struct mtk_drm_crtc *crtc, int connector, int level)
+{
+	struct mtk_ddp_comp *comp = mtk_ddp_comp_sel_in_cur_crtc_path(crtc, MTK_DISP_AAL, 0);
+	struct mtk_disp_aal_primary *primary;
+
+	if (IS_ERR_OR_NULL(comp))
+		return;
+	primary = comp_to_aal(comp)->primary_data;
+	mutex_lock(&x6833b_backlight_lock);
+	if (primary && primary->led_type != TYPE_ATOMIC &&
+	    atomic_read(&primary->backlight_notified) > 0)
+		mtk_leds_brightness_set(connector, level, 0, BIT(SET_BACKLIGHT_LEVEL));
+	mutex_unlock(&x6833b_backlight_lock);
+}
+#endif
+
 void disp_aal_notify_backlight_changed(struct mtk_ddp_comp *comp,
 		int trans_backlight, int panel_nits, int max_backlight, int need_lock)
 {
@@ -499,6 +525,9 @@ void disp_aal_notify_backlight_changed(struct mtk_ddp_comp *comp,
 	if ((max_backlight != -1) && (trans_backlight > max_backlight))
 		trans_backlight = max_backlight;
 
+#ifdef X6833B_DRM_LEGACY
+	mutex_lock(&x6833b_backlight_lock);
+#endif
 	prev_backlight = atomic_read(&aal_data->primary_data->backlight_notified);
 	atomic_set(&aal_data->primary_data->backlight_notified, trans_backlight);
 	CRTC_MMP_MARK(0, notify_backlight, trans_backlight, prev_backlight);
@@ -531,6 +560,9 @@ void disp_aal_notify_backlight_changed(struct mtk_ddp_comp *comp,
 	aal_data->primary_data->hist.panel_nits = panel_nits;
 	aal_data->primary_data->hist.serviceFlags |= service_flags;
 	spin_unlock_irqrestore(&aal_data->primary_data->hist_lock, flags);
+#ifdef X6833B_DRM_LEGACY
+	mutex_unlock(&x6833b_backlight_lock);
+#endif
 	// always notify aal service for LED changed
 	mtk_drm_idlemgr_kick(__func__, &mtk_crtc->base, need_lock);
 	if (aal_data->primary_data->led_type != TYPE_ATOMIC)
@@ -2656,8 +2688,9 @@ static int disp_aal_cfg_set_param(struct mtk_ddp_comp *comp,
 		return -1;
 	}
 	mtk_ddp_comp_io_cmd(output_comp, NULL, GET_CONNECTOR_ID, &connector_id);
-	/* Not need to protect g_aal_param, */
-	/* since only AALService can set AAL parameters. */
+#ifdef X6833B_DRM_LEGACY
+	mutex_lock(&x6833b_backlight_lock);
+#endif
 	memcpy(&aal_data->primary_data->aal_param, param, sizeof(*param));
 	DDPINFO(" %s global_curve_trigger:%d, local_curve_trigger:%d, cabc_trigger:%d\n",
 		__func__, param->global_curve_trigger, param->local_curve_trigger,
@@ -2687,6 +2720,13 @@ static int disp_aal_cfg_set_param(struct mtk_ddp_comp *comp,
 	if (prev_elvsspn == aal_data->primary_data->elvsspn_set && prev_backlight)
 		aal_data->primary_data->ess20_spect_param.flag &= (~(1 << SET_ELVSS_PN));
 
+#ifdef X6833B_DRM_LEGACY
+	/* The property may already be cleared by the time AAL resumes control.
+	 * Only the LED driver can compare against the last applied PWM level.
+	 */
+	if (aal_data->primary_data->led_type != TYPE_ATOMIC)
+		aal_data->primary_data->ess20_spect_param.flag |= BIT(SET_BACKLIGHT_LEVEL);
+#endif
 	if (pq_data->new_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS]) {
 		if (aal_data->primary_data->aal_param.silky_bright_flag == 0) {
 			AALAPI_LOG("connector_id:%d, bl:%d, silky_bright_flag:%d, ELVSSPN:%u, flag:%u\n",
@@ -2696,24 +2736,14 @@ static int disp_aal_cfg_set_param(struct mtk_ddp_comp *comp,
 				aal_data->primary_data->ess20_spect_param.flag);
 
 #ifdef X6833B_DRM_LEGACY
-			/* A non-silky frame returns brightness control to AAL. Its
-			 * cached level can already match even though CCORR last drove
-			 * a different PWM duty. Let the LED driver compare hardware.
-			 */
-			if (aal_data->primary_data->led_type != TYPE_ATOMIC) {
-				struct mtk_disp_aal_primary *primary = aal_data->primary_data;
-
-				mtk_leds_brightness_set(connector_id, primary->backlight_set,
-					primary->ess20_spect_param.ELVSSPN,
-					primary->ess20_spect_param.flag | BIT(SET_BACKLIGHT_LEVEL));
-			}
+			if (aal_data->primary_data->led_type != TYPE_ATOMIC)
 #else
 			if (!aal_data->primary_data->ess20_spect_param.flag)
+#endif
 				mtk_leds_brightness_set(connector_id,
 					aal_data->primary_data->backlight_set,
 					aal_data->primary_data->ess20_spect_param.ELVSSPN,
 					aal_data->primary_data->ess20_spect_param.flag);
-#endif
 		}
 	} else if (pq_data->new_persist_property[DISP_PQ_GAMMA_SILKY_BRIGHTNESS]) {
 		//if (pre_bl != cur_bl)
@@ -2738,6 +2768,9 @@ static int disp_aal_cfg_set_param(struct mtk_ddp_comp *comp,
 					aal_data->primary_data->ess20_spect_param.ELVSSPN,
 					aal_data->primary_data->ess20_spect_param.flag);
 	}
+#ifdef X6833B_DRM_LEGACY
+	mutex_unlock(&x6833b_backlight_lock);
+#endif
 
 	return ret;
 }

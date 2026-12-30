@@ -6,6 +6,7 @@ struct drm_device;
 struct drm_file;
 struct drm_mtk_layering_info;
 struct file;
+struct mtk_drm_crtc;
 struct mtk_drm_panels_info;
 struct mtk_drm_pq_param;
 
@@ -17,5 +18,6 @@ int x6833b_read_panels(struct drm_device *dev, struct mtk_drm_panels_info *info)
 long x6833b_pq_ioctl(struct file *file, unsigned int cmd, void __user *arg);
 int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
 		    struct mtk_drm_pq_param *request, unsigned int trigger);
+void x6833b_ccorr_level(struct mtk_drm_crtc *crtc, int connector, int level);
 
 #endif

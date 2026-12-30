@@ -531,6 +531,8 @@ static void collect(int fd, int expected)
 	edge(fd, 5);
 	CHECK(!ioctl(fd, 0xc2d06471, h) && !ioctl(fd, 0xc0046462, &level));
 	CHECK(h[1] == expected && level == expected && h[2] == 77);
+	if (expected == 0 || expected == 4095 || expected == 1638)
+		CHECK(h[0] & 1);
 	CHECK(h[72] == ~0U && h[73] == ~0U && h[176] == 1080 && h[177] == 2460 && h[178] == 1);
 	for (int i = 0; i < 33; i++)
 		CHECK(h[4 + i] == 520 + i && h[78 + i] == 901 + i && !h[37 + i] && !h[111 + i]);
@@ -591,10 +593,20 @@ static void picture(int fd)
 
 	edge(fd, 0);
 	CHECK(ioctl(fd, 0xc00c6475, size) < 0 && errno == EAGAIN);
+	set_brightness(1228);
+	check_duty(1228);
 	edge(fd, 1);
 	CHECK(!ioctl(fd, 0xc00c6475, size) && size[0] == 1080 && size[1] == 2460 && !size[2]);
+	if (BITS == 32) {
+		/* First client starts before the PQ service, second runs after a restart. */
+		set_brightness(1274);
+		check_duty(1274);
+	}
 	edge(fd, 2);
 	CHECK(ioctl(fd, 0xc1246470, init) < 0 && errno == EAGAIN);
+	CHECK(ioctl(fd, 0xc080645f, prop) < 0 && errno == EAGAIN);
+	CHECK(ioctl(fd, 0xc004646a, &on) < 0 && errno == EAGAIN);
+	CHECK(ioctl(fd, 0xc014646b, guarded(20)) < 0 && errno == EAGAIN);
 	edge(fd, 3);
 	CHECK(!ioctl(fd, 0xc080645f, prop));
 	edge(fd, 10);
@@ -654,12 +666,41 @@ static void picture(int fd)
 	param[63] = 1723;
 	CHECK(!ioctl(fd, 0xc1206472, param));
 	check_duty(1723);
+	/* The service may release the CCORR property before posting the next
+	 * AAL frame. Hardware and AAL's previous frame then disagree.
+	 */
+	coef[13] = 1100;
+	CHECK(!ioctl(fd, 0xc03c6460, coef));
+	check_duty(1100);
 	prop[7] = 0;
 	CHECK(!ioctl(fd, 0xc080645f, prop));
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(1723);
+	prop[7] = 1;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	set_brightness(0);
+	check_duty(0);
+	CHECK(!ioctl(fd, 0xc03c6460, coef));
+	check_duty(0);
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(0);
+	collect(fd, 0);
+	edge(fd, 2);
+	CHECK(ioctl(fd, 0xc03c6460, coef) < 0 && errno == EAGAIN);
+	CHECK(ioctl(fd, 0xc1206472, param) < 0 && errno == EAGAIN);
+	edge(fd, 3);
+	prop[7] = 0;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	CHECK(!ioctl(fd, 0xc0046473, &off));
+	set_brightness(1638);
+	collect(fd, 1638);
+	param[63] = 1638;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(1638);
 	picture_color(fd, prop);
 	CHECK(!ioctl(fd, 0xc0046473, &off) && !ioctl(fd, 0xc0046461, &off));
 	edge(fd, 18);
-	printf("PQ_PATH:bits=%d routes=21 hist=3\n", BITS);
+	printf("PQ_PATH:bits=%d routes=21 hist=5\n", BITS);
 }
 
 int main(int argc, char **argv)

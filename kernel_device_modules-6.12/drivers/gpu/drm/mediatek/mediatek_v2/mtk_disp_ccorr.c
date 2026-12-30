@@ -26,6 +26,9 @@
 #include "mtk_drm_helper.h"
 #include "platform/mtk_drm_platform.h"
 #include "mtk_disp_pq_helper.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 
 #ifdef CONFIG_LEDS_MTK_MODULE
 #define CONFIG_LEDS_BRIGHTNESS_CHANGED
@@ -724,8 +727,12 @@ int disp_ccorr_cfg_set_ccorr(struct mtk_ddp_comp *comp,
 			DDPINFO("connector_id:%d, brightness:%d, silky_bright_flag:%d",
 				connector_id, ccorr_config->FinalBacklight,
 				ccorr_config->silky_bright_flag);
+#ifdef X6833B_DRM_LEGACY
+			x6833b_ccorr_level(mtk_crtc, connector_id, ccorr_config->FinalBacklight);
+#else
 			mtk_leds_brightness_set(connector_id,
 				ccorr_config->FinalBacklight, 0, (0X01<<SET_BACKLIGHT_LEVEL));
+#endif
 		}
 	}
 
