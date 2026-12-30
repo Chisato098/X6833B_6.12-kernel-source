@@ -29,9 +29,12 @@ BOARD = {
     'mtk_gpueb': 'drivers/gpu/mediatek/gpueb',
     'vcp': 'drivers/misc/mediatek/vcp/rv',
     'mtk-scp-audio': 'sound/soc/mediatek/audio_scp',
+    'scp': 'drivers/misc/mediatek/scp/rv',
+    'audio_ipi': 'drivers/misc/mediatek/audio_ipi',
 }
 BOARD_PROVIDERS = ('mtk_tinysys_ipi mtk-mbox irq-dbg clk-common mtk-smi-dbg vcp_status '
-                   'system_heap scp audio_ipi mtk-scp-audiocommon').split()
+                   'system_heap mtk-scp-audiocommon emi-mpu mtk-afe-external aee_aed sec_debug '
+                   'pinctrl-mtk-common-v2_debug adsp').split()
 VCU_PROVIDERS = ('aee_aed mtk-vcodec-common mtk-cmdq-drv-ext iommu_gz '
                  'cmdq-sec-drv mtk_sec_heap').split()
 
@@ -63,7 +66,8 @@ def board_sources(src):
     for mod, directory in BOARD.items():
         units = re.search(r'^' + re.escape(mod) + r'-y := (.+)$', kbuild, re.M)
         for obj in units[1].split() if units else [mod + '.o']:
-            yield src / 'kernel_device_modules-6.12' / directory / Path(obj).with_suffix('.c')
+            rel = Path(obj).with_suffix('.c')
+            yield str(rel), src / 'kernel_device_modules-6.12' / directory / rel
 
 
 def build(args):
@@ -94,7 +98,6 @@ def build(args):
                                         'trans_sched.c', 'trans_sched_abi.h')]
     expected = {'look_around', 'trans_sched'}
     if args.board:
-        inputs.extend(board_sources(src))
         providers.extend(BOARD_PROVIDERS)
         expected.update(BOARD)
     if args.vcu:
@@ -116,6 +119,11 @@ def build(args):
         if len({f.name for f in inputs}) != len(inputs):
             raise ValueError('duplicate source name')
         sources = {f.name: f for f in inputs}
+        if args.board:
+            for rel, f in board_sources(src):
+                if rel in sources:
+                    raise ValueError('duplicate board source: ' + rel)
+                sources[rel] = f
     for rel, f in sources.items():
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, out / rel)
@@ -178,6 +186,9 @@ def build(args):
               'split_btf': split,
               'shared_versions': len(shared), 'kernel_symvers': digest(bundle / 'vmlinux.symvers'),
                'build_symvers': digest(gki / 'vmlinux.symvers')}
+    if args.board:
+        import ports
+        report['tinysys'] = ports.verify_providers(bundle, out)
     if args.vcu:
         report['vcu'] = args.vcu
         reference = bundle / 'modules/mtk-vcu.ko'
@@ -203,7 +214,7 @@ if __name__ == '__main__':
     parser.add_argument('--llvm', type=Path, help='Android LLVM bin directory')
     parser.add_argument('--tools', type=Path, help='Android kernel tools with bin/ and lib64/')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--board', action='store_true', help='also compile the seven board additions')
+    mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
     mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
                       help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')

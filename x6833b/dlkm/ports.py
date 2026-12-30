@@ -19,6 +19,8 @@ GC_MODES = ('gc', 'gc-test')
 GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
 BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test'}
 SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp'}
+TINYSYS = {'scp.ko': '5c6f82b79470b96550a56dcdaabd3e033116ffc87e59e863134526a3d72ff4c9',
+           'audio_ipi.ko': '183e1993b83f9e4f918d132521672d793c97b7691adf778c365b08009010e218'}
 
 
 def prepare(src, out, mode):
@@ -96,6 +98,23 @@ def functions(path):
             if len(body) != size:
                 raise ValueError('short function')
             result.setdefault(s.name, []).append(body)
+    return result
+
+
+def verify_providers(bundle, out):
+    result = {}
+    for name, h in TINYSYS.items():
+        before, after = bundle / 'modules' / name, out / name
+        if digest(before) != h or module_export_records(before) != module_export_records(after):
+            raise ValueError('unexpected provider or export contract: ' + name)
+        ref, actual = [REPORT['read_module'](p) for p in (before, after)]
+        if set(ref.depends) != set(actual.depends) or ref.aliases != actual.aliases or \
+                ref.vermagic != actual.vermagic or module_versions(before) != module_versions(after):
+            raise ValueError('unexpected tinysys provider ABI: ' + name)
+        old, new = functions(before), functions(after)
+        if old != new:
+            raise ValueError('configuration drift in ' + name)
+        result[name] = {'reference': h, 'functions': len(old)}
     return result
 
 
