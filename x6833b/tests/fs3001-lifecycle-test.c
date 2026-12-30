@@ -504,6 +504,7 @@ static void successful_probe(struct device_node *node, bool with_irq)
 	CHECK(owner->bus_i2c->addr == (primary_error ? 0x5b : 0x5a));
 	CHECK(fs->dev == &client->dev);
 	CHECK(fs->input_registered && fs->input_dev->ff);
+	CHECK(fs->dts_info.fs3001_rtp_max == ARRAY_SIZE(fs->dts_info.fs3001_rtp_time) - 1);
 	CHECK(fs->sysfs_registered && fs->led_registered);
 	CHECK(fs->vib_dev.brightness_set_blocking && !fs->vib_dev.brightness_set);
 	CHECK(fs->wakeup_enabled && device_may_wakeup(fs->dev));

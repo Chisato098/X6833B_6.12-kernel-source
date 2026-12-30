@@ -700,6 +700,11 @@ int fs3001_parse_dt(struct device *dev, struct fs3001 *fs3001,
 			rtp_time[i] = FS3001_RTP_TIME_DEFAULT;
 		}
 	} else {
+		/* X6833B V908 gives the entry count (3) with three durations.
+		 * FF uses a zero-based inclusive limit. Retain smaller ID limits.
+		 */
+		if (fs3001->dts_info.fs3001_rtp_max == ARRAY_SIZE(rtp_time))
+			fs3001->dts_info.fs3001_rtp_max--;
 		sprintf(str, "%s,fs3001_rtp_time number = %d\n", __func__,
 			(int)ARRAY_SIZE(rtp_time));
 		fs3001_debug_message(fs3001, str);
