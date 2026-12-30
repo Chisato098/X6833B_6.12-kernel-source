@@ -21,6 +21,7 @@ mtk-mmdvfs-debug mtk_sync mtk-afe-external iommu_debug system_heap drm_dma_helpe
 mtk_panel_ext mtk_disp_notify clk-common mrdump mtk-mmdvfs drm_display_helper mcDrvModule'''.split()
 DRM = 'mediatek-drm.ko'
 PEER = 'x6833b_drm_test.ko'
+REPLAY = 'x6833b_hrt_test.ko'
 SIZES = {'MTK_LAYERING_RULE': (168, 368), 'MTK_GET_SESSION_INFO': (16, 68),
          'MTK_MML_GEM_SUBMIT': (544, 720), 'MTK_GET_CHIST': (7268, 7276),
          'MTK_GET_PANELS_INFO': (32, 48)}
@@ -30,13 +31,13 @@ def prepare(src, out, mode):
     """Keep the DDK source order, local includes and subdirectories intact."""
     drm = src / 'kernel_device_modules-6.12/drivers/gpu/drm/mediatek/mediatek_v2'
     files = {'Kbuild': HERE / 'drm/Kbuild'}
-    if mode in ('target', 'guest'):
+    if mode in ('target', 'guest', 'replay'):
         for name in ('x6833b_drm.c', 'x6833b_drm.h'):
             files[name] = drm / name
     if mode == 'guest':
         files['drm_peer.c'] = HERE / 'drm/drm_peer.c'
         return files, [], {Path(PEER).stem}
-    if mode not in ('base', 'target') or digest(drm / 'BUILD.bazel') != DDK:
+    if mode not in ('base', 'target', 'replay') or digest(drm / 'BUILD.bazel') != DDK:
         raise ValueError('review the DRM build rules and variant')
     rules = (drm / 'BUILD.bazel').read_text().split('name = "mediatek-drm",')[1].split('ko_deps =')[0]
     units = re.findall(r'"([\w/]+\.c)"', rules.split('includes =')[0])
@@ -49,6 +50,9 @@ def prepare(src, out, mode):
     (out / 'ddk.mk').write_text('mediatek-drm-y := ' + ' '.join(n[:-2] + '.o' for n in units) +
                                 '\nddk-includes := ' + ' '.join(includes) +
                                 '\nddk-warnings := ' + ' '.join(warnings) + '\n')
+    if mode == 'replay':
+        files['drm_replay.c'] = HERE / 'drm/drm_replay.c'
+        return files, PROVIDERS, {Path(REPLAY).stem}
     return files, PROVIDERS, {Path(DRM).stem}
 
 
@@ -115,6 +119,32 @@ def compare(stock, bsp):
             'bsp_only': [b[i]['name'] for i in sorted(b.keys() - a.keys())]}
 
 
+def board_entry_points(path):
+    """Check actual file_operations targets, not just the presence of the converter."""
+    with path.open('rb') as stream:
+        elf = ELFFile(stream)
+        symbols = elf.get_section_by_name('.symtab')
+        (ops,) = symbols.get_symbol_by_name('mtk_drm_fops') or []
+        (relocs,) = [s for s in elf.iter_sections() if s['sh_type'] == 'SHT_RELA' and
+                     s['sh_info'] == ops['st_shndx']]
+        pointers = {}
+        for rel in relocs.iter_relocations():
+            offset = rel['r_offset'] - ops['st_value']
+            if not 0 <= offset < ops['st_size']:
+                continue
+            if offset in pointers or rel['r_info_type'] != 257 or rel['r_addend']:
+                raise ValueError('unexpected DRM file_operations relocation')
+            pointers[offset] = symbols.get_symbol(rel['r_info_sym']).name
+        code = {}
+        for name in ('init_module', 'cleanup_module', 'mtk_drm_bind', '_mtk_mipi_dsi_read_gce'):
+            (sym,) = symbols.get_symbol_by_name(name) or []
+            if sym['st_info']['type'] != 'STT_FUNC' or not sym['st_size']:
+                raise ValueError('missing board function ' + name)
+            start = sym['st_value']
+            code[name] = elf.get_section(sym['st_shndx']).data()[start:start + sym['st_size']]
+        return pointers, code
+
+
 def verify_build(bundle, out, mode):
     ref, new = bundle / 'modules' / DRM, out / DRM
     if mode not in ('base', 'target') or digest(ref) != BSP:
@@ -130,6 +160,13 @@ def verify_build(bundle, out, mode):
         imports['drm_ioctl_kernel'] = read_symvers(bundle / 'vmlinux.symvers')['drm_ioctl_kernel']
     if imports != staged or len(exports) != 110 or len(before.depends) != 26:
         raise ValueError('unexpected display ABI changes')
+    pointers, code = board_entry_points(ref)
+    if (pointers.get(80), pointers.get(88)) != ('drm_ioctl', 'mtk_drm_compat_ioctl'):
+        raise ValueError('review the BSP file_operations layout')
+    if mode == 'target':
+        pointers[80] = pointers[88] = 'x6833b_drm_ioctl'
+    if board_entry_points(new) != (pointers, code):
+        raise ValueError('wrong DRM ioctl routing, platform entry points or DSI configuration')
     with new.open('rb') as stream:
         symbols = ELFFile(stream).get_section_by_name('.symtab')
         for name in ('x6833b_drm_ioctl', 'x6833b_run_layers', 'x6833b_read_panels'):

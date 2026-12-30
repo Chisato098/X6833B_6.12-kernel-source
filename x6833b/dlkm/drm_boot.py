@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Check TEST10's extracted early modules and OrangeFox tools in a diskless virt guest."""
+import argparse
+import json
+from pathlib import Path
+import tempfile
+
+from drm_image import DRM, MODULE, SUMS, digest, validate_image, verify_build
+import guest
+import load
+from package import GROUPS
+from pair import IMAGE_SHA, NOTE, REPACK, SYM_SHA, VENDOR_SHA, require, sha
+import phone_guest
+from test9_stage import REPORT, check_versions, read_symvers, verify_signatures
+
+
+CHECK = '''
+cp /system/etc/ld.config.txt /linkerconfig/ld.config.txt
+export LD_LIBRARY_PATH=/system/lib64
+/system/bin/sha256sum /dev/block/by-name/vendor_boot_a
+/system/bin/sh -ec '/system/bin/sha256sum -c /e3-stage.sha256 >/dev/null'
+echo EARLY-SHA-OK
+cd /lib/modules
+cmp modules.load modules.load.recovery
+/system/bin/modprobe -D -d . mediatek-drm.ko >/tmp/dep1
+ln -sf toolbox_ramdisk /system/bin/modprobe
+/system/bin/modprobe -D -d . mediatek-drm.ko >/tmp/dep2
+cmp /tmp/dep1 /tmp/dep2
+cat /tmp/dep1
+echo EARLY-INDEX-OK
+for m in $(cat modules.load); do load_module /lib/modules/$m; done
+sha256sum /sys/kernel/btf/mediatek_drm /sys/module/mediatek_drm/notes/.note.gnu.build-id
+'''
+
+
+def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log):
+    meta = json.loads((build / 'build.json').read_text())
+    report = json.loads((build / 'image.json').read_text())
+    image = build / 'vendor_boot.img'
+    data = image.read_bytes()
+    require(meta.get('drm') == 'target' and digest(pair / 'Image') == meta['image'] == IMAGE_SHA and
+            digest(bundle / 'vmlinux.symvers') == meta['kernel_symvers'] == SYM_SHA and
+            meta['contract'] == verify_build(bundle, build, 'target') and
+            meta['modules'] == {DRM: digest(build / DRM)} and sha(data) == report['image_sha256'],
+            'wrong TEST10 board inputs')
+    validate_image(test9.read_bytes(), data, (build / DRM).read_bytes())
+    records = REPACK['unpack'](data)[0]
+    paths = ['lib/modules/' + n for n in records['lib/modules/modules.load'][1].decode().splitlines()]
+    manifest = json.loads((stage / 'stages.json').read_text())
+    require(manifest['vendor_boot_sha256'] == VENDOR_SHA and paths == [
+        'lib/modules/' + n for n in manifest['vendor_boot']], 'unexpected first stage')
+    dep, = [row for row in records['lib/modules/modules.dep'][1].decode().splitlines()
+            if row.startswith('/' + MODULE + ':')]
+    hard = dep.split()[1:][::-1] + ['/' + MODULE]
+    with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        work = Path(tmp)
+        # All tools are verified unchanged above. Use TEST10 itself on the read-only loop.
+        files, setup = phone_guest.recovery_files(boot, test9, stage, work, early=False)
+        files['vendor_boot_a.img'] = image
+        for name, (_, raw) in records.items():
+            if name == SUMS or name.startswith('lib/modules/'):
+                source = work / Path(name).name
+                source.write_bytes(raw)
+                files[name] = source
+        selected = [files[p] for p in paths]
+        for group in GROUPS[1:]:
+            for name in manifest[group]:
+                key = 'vendor_dlkm/lib/modules/' + name
+                require(digest(stage / key) == manifest['sha256'][key], 'modified TEST2 file ' + name)
+                selected.append(stage / key)
+        count, errors = check_versions([REPORT['read_module'](p) for p in selected],
+                                       read_symvers(bundle / 'vmlinux.symvers'))
+        require(not errors and count == 19534 and len(selected) == 344, 'review symbol versions: ' + str(errors[:5]))
+        verify_signatures([files['lib/modules/zram.ko']], (bundle / 'module-cert.x509').read_bytes())
+        text = guest.run(pair / 'Image', fixture / 'lab.dtb', busybox, setup + load.HEADER + CHECK + load.FOOTER,
+                         files, log, timeout=480, registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
+    early = load.analyze(text, {'vendor_boot': manifest['vendor_boot']})['vendor_boot']
+    note = NOTE + bytes.fromhex(meta['drm_build_id'])
+    require(early['loaded'] == 186 and 'EARLY-SHA-OK' in text and 'EARLY-INDEX-OK' in text and
+            'Hard dependencies:\n' + '\n'.join(hard) + '\n' in text and
+            sha(data) + '  /dev/block/by-name/vendor_boot_a' in text and
+            meta['split_btf'][DRM] + '  /sys/kernel/btf/mediatek_drm' in text and
+            sha(note) + '  /sys/module/mediatek_drm/notes/.note.gnu.build-id' in text,
+            'unconfirmed load, manifest, dependency resolution or module identity')
+    print('TEST10: 19,534 symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('boot', 'test9', 'build', 'pair', 'stage', 'bundle', 'fixture', 'busybox', 'log'):
+        parser.add_argument(arg, type=Path)
+    execute(**vars(parser.parse_args()))

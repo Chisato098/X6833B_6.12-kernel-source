@@ -8,8 +8,7 @@ ccflags-y += -I$(DEVICE_MODULES_PATH)/include -I$(DEVICE_MODULES_PATH)/include/u
 ifeq ($(X6833B_DRM),guest)
 obj-m := x6833b_drm_test.o
 x6833b_drm_test-y := x6833b_drm.o drm_peer.o
-else ifneq ($(filter base target,$(X6833B_DRM)),)
-obj-m := mediatek-drm.o
+else ifneq ($(filter base target replay,$(X6833B_DRM)),)
 include $(src)/ddk.mk
 
 # Header search order matters: the generic GKI has different SMI and M4U headers.
@@ -30,7 +29,9 @@ CFLAGS_mtk_disp_oddmr/mtk_disp_oddmr.o += -I$(drm)/mtk_disp_oddmr
 CFLAGS_mtk_disp_oddmr/mtk_disp_oddmr_parse_data.o += -I$(drm)/mtk_disp_oddmr
 
 # MT6789 entry-level DDK settings, including the panel extension ABI shared
-# with panel-x6833b.ko. No CONFIG changes are made to the GKI output tree.
+# with panel-x6833b.ko. Keep the mediatek-bazel_defconfig DB7F2010B flag:
+# it controls the DSI read packet (0x3700) in mtk_dsi.c. It does not add a
+# panel driver. No CONFIG changes are made to the GKI output tree.
 ddk-modules := MTK_CMDQ_MBOX_EXT MTK_IOMMU_MISC_DBG MTK_IOMMU_MISC \
 	MTK_TRUSTED_MEMORY_SUBSYSTEM MTK_DRAMC MTK_TINYSYS_SCMI \
 	DEVICE_MODULES_DRM_MEDIATEK MTK_AUDIODSP_SUPPORT MTK_DEVINFO \
@@ -40,18 +41,27 @@ ddk-modules := MTK_CMDQ_MBOX_EXT MTK_IOMMU_MISC_DBG MTK_IOMMU_MISC \
 	INTERCONNECT_MTK_MMQOS MTK_SMI MTK_SMI_DBG MTK_TINYSYS_MBOX MTK_DISP_NOTIFY \
 	MTK_MRDUMP DEVICE_MODULES_MTK_SMI DEVICE_MODULES_DMABUF_HEAPS_SYSTEM \
 	MTK_MM_MONITOR INTERCONNECT_MTK_MMQOS_COMMON INTERCONNECT_MTK_EXTENSION \
-	MTK_AEE_IPANIC DRM_PANEL_MCD_COMMON
+	MTK_AEE_IPANIC DRM_PANEL_MCD_COMMON USDM_PANEL_DB7F2010B
 ccflags-y += $(foreach mod,$(ddk-modules),-DCONFIG_$(mod)_MODULE=1) \
 	-DCONFIG_USDM_PANEL_BIG_LOCK=1 -DCONFIG_MTK_MMDVFS_LEGACY=1 \
 	-DCONFIG_DRM_MEDIATEK_V2=1 -DCONFIG_INTERCONNECT_MTK=1 \
 	-DDRM_PARTIAL_UPDATE=1 -DDRM_RETRIGGER_ENABLE=1 -DDISP_MDP_COLOR_ON=1 \
 	-DDISP_STASH_ENABLE=1 -DHDCP_TEE_TYPE_TRUSTONIC=1 -DDPTX_HDCP_ENABLE=1 \
 	$(ddk-warnings)
-ifeq ($(X6833B_DRM),target)
+ifneq ($(filter target replay,$(X6833B_DRM)),)
 mediatek-drm-y += x6833b_drm.o
 ccflags-y += -DX6833B_DRM_LEGACY=1
 CFLAGS_REMOVE_x6833b_drm.o += $(ddk-warnings)
 endif
+ifeq ($(X6833B_DRM),replay)
+# The virtual CRTC replaces platform registration only in the test object.
+obj-m := x6833b_hrt_test.o
+x6833b_hrt_test-y := $(mediatek-drm-y) drm_replay.o
+CFLAGS_mtk_drm_drv.o += -DX6833B_DRM_REPLAY=1
+CFLAGS_REMOVE_drm_replay.o += $(ddk-warnings)
 else
-$(error Select X6833B_DRM=base, target or guest)
+obj-m := mediatek-drm.o
+endif
+else
+$(error Select X6833B_DRM=base, target, guest or replay)
 endif

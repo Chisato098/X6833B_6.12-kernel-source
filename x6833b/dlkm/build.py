@@ -182,8 +182,9 @@ def build(args):
     if args.drm:
         report['drm'] = args.drm
         if args.drm != 'guest':
-            report['contract'] = drm_lab.verify_build(bundle, out, args.drm)
             report['sources']['ddk.mk'] = digest(out / 'ddk.mk')
+        if args.drm in ('base', 'target'):
+            report['contract'] = drm_lab.verify_build(bundle, out, args.drm)
     (out / 'build.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
@@ -196,7 +197,7 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile the seven board additions')
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
-    mode.add_argument('--drm', choices=('base', 'target', 'guest'),
-                      help='isolated DRM reference, MT6789 translator or virtual DRM fixture')
+    mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
+                      help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')
     parser.add_argument('--gendwarfksyms', type=Path, help='path to stable gendwarfksyms executable')
     build(parser.parse_args())

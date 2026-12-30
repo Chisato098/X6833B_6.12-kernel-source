@@ -1,7 +1,41 @@
-# X6833B vendor_dlkm: LAYAR2 and TEST2 RAM
+# X6833B 6.12: TEST10 display trial with vendor_dlkm TEST2
 
 Target: `6.12.121-android16-7-4k-x6833b-bsp`, build ID
-`79ccd7a1bd7024a859a16a5a68693f6c9b298723`, OrangeFox TEST9, slot `_a`.
+`79ccd7a1bd7024a859a16a5a68693f6c9b298723`, slot `_a` only. TEST10 is an
+experimental `vendor_boot.img` for the existing TEST9 boot image, ROM and
+`vendor_dlkm.img` TEST2. The footer uses AVB `NONE`, as in TEST9. Local
+integrity checks do not authorize the image on a locked device. The phone
+tester saw Android's boot animation on TEST10, followed by a black screen.
+Boot completion, the lock screen, sleep/wake and recovery in this build
+remain unconfirmed. Keep a working TEST9 backup and access to fastboot.
+Do not switch slots or wipe data.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Existing `boot.img` | `6dd012c5bab2d720396d93278cb63ffef2a9d050fe3e0b297245ba23ba66065b` |
+| Original OrangeFox TEST9 `vendor_boot.img` | `e431b3cdcef11b0bf2ca5ffd4a8811f368768e58456aa923f437bb449c1e421d` |
+| [TEST10 `vendor_boot.img`](https://gofile.io/d/p6uqmG7G) (67,108,864 bytes) | `58f5b0122e2145dac403e7249e383d686aa3bfd6fe3e3cba4520363f86256b3e` |
+| TEST10 `lib/modules/mediatek-drm.ko` | `85e29cc0a61c3af264bef3bc547a87d417de221c90c759f40680f335e741b5d3` |
+| [Existing TEST2 `vendor_dlkm.img`](https://gofile.io/d/8NfbkAXk) | `784a179826bbbc0e11e5f71d221f1f307a41d1c0ceb31d0eca1418af43aea3cf` |
+
+TEST10 keeps both module paths, the platform fragment, DTB, fstab, recovery
+programs, load order and 207 other modules. Of 4,257 recovery entries, only
+`lib/modules/mediatek-drm.ko` and its line in `e3-stage.sha256` change. The
+original `ramdisk-files.sha256sum` is a historical 5.10 inventory. OrangeFox
+checks `e3-stage.sha256`. The DRM module is in the recovery fragment shared
+with the phone's recovery environment. Reverting `vendor_boot` to TEST9
+restores its original driver. The normal bootloader fragment selection and
+the installed Android userspace ABI still need confirmation on the device.
+
+In QEMU, the two Android `modprobe` builds returned the expected DRM paths.
+The extracted TEST10 stage passed all 215 checksums. All 186 early modules
+loaded; the live DRM build ID was `f9ed752c185ceffcce2b2c34841df1a0ec6375bf`
+and the runtime BTF matched the packaged object. Checking versions with
+TEST2 covered 19,534 imports across 344 modules. The full simulation loaded
+148 of 158 late modules with the same ten failures as the TEST9 baseline.
+
+## Earlier diagnostics for the original TEST9 only
+
 **Do not flash either ZIP or any extracted payload.** Preserve the working
 recovery and collect evidence before rebooting. Neither package installs an
 Android fix. Both have Indonesian instructions:
@@ -49,7 +83,23 @@ instruction sequences and files outside those limits can be missed. Read the
 preceding `abi_file` for the bitness: 168 bytes may mean a stock ARM64 layer
 request or a BSP compat request. No vendor ELF is executed by the diagnostic.
 
-## Display experiment (QEMU only)
+## Display trial and evidence
+
+The later phone console covers 245.36–270.18 seconds. Five sequences show a
+single direct-link layer on display 0, `gles invalid, disp:3, head:0, tail:0`,
+`check_disp_info fail`, and `layering_rule_start error:-14`. Init reports
+signal 11 from `vendor.hwcomposer-2-3` about 167–175 ms later each time, then
+stops SurfaceFlinger and zygote. The VCU messages reported below are absent
+in this excerpt. The log does not identify the exact ioctl size or contain a
+composer backtrace. The order of the errors alone cannot prove causality.
+
+The 5.10 rule checks the GLES upper bound only for nonempty displays. The
+legacy path now accepts both `(0,0)` and `(-1,-1)` for a zero layer count.
+It supplies `(-1,-1)` internally and preserves the caller's empty slots and
+pointers on return. Active `(0,0)` still means layer zero. The unmodified
+6.12 check remains in effect for native requests. On the first successful
+conversion, look for `[DISP] X6833B HRT: legacy bytes=...` in the kernel log.
+An unexpected request or a failed conversion gets a rate-limited diagnostic.
 
 The 5.10 `mediatek-drm.ko` has 62 ioctl descriptors and the 6.12 version has
 47. Of the 29 shared slots, five use different sizes. `drm_lab.py` resolves
@@ -69,14 +119,21 @@ It adds one versioned import, `drm_ioctl_kernel`, to apply the device and
 access checks before reading legacy pointers. The 33 stock-only commands
 remain outside the experiment. No old MML buffer is dereferenced.
 
-The guest uses the same converter with Linux DRM and virtual panel/layer
-callbacks. The eight tests run from ARM32 and ARM64 clients with guard pages,
-including permission checks, sizes, invalid input, padding, pointers and
-copyback. The separate full-load simulation substitutes only the first-stage
-`lib/modules/mediatek-drm.ko` in a temporary initramfs and checks runtime BTF.
-The kernel and TEST2 payload are unchanged. The load results match TEST2,
-including the ten late failures. Neither test exercises the physical panel,
-firmware, Android compositor or backlight. No DRM trial belongs in TEST9.
+The isolated Kbuild selects the DDK panel flags from `mediatek-bazel_defconfig`
+to preserve the `0x3700` DSI read packet. It compares the machine code for
+DSI reads, driver binding, init and cleanup with the BSP and checks both
+ioctl pointers in `mtk_drm_fops`. The existing X6833B panel module is kept.
+
+Two QEMU fixtures use ARM32 and ARM64 clients. The first runs ten guarded
+tests including permissions, invalid ranges, the phone's empty slot, panels
+and copyback. The second runs the MT6789 layering rules on a software CRTC
+with 32 TEST9 providers, synthetic resizer limits and fallback bandwidth
+bounds. The strict BSP path reproduces the rejection once per architecture.
+Ten legacy/native pairs then agree on layer results, weights (400 or 1,200)
+and sequential frame indices; all 20 frames' property blobs are released.
+The replay checks the compiled `.text` of the converter, both layering
+objects and MT6789 platform against the board build. Both fixture modules
+are excluded from the device images. Hardware scanout and MMQOS remain untested.
 
 ## VCU compatibility
 
@@ -166,21 +223,34 @@ python3 "$D/screen.py" exercise "$BOOT" "$TEST9" "$P" "$P/stage" "$TEST1_IMAGE" 
 python3 "$D/screen.py" publish "$P/screen.log" "$P/X6833B-LAYAR2.zip"
 ```
 
-For the separate display lab, `$STOCK_DRM` points to the original 5.10
+For the separate display build, `$STOCK_DRM` points to the original 5.10
 `mediatek-drm.ko` from vendor_boot. Use the same TEST9 inputs as above:
 
 ```sh
 python3 "$D/drm_lab.py" "$STOCK_DRM" "$P/stage/vendor_boot/lib/modules/mediatek-drm.ko"
-for variant in base target guest; do
+for variant in base target guest replay; do
     python3 "$D/build.py" "$GKI" "$P/baseline" "$P/drm-$variant" --llvm "$LLVM/bin" \
         --tools "$TOOLS" --gendwarfksyms "$DWARF" --drm "$variant"
 done
 python3 "$D/drm_guest.py" "$P" "$P/baseline" "$P/drm-target" "$P/drm-guest" \
     "$P/virt" "$LLVM/bin" "$BUSYBOX" "$P/drm-ioctls.log"
+python3 "$D/drm_guest.py" "$P" "$P/baseline" "$P/drm-target" "$P/drm-replay" \
+    "$P/virt" "$LLVM/bin" "$BUSYBOX" "$P/drm-hrt.log" --replay "$P/stage"
+python3 "$D/drm_image.py" "$TEST9" "$P/full" "$P/drm-target" "$LLVM/bin/llvm-strip" \
+    "$TOOLS/bin/avbtool" "$P/TEST10"
+python3 "$D/drm_boot.py" "$BOOT" "$TEST9" "$P/TEST10" "$P" "$P/stage" "$P/full" \
+    "$P/virt" "$BUSYBOX" "$P/drm-boot.log"
 python3 "$D/load.py" "$P/stage" "$P/wrapped/vendor_dlkm.img" "$P/full" "$P/virt" \
-    "$BUSYBOX" "$P/drm-load.log" --firmware "$P/tfa.bin" --drm-trial "$P/drm-target"
+    "$BUSYBOX" "$P/drm-load.log" --firmware "$P/tfa.bin" --drm-trial "$P/TEST10"
 cmp "$P/load.results.json" "$P/drm-load.results.json"
 ```
+
+`drm_image.py` emits a new `TEST10` directory with the raw image, the
+stripped module for the two-stage load test and local metadata. It never
+writes a partition. `drm_boot.py` reopens the image, checks the exact boot
+pair and TEST2 module inventory, and exercises the early load list on virt.
+Build IDs and hashes can depend on the build directory and toolchain; the
+table above identifies the tested files. A new build requires fresh checks.
 
 The packager pins the exact TEST2 image, module build IDs and the expected
 Android `modprobe -D` output. A changed build needs review before release.

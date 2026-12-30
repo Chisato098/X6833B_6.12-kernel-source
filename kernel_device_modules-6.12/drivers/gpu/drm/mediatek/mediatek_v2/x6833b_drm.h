@@ -7,7 +7,7 @@ struct drm_mtk_layering_info;
 struct file;
 struct mtk_drm_panels_info;
 
-/* Only the separate X6833B lab build links these functions. */
+/* Only the separate X6833B build links these functions. */
 long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 long mtk_drm_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 int x6833b_run_layers(struct drm_device *dev, struct drm_mtk_layering_info *info);

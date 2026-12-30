@@ -130,6 +130,59 @@ static int layers(int fd)
 	return 0;
 }
 
+/* HRT D0/M1/LN1/G(-1,-1), unused slot 3 was zero in all five phone failures. */
+static void boot_frame(int fd)
+{
+	struct request *req = guarded(sizeof(*req));
+	struct layer *l = guarded(sizeof(*l));
+	struct layer *unused = l + 1;
+
+	req->mode[0] = 1;
+	req->count[0] = 1;
+	req->layers[0] = l;
+	/* Neither the unused slot nor the disabled MML engine owns a buffer. */
+	req->layers[3] = unused;
+	req->mml[0] = unused;
+	for (int i = 0; i < 3; i++)
+		req->head[i] = req->tail[i] = -1;
+	l->format = 0x34325258; /* DRM_FORMAT_XRGB8888 */
+	l->width = l->sw = 1080;
+	l->height = l->sh = 2460;
+	l->ext = -1;
+	req->tail[3] = 1;
+	CHECK(ioctl(fd, LAYERS, req) < 0 && errno == EINVAL);
+	req->tail[3] = -1;
+	CHECK(ioctl(fd, LAYERS, req) < 0 && errno == EINVAL);
+	req->head[3] = -1;
+	req->tail[3] = 0;
+	CHECK(ioctl(fd, LAYERS, req) < 0 && errno == EINVAL);
+	req->head[3] = 0;
+	req->weight = 400;
+	CHECK(ioctl(fd, LAYERS, req) < 0 && errno == EINVAL);
+	req->weight = 0;
+	req->index = 1;
+	CHECK(ioctl(fd, LAYERS, req) < 0 && errno == EINVAL);
+	req->index = 0;
+	req->head[0] = 0;
+	req->tail[0] = 1;
+	CHECK(ioctl(fd, LAYERS, req) < 0 && errno == EINVAL);
+	for (int i = 0; i < 2; i++) {
+		/* Also exercise active GLES layer zero, which is a real range. */
+		req->head[0] = req->tail[0] = i - 1;
+		req->list = i;
+		req->weight = req->index = req->hrt_num = 0;
+		l->ovl = 99;
+		CHECK(ioctl(fd, LAYERS, req) == 0);
+		CHECK(req->index == i + 1 && req->weight == 400 && !l->ovl);
+		CHECK(req->head[0] == i - 1 && req->tail[0] == i - 1);
+		CHECK(req->layers[0] == l && req->mml[0] == unused);
+		CHECK(!req->count[3] && req->layers[3] == unused);
+		CHECK(!req->head[3] && !req->tail[3]);
+		CHECK(req->head[1] == -1 && req->tail[1] == -1);
+	}
+	printf("DRM_PASS:bits=%d boot-frame\n", BITS);
+}
+
 static int panel_info(int fd, int render)
 {
 	struct panels *p = guarded(sizeof(*p));
@@ -198,14 +251,125 @@ static int permissions(int master)
 	return 0;
 }
 
-int main(void)
+/* The replay node also exposes the actual 6.12 layering callback. Compare
+ * identical frames on both ABIs, including the ambiguous 168-byte command.
+ */
+struct bsp_layer {
+	uint32_t prefix[14];
+	uint64_t alloc_id;
+	uint8_t compress, secure;
+};
+
+struct bsp_request {
+	struct bsp_layer *layers[4];
+	int mode[4], mode_idx[4], count[4], head[4], tail[4];
+	uint32_t caps[4], frame[4];
+	int hrt_num;
+	uint32_t display, list;
+	int res;
+	uint32_t weight, index;
+	void *mml[4];
+#if __SIZEOF_POINTER__ == 8
+	uint8_t extra[168];
+#endif
+};
+
+_Static_assert(sizeof(struct bsp_layer) == 72, "BSP layer");
+_Static_assert(sizeof(struct bsp_request) == (BITS == 64 ? 368 : 168), "BSP request");
+
+static void replay(int fd)
+{
+	unsigned int cmd = BITS == 64 ? 0xc1706445 : 0xc0a86445;
+	unsigned int index = BITS == 64 ? 10 : 0;
+	/* The BSP checks the incoming overlay before reassigning it. Use a
+	 * valid ID outside the expected range of this one/three-layer fixture.
+	 */
+	const uint32_t initial_ovl = 4;
+
+	for (int iter = 0; iter < 5; iter++) {
+		struct request *old = guarded(sizeof(*old));
+		struct bsp_request *bsp = guarded(sizeof(*bsp));
+		int n = iter == 4 ? 3 : 1;
+
+		old->layers[0] = guarded(n * sizeof(struct layer));
+		bsp->layers[0] = guarded(n * sizeof(struct bsp_layer));
+		bsp->mml[0] = guarded(n * 360);
+		old->mml[0] = guarded(n * 288);
+		old->mode[0] = bsp->mode[0] = 1;
+		old->count[0] = bsp->count[0] = n;
+		old->list = bsp->list = iter & 1;
+		for (int i = 0; i < 3; i++) {
+			old->head[i] = old->tail[i] = -1;
+			bsp->head[i] = bsp->tail[i] = -1;
+		}
+		if (iter == 3) {
+			old->head[0] = old->tail[0] = 0;
+			bsp->head[0] = bsp->tail[0] = 0;
+		}
+		for (int j = 0; j < n; j++) {
+			struct layer *l = &old->layers[0][j];
+			struct bsp_layer *b = &bsp->layers[0][j];
+
+			l->ovl = initial_ovl;
+			l->format = 0x34325258;
+			l->width = l->sw = 1080;
+			l->height = l->sh = 2460;
+			l->ext = -1;
+			l->compress = b->compress = iter == 2;
+			memcpy(b->prefix, l, sizeof(b->prefix));
+		}
+		if (!iter) {
+			/* Reproduce the phone error on the strict BSP path. Its
+			 * wrapper logs -EFAULT but returns 0 without assigning HRT.
+			 */
+			CHECK(!ioctl(fd, cmd, bsp) && !bsp->index && !bsp->weight);
+			CHECK(bsp->layers[0][0].prefix[0] == initial_ovl);
+			old->mode_idx[0] = 1;
+			CHECK(ioctl(fd, LAYERS, old) < 0 && errno == EINVAL);
+			old->mode_idx[0] = 0;
+			old->display = 3;
+			CHECK(ioctl(fd, LAYERS, old) < 0 && errno == EINVAL);
+			old->display = 0;
+		}
+		bsp->head[3] = bsp->tail[3] = -1;
+		CHECK(!ioctl(fd, LAYERS, old));
+		CHECK(!ioctl(fd, cmd, bsp));
+		printf("HRT_PAIR:bits=%d case=%d layers=%d indices=%u,%u weights=%u,%u\n",
+		       BITS, iter, n, old->index, bsp->index, old->weight, bsp->weight);
+		CHECK(old->index == index + 1 && bsp->index == index + 2);
+		index += 2;
+		CHECK(old->weight == n * 400 && old->weight == bsp->weight);
+		CHECK(old->hrt_num == bsp->hrt_num);
+		CHECK(!old->head[3] && !old->tail[3]);
+		CHECK(bsp->head[3] == -1 && bsp->tail[3] == -1);
+		CHECK(old->head[0] == bsp->head[0] && old->tail[0] == bsp->tail[0]);
+		for (int j = 0; j < n; j++) {
+			struct layer *l = &old->layers[0][j];
+			struct bsp_layer *b = &bsp->layers[0][j];
+
+			CHECK(l->ovl == j && !memcmp(l, b->prefix, sizeof(b->prefix)));
+			CHECK(l->compress == b->compress && l->secure == b->secure);
+		}
+	}
+	printf("HRT_MATCH:bits=%d\n", BITS);
+}
+
+int main(int argc, char **argv)
 {
 	int fd = open("/dev/card0", O_RDWR);
-	int render = open("/dev/renderD128", O_RDWR);
+	int render;
 
-	CHECK(fd >= 0 && render >= 0);
+	CHECK(fd >= 0);
+	if (argc == 2 && !strcmp(argv[1], "replay")) {
+		replay(fd);
+		CHECK(!close(fd));
+		return 0;
+	}
+	render = open("/dev/renderD128", O_RDWR);
+	CHECK(render >= 0);
 	CHECK(!permissions(fd));
 	CHECK(!layers(fd));
+	boot_frame(fd);
 	CHECK(!panel_info(fd, render));
 	CHECK(!unchanged(fd));
 	CHECK(!close(render) && !close(fd));

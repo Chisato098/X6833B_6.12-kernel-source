@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* QEMU only: run the MT6789 layering rules on a software CRTC, without MMIO. */
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <drm/drm_device.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_file.h>
+#include <drm/drm_ioctl.h>
+#include <drm/drm_property.h>
+#include "mtk_drm_drv.h"
+#include "mtk_layering_rule.h"
+#include "platform/mtk_drm_6789.h"
+#include "x6833b_drm.h"
+
+static struct platform_device *pdev;
+static struct drm_device *display;
+static struct mtk_drm_private board;
+static struct mtk_drm_crtc primary;
+static struct mtk_crtc_state state;
+static struct mtk_drm_helper options[MTK_DRM_OPT_NUM];
+static struct drm_display_mode mode = {
+	.hdisplay = 1080, .vdisplay = 2460, .htotal = 1200, .vtotal = 2500, .clock = 180000,
+};
+
+/* The only hardware queries for this fixture are the MT6789 resizer limits.
+ * Use the driver's fallback HRT bound (MMQOS off) and no MML or DSI engine.
+ */
+static int limits(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+		  enum mtk_ddp_io_cmd cmd, void *params)
+{
+	switch (cmd) {
+	case OVL_GET_SELFLOOP_SUPPORT:
+		return 0;
+	case RSZ_GET_TILE_LENGTH:
+		*(unsigned int *)params = 1200;
+		return 0;
+	case RSZ_GET_IN_MAX_HEIGHT:
+		*(unsigned int *)params = 4096;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct mtk_ddp_comp_funcs funcs = { .io_cmd = limits };
+static struct mtk_ddp_comp ovl = { .id = DDP_COMPONENT_OVL0_2L, .funcs = &funcs };
+static struct mtk_ddp_comp rsz = { .id = DDP_COMPONENT_RSZ0, .funcs = &funcs };
+
+/* Consume both the lookup reference and the reference held for scanout. */
+static bool consume_blob(unsigned int id, size_t size)
+{
+	struct drm_property_blob *blob = drm_property_lookup_blob(display, id);
+	bool ok;
+
+	if (!blob)
+		return false;
+	ok = blob->length == size;
+	drm_property_blob_put(blob);
+	drm_property_blob_put(blob);
+	return ok;
+}
+
+static void check_frames(void)
+{
+	struct mtk_drm_lyeblob_ids *frame, *next;
+	unsigned int count = 0;
+	bool ok = list_empty(&board.lyeblob_head);
+
+	list_for_each_entry_safe(frame, next, &primary.lyeblob_head, list) {
+		unsigned int planes = 0;
+
+		count++;
+		ok &= frame->lye_idx == count && frame->ref_cnt == 1 &&
+			frame->ref_cnt_mask == 1 && frame->hrt_valid && frame->frame_weight;
+		ok &= consume_blob(frame->ddp_blob_id, sizeof(struct mtk_lye_ddp_state));
+		for (int i = 0; i < MAX_CRTC; i++) {
+			for (int j = 0; j < OVL_LAYER_NR; j++) {
+				int id = frame->lye_plane_blob_id[i][j];
+
+				if (!id)
+					continue;
+				planes++;
+				ok &= i == 0;
+				ok &= consume_blob(id, sizeof(struct mtk_plane_comp_state));
+			}
+		}
+		ok &= planes > 0;
+		list_del(&frame->list);
+		kfree(frame);
+	}
+	ok &= list_empty(&display->mode_config.property_blob_list);
+	pr_notice("HRT_BLOBS:frames=%u verified=%d\n", count, ok);
+}
+
+static const struct drm_ioctl_desc requests[] = {
+	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE, mtk_layering_rule_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+};
+
+static const struct file_operations fops = {
+	.owner = THIS_MODULE,
+	.fop_flags = FOP_UNSIGNED_OFFSET,
+	.open = drm_open,
+	.release = drm_release,
+	.unlocked_ioctl = x6833b_drm_ioctl,
+	.compat_ioctl = x6833b_drm_ioctl,
+};
+
+static const struct drm_driver driver = {
+	.name = "x6833b-hrt",
+	.desc = "X6833B MT6789 software layering test",
+	.major = 1,
+	.fops = &fops,
+	.ioctls = requests,
+	.num_ioctls = ARRAY_SIZE(requests),
+};
+
+static int __init start_replay(void)
+{
+	const char *model;
+	int ret;
+
+	if (of_property_read_string(of_root, "model", &model) || strcmp(model, "linux,dummy-virt") ||
+	    !of_device_is_compatible(of_root, "linux,dummy-virt"))
+		return -ENODEV;
+	pdev = platform_device_register_simple("x6833b-hrt", -1, NULL, 0);
+	if (IS_ERR(pdev))
+		return PTR_ERR(pdev);
+	display = drm_dev_alloc(&driver, &pdev->dev);
+	if (IS_ERR(display)) {
+		ret = PTR_ERR(display);
+		goto fail;
+	}
+	ret = drmm_mode_config_init(display);
+	if (ret)
+		goto put;
+	/* No KMS operations are exposed. The rules enumerate this one CRTC. */
+	display->dev_private = &board;
+	board.data = &mt6789_mmsys_driver_data;
+	board.drm = display;
+	board.crtc[0] = &primary.base;
+	board.ddp_comp[ovl.id] = &ovl;
+	board.ddp_comp[rsz.id] = &rsz;
+	board.helper_opt = options;
+	options[MTK_DRM_OPT_SPHRT].val = 1;
+	options[MTK_DRM_OPT_OVL_EXT_LAYER].val = 1;
+	options[MTK_DRM_OPT_CLEAR_LAYER].val = 1;
+	options[MTK_DRM_OPT_RPO].val = 1;
+	mutex_init(&board.lyeblob_list_mutex);
+	mutex_init(&board.commit.lock);
+	INIT_LIST_HEAD(&board.lyeblob_head);
+	primary.base.dev = display;
+	primary.base.state = &state.base;
+	state.base.crtc = &primary.base;
+	state.base.adjusted_mode = mode;
+	state.base.mode = mode;
+	primary.path_data = board.data->main_path_data;
+	primary.avail_modes_num = 1;
+	primary.avail_modes = &mode;
+	mutex_init(&primary.mml_cfg_dc_lock);
+	INIT_LIST_HEAD(&primary.lyeblob_head);
+	list_add(&primary.base.head, &display->mode_config.crtc_list);
+	mtk_layering_rule_init(display);
+	ret = drm_dev_register(display, 0);
+	if (!ret)
+		return 0;
+	list_del(&primary.base.head);
+put:
+	drm_dev_put(display);
+fail:
+	platform_device_unregister(pdev);
+	return ret;
+}
+
+static void __exit stop_replay(void)
+{
+	drm_dev_unregister(display);
+	check_frames();
+	list_del(&primary.base.head);
+	drm_dev_put(display);
+	platform_device_unregister(pdev);
+}
+
+module_init(start_replay);
+module_exit(stop_replay);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("QEMU virt only: MT6789 HRT replay");

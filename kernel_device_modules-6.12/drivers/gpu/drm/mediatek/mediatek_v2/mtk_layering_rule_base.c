@@ -5838,7 +5838,8 @@ int x6833b_run_layers(struct drm_device *dev, struct drm_mtk_layering_info *info
 	struct mtk_drm_crtc *primary;
 	int i, ret;
 
-	if (!priv || priv->data->mmsys_id != MMSYS_MT6789 || !priv->crtc[0])
+	if (!priv || !priv->data || !priv->helper_opt ||
+	    priv->data->mmsys_id != MMSYS_MT6789 || !priv->crtc[0])
 		return -ENODEV;
 	/* The X6833B stock overlay disables primary MML. No MML job or
 	 * legacy DMA buffer can be forwarded through this compatibility path.

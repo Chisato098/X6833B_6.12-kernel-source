@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* X6833B 5.10 HWC wire formats. Built only by the separate MT6789 lab target. */
+/* X6833B 5.10 HWC wire formats. Selected only in the separate MT6789 build. */
 #include <linux/compat.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -93,6 +93,12 @@ static int validate_fields(const struct old_fields *f)
 		if (n < 0 || n > LEGACY_MAX_LAYERS || f->mode[i] < 0 ||
 		    f->mode[i] >= MTK_DRM_SESSION_NUM || (n && f->mode_idx[i] < 0))
 			return -EINVAL;
+		/* HiOS leaves unused slots zeroed. Stock checks the upper
+		 * bound only for nonempty displays. Accept the two known
+		 * empty encodings without relaxing any active layer bounds.
+		 */
+		if (!n && !f->head[i] && !f->tail[i])
+			continue;
 		if (f->head[i] == -1 && f->tail[i] == -1)
 			continue;
 		if (f->head[i] < 0 || f->tail[i] < f->head[i] || f->tail[i] >= n)
@@ -159,8 +165,9 @@ static int old_layering(struct drm_device *dev, void *data, struct drm_file *fil
 		info.disp_mode[i] = f->mode[i];
 		info.disp_mode_idx[i] = f->mode_idx[i];
 		info.layer_num[i] = f->count[i];
-		info.gles_head[i] = f->head[i];
-		info.gles_tail[i] = f->tail[i];
+		/* 6.12 requires an absent GLES range for every empty slot. */
+		info.gles_head[i] = f->count[i] ? f->head[i] : -1;
+		info.gles_tail[i] = f->count[i] ? f->tail[i] : -1;
 		ret = import_layers(&info, i, input[i]);
 		if (ret)
 			goto out;
@@ -168,8 +175,10 @@ static int old_layering(struct drm_device *dev, void *data, struct drm_file *fil
 	ret = x6833b_run_layers(dev, &info);
 	if (ret)
 		goto out;
-	/* Keep the caller's pointers and counts, including the unused mml array. */
+	/* Preserve empty slots, pointers and counts, including the unused mml array. */
 	for (i = 0; i < LYE_CRTC; i++) {
+		if (!f->count[i])
+			continue;
 		f->head[i] = info.gles_head[i];
 		f->tail[i] = info.gles_tail[i];
 		for (j = 0; j < f->count[i]; j++) {
@@ -190,6 +199,9 @@ static int old_layering(struct drm_device *dev, void *data, struct drm_file *fil
 	f->hrt_idx = info.hrt_idx;
 	if (copy_to_user(req->arg, &wire, size))
 		ret = -EFAULT;
+	else
+		pr_info_once("[DISP] X6833B HRT: legacy bytes=%zu primary=%d idx=%u weight=%u\n",
+			     size, f->count[0], info.hrt_idx, info.hrt_weight);
 out:
 	for (i = 0; i < LYE_CRTC; i++) {
 		kfree(info.input_config[i]);
@@ -279,6 +291,7 @@ long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	};
 	drm_ioctl_t *fn;
 	unsigned int index;
+	long ret;
 
 	if (DRM_IOCTL_TYPE(cmd) != DRM_IOCTL_BASE)
 		return -ENOTTY;
@@ -293,8 +306,11 @@ long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		}
 		if (compat ? (cmd != OLD_CMD(LAYERING_RULE, u8[168]) &&
 			      cmd != OLD_CMD(LAYERING_RULE, u8[332])) :
-			     cmd != DRM_IOCTL_MTK_LAYERING_RULE)
+			     cmd != DRM_IOCTL_MTK_LAYERING_RULE) {
+			pr_warn_ratelimited("[DISP] X6833B HRT: unknown cmd=%#x compat=%d\n",
+					    cmd, compat);
 			return -EINVAL;
+		}
 		goto standard;
 	case DRM_COMMAND_BASE + DRM_MTK_GET_PANELS_INFO:
 		if (cmd == (compat ? OLD_CMD(GET_PANELS_INFO, struct old_panels32) :
@@ -319,7 +335,10 @@ long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	/* Preserve unplug, process owner, authentication and render-node checks.
 	 * No user pointer is accessed before drm_ioctl_kernel() grants access.
 	 */
-	return drm_ioctl_kernel(file, fn, &req, driver->ioctls[index].flags);
+	ret = drm_ioctl_kernel(file, fn, &req, driver->ioctls[index].flags);
+	if (ret && ret != -EACCES)
+		pr_warn_ratelimited("[DISP] X6833B legacy cmd=%#x status=%ld\n", cmd, ret);
+	return ret;
 
 standard:
 	return compat ? mtk_drm_compat_ioctl(file, cmd, arg) : drm_ioctl(file, cmd, arg);

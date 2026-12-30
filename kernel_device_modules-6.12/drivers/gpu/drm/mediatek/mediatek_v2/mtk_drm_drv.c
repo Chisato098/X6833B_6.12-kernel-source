@@ -9758,7 +9758,7 @@ int x6833b_read_panels(struct drm_device *dev, struct mtk_drm_panels_info *info)
 	struct mtk_drm_private *priv = dev->dev_private;
 	struct mtk_ddp_comp *dsi;
 
-	if (!priv || priv->data->mmsys_id != MMSYS_MT6789)
+	if (!priv || !priv->data || priv->data->mmsys_id != MMSYS_MT6789)
 		return -ENODEV;
 	dsi = priv->ddp_comp[DDP_COMPONENT_DSI0];
 	if (!dsi)
@@ -13735,8 +13735,10 @@ static void __exit mtk_drm_exit(void)
 	for (i = ARRAY_SIZE(mtk_drm_drivers) - 1; i >= 0; i--)
 		platform_driver_unregister(mtk_drm_drivers[i]);
 }
+#ifndef X6833B_DRM_REPLAY
 module_init(mtk_drm_init);
 module_exit(mtk_drm_exit);
+#endif
 #if IS_ENABLED(CONFIG_DRM_MEDIATEK_AUTO_YCT)
 MODULE_SOFTDEP("pre: panel-serdes-max96789");
 #endif

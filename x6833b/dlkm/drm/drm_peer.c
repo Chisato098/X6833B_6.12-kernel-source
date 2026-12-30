@@ -15,10 +15,34 @@
 static struct platform_device *pdev;
 static struct drm_device *testdev;
 
+static int boot_frame(struct drm_mtk_layering_info *info)
+{
+	struct drm_mtk_layer_config *l = info->input_config[0];
+	int gles = info->disp_list ? 0 : -1;
+
+	if (info->disp_idx || info->disp_list > 1 || info->disp_mode[0] != MTK_DRM_SESSION_DL ||
+	    info->disp_mode_idx[0] || info->hrt_num || info->hrt_weight || info->hrt_idx ||
+	    info->gles_head[0] != gles || info->gles_tail[0] != gles || !l || !info->mml_cfg[0] ||
+	    l->src_fmt != 0x34325258 || l->dst_width != 1080 || l->dst_height != 2460 ||
+	    l->ovl_id != 99 || l->buffer_alloc_id || info->mml_cfg[0]->dest_cnt)
+		return -EPROTO;
+	for (int i = 1; i < LYE_CRTC; i++) {
+		if (info->layer_num[i] || info->input_config[i] || info->mml_cfg[i] ||
+		    info->gles_head[i] != -1 || info->gles_tail[i] != -1)
+			return -EPROTO;
+	}
+	l->ovl_id = 0;
+	info->hrt_weight = 400;
+	info->hrt_idx = info->disp_list + 1;
+	return 0;
+}
+
 int x6833b_run_layers(struct drm_device *dev, struct drm_mtk_layering_info *info)
 {
 	int i, j;
 
+	if (info->layer_num[0] == 1)
+		return boot_frame(info);
 	if (info->disp_idx != 0 || info->disp_list != 9 || info->hrt_num != 37 ||
 	    info->layer_num[0] != 3 || info->layer_num[3] != 2 || info->exec_reserved_time)
 		return -EPROTO;

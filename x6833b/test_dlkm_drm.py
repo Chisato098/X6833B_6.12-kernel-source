@@ -10,36 +10,42 @@ from unittest.mock import patch
 DLKM = Path(__file__).resolve().parent / 'dlkm'
 with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import drm_guest
+    import drm_image
     import drm_lab
     import pair
 
 
 class DrmTest(unittest.TestCase):
-    def test_three_separate_builds(self):
+    def test_four_separate_builds(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             base, providers, mods = drm_lab.prepare(DLKM.parent.parent, root, 'base')
             target, other, board_mods = drm_lab.prepare(DLKM.parent.parent, root, 'target')
             guest, no_providers, peer = drm_lab.prepare(DLKM.parent.parent, root, 'guest')
+            replay, deps, hrt = drm_lab.prepare(DLKM.parent.parent, root, 'replay')
             self.assertEqual(len(providers), 26)
             self.assertEqual(providers, other)
+            self.assertEqual(providers, deps)
             self.assertEqual(mods, board_mods)
             self.assertEqual(mods, {'mediatek-drm'})
             self.assertEqual(peer, {'x6833b_drm_test'})
+            self.assertEqual(hrt, {'x6833b_hrt_test'})
             self.assertEqual(no_providers, [])
             self.assertEqual(sum(n.endswith('.c') for n in base), 81)
             self.assertEqual(target.keys() - base.keys(), {'x6833b_drm.c', 'x6833b_drm.h'})
             self.assertEqual(guest.keys() - target.keys(), {'drm_peer.c'})
+            self.assertEqual(replay.keys() - target.keys(), {'drm_replay.c'})
+            self.assertTrue(target.items() <= replay.items())
             for key in target.keys() & guest.keys():
                 self.assertEqual(target[key], guest[key])
-            self.assertTrue(all(p.is_file() for p in (target | guest).values()))
+            self.assertTrue(all(p.is_file() for p in (replay | guest).values()))
 
     def test_no_drm_lab_build_can_extend_test9(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             (root / 'pair.json').write_text('{}')
-            for report in [{'drm': v} for v in ('base', 'target', 'guest')] + [
-                    {'modules': {'x6833b_drm_test.ko': 'changed'}}]:
+            for report in [{'drm': v} for v in ('base', 'target', 'guest', 'replay')] + [
+                    {'modules': {n: 'changed'}} for n in (drm_lab.PEER, drm_lab.REPLAY)]:
                 (root / 'build.json').write_text(json.dumps(report))
                 with self.subTest(report=report), self.assertRaisesRegex(ValueError, 'DRM lab builds'):
                     pair.extend(root, root, root / 'out')
@@ -49,12 +55,63 @@ class DrmTest(unittest.TestCase):
         btf = 'a' * 64
         good = btf + '  /sys/kernel/btf/x6833b_drm_test\n'
         for bits, layer, panel in [(32, 136, 20), (64, 168, 32)]:
-            for case in ('permissions', f'layers={layer}', f'panels={panel}', 'prefix-and-dispatch'):
+            for case in ('permissions', f'layers={layer}', 'boot-frame', f'panels={panel}', 'prefix-and-dispatch'):
                 good += f'DRM_PASS:bits={bits} {case}\n'
         good += 'DRM_UNLOADED\n'
         drm_guest.validate(good, btf)
         for bad in (good * 2, good.replace('DRM_UNLOADED', ''), good.replace('bits=32', 'bits=64'),
                     good.replace('layers=136', 'layers=168'), good.replace(btf, 'b' * 64),
+                    good.replace('boot-frame', 'skipped'),
                     good + 'Unknown symbol', good + 'DRM_FAIL:line=19', good + 'X6833B-LAB-FAIL'):
             with self.assertRaises(ValueError):
                 drm_guest.validate(bad, btf)
+
+    def test_hrt_replay_requires_two_controls_and_matching_frames(self):
+        btf = 'b' * 64
+        good = btf + '  /sys/kernel/btf/x6833b_hrt_test\n'
+        index = 1
+        for bits in (32, 64):
+            good += ('gles invalid, disp:3, head:0, tail:0\ncheck_disp_info fail\n'
+                     'layering_rule_start error:-14\n')
+            for case in range(5):
+                n = 3 if case == 4 else 1
+                good += (f'HRT_PAIR:bits={bits} case={case} layers={n} indices={index},{index+1} '
+                         f'weights={n*400},{n*400}\n')
+                index += 2
+            good += f'HRT_MATCH:bits={bits}\n'
+        good += 'HRT_BLOBS:frames=20 verified=1\nHRT_UNLOADED\n'
+        drm_guest.validate_replay(good, btf)
+        for key, value in [('bits=64', 'bits=32'), ('case=3', 'case=0'), ('indices=5,6', 'indices=0,0'),
+                           ('400,400', '400,0'), ('1200,1200', '400,400'), ('error:-14', 'error:-22'),
+                           ('disp:3', 'disp:2'), ('frames=20', 'frames=19'), ('verified=1', 'verified=0'),
+                           ('HRT_UNLOADED', ''), (btf, 'c' * 64), ('HRT_MATCH', 'Inv ovl:99\nHRT_MATCH')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                drm_guest.validate_replay(good.replace(key, value, 1), btf)
+
+    def test_image_replaces_only_board_driver_and_its_checksum(self):
+        key, sums = drm_image.MODULE, drm_image.SUMS
+        old, new = b'original', b'new board driver'
+
+        def entry(name, data):
+            hdr = pair.REPACK['add_header'](name, 123)
+            return hdr[:54] + f'{len(data):08x}'.encode() + hdr[62:], data
+
+        row = (pair.sha(old) + '  /' + key + '\n').encode()
+        keep = b'c' * 64 + b'  /lib/modules/other.ko\n'
+        original = {key: entry(key, old), sums: entry(sums, row + keep), 'fox-stage': entry('fox-stage', b'keep')}
+        with patch.object(drm_image, 'TEST9', pair.sha(old)):
+            result = drm_image.update(original, new)
+            self.assertEqual(list(result), list(original))
+            self.assertEqual(result['fox-stage'], original['fox-stage'])
+            self.assertEqual(original[key][1], old)
+            self.assertEqual(result[key], entry(key, new))
+            expected = (pair.sha(new) + '  /' + key + '\n').encode()
+            self.assertEqual(result[sums], entry(sums, expected + keep))
+            for invalid in (keep, row * 2, b'x' + row, row + keep.replace(b'other.ko', b'mediatek-drm.ko')):
+                with self.assertRaises(ValueError):
+                    drm_image.update(original | {sums: entry(sums, invalid)}, new)
+            for invalid in (old, b''):
+                with self.assertRaises(ValueError):
+                    drm_image.update(original, invalid)
+            with self.assertRaises(ValueError):
+                drm_image.update(result, b'another build')
