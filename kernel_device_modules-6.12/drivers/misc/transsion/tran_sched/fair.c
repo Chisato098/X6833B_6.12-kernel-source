@@ -32,7 +32,7 @@ static DEFINE_SPINLOCK(state_lock);
 static DEFINE_MUTEX(control_lock);
 static struct pid *key_pids[TRAN_SCHED_KEYS];
 /* launcher UI/render and SurfaceFlinger/RenderEngine, respectively. */
-static struct task_struct *roles[TRAN_SCHED_KEYS];
+static struct pid *roles[TRAN_SCHED_KEYS];
 static struct proc_dir_entry *sched_dir;
 
 struct tran_sched_lease {
@@ -51,18 +51,36 @@ static bool launcher_comm(const char *comm)
 	       !strcmp(comm, "auncher.upgrade");
 }
 
-static void replace_role(unsigned int index, struct task_struct *p)
+static void replace_roles(unsigned int index, struct task_struct *leader,
+			  struct task_struct *render)
 {
-	struct task_struct *old;
+	struct pid *old_leader, *old_render;
 	unsigned long flags;
 
-	get_task_struct(p);
 	spin_lock_irqsave(&state_lock, flags);
-	old = roles[index];
-	roles[index] = p;
+	old_leader = roles[index];
+	old_render = roles[index + 1];
+	roles[index] = get_pid(task_pid(leader));
+	roles[index + 1] = get_pid(task_pid(render));
 	spin_unlock_irqrestore(&state_lock, flags);
-	if (old)
-		put_task_struct(old);
+	put_pid(old_leader);
+	put_pid(old_render);
+}
+
+/* try_to_wake_up holds pi_lock with interrupts disabled. task_lock() in
+ * get_task_comm() is unsafe here. Take only a hint and check both names
+ * again in the sleepable scene writer before changing a scheduling policy.
+ */
+static void wake_comm(char *comm, struct task_struct *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < TASK_COMM_LEN - 1; i++) {
+		comm[i] = READ_ONCE(p->comm[i]);
+		if (!comm[i])
+			break;
+	}
+	comm[i] = '\0';
 }
 
 void tran_animation_key_task(struct task_struct *p)
@@ -72,21 +90,20 @@ void tran_animation_key_task(struct task_struct *p)
 
 	if (!p || p->flags & PF_KTHREAD)
 		return;
-	get_task_comm(comm, p);
+	wake_comm(comm, p);
+	if (strcmp(comm, "RenderThread") && strcmp(comm, "RenderEngine"))
+		return;
 	/* Thread-group identity, not an unlocked legacy children/sibling walk.
 	 * Discover each render thread when it actually wakes; retain references
 	 * instead of reusing bare numeric PIDs after task exit.
 	 */
 	rcu_read_lock();
 	leader = READ_ONCE(p->group_leader);
-	get_task_comm(group, leader);
-	if (!strcmp(comm, "RenderThread") && launcher_comm(group)) {
-		replace_role(0, leader);
-		replace_role(1, p);
-	} else if (!strcmp(comm, "RenderEngine") && !strcmp(group, "surfaceflinger")) {
-		replace_role(2, leader);
-		replace_role(3, p);
-	}
+	wake_comm(group, leader);
+	if (!strcmp(comm, "RenderThread") && launcher_comm(group))
+		replace_roles(0, leader, p);
+	else if (!strcmp(comm, "RenderEngine") && !strcmp(group, "surfaceflinger"))
+		replace_roles(2, leader, p);
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL(tran_animation_key_task);
@@ -107,7 +124,7 @@ int is_animation_key_task(struct task_struct *p)
 		return 0;
 	spin_lock_irqsave(&state_lock, flags);
 	for (i = 0; i < ARRAY_SIZE(roles); i++)
-		if (roles[i] == p) {
+		if (roles[i] && roles[i] == task_pid(p)) {
 			found = 1;
 			break;
 		}
@@ -253,6 +270,21 @@ static int restore_leases(void)
 	return first;
 }
 
+static bool valid_pair(struct task_struct *leader, struct task_struct *render,
+		       bool launcher)
+{
+	char group[TASK_COMM_LEN], comm[TASK_COMM_LEN];
+
+	if (!leader || !render || !pid_alive(leader) || !pid_alive(render) ||
+	    READ_ONCE(render->group_leader) != leader)
+		return false;
+	get_task_comm(group, leader);
+	get_task_comm(comm, render);
+	if (launcher)
+		return launcher_comm(group) && !strcmp(comm, "RenderThread");
+	return !strcmp(group, "surfaceflinger") && !strcmp(comm, "RenderEngine");
+}
+
 static int apply_leases(void)
 {
 	struct task_struct *tasks[TRAN_SCHED_KEYS] = { 0 };
@@ -264,12 +296,18 @@ static int apply_leases(void)
 	if (ret)
 		return ret;
 	spin_lock_irqsave(&state_lock, flags);
-	for (i = 0; i < ARRAY_SIZE(tasks); i++) {
-		tasks[i] = roles[i];
-		if (tasks[i])
-			get_task_struct(tasks[i]);
-	}
+	for (i = 0; i < ARRAY_SIZE(tasks); i++)
+		tasks[i] = get_pid_task(roles[i], PIDTYPE_PID);
 	spin_unlock_irqrestore(&state_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(tasks); i += 2) {
+		if (valid_pair(tasks[i], tasks[i + 1], !i))
+			continue;
+		if (tasks[i])
+			put_task_struct(tasks[i]);
+		if (tasks[i + 1])
+			put_task_struct(tasks[i + 1]);
+		tasks[i] = tasks[i + 1] = NULL;
+	}
 	cpus_read_lock();
 	for (i = 0; i < ARRAY_SIZE(tasks); i++) {
 		struct task_struct *p = tasks[i];
