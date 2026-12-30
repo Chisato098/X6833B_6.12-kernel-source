@@ -1,7 +1,7 @@
-# X6833B 6.12: TEST10 display trial with vendor_dlkm TEST2
+# X6833B 6.12: TEST11 display trial with vendor_dlkm TEST2
 
 Target: `6.12.121-android16-7-4k-x6833b-bsp`, build ID
-`79ccd7a1bd7024a859a16a5a68693f6c9b298723`, slot `_a` only. TEST10 is an
+`79ccd7a1bd7024a859a16a5a68693f6c9b298723`, slot `_a` only. TEST11 is an
 experimental `vendor_boot.img` for the existing TEST9 boot image, ROM and
 `vendor_dlkm.img` TEST2. The footer uses AVB `NONE`, as in TEST9. Local
 integrity checks do not authorize the image on a locked device. The phone
@@ -15,8 +15,32 @@ Do not switch slots or wipe data.
 | Existing `boot.img` | `6dd012c5bab2d720396d93278cb63ffef2a9d050fe3e0b297245ba23ba66065b` |
 | Original OrangeFox TEST9 `vendor_boot.img` | `e431b3cdcef11b0bf2ca5ffd4a8811f368768e58456aa923f437bb449c1e421d` |
 | [TEST10 `vendor_boot.img`](https://gofile.io/d/p6uqmG7G) (67,108,864 bytes) | `58f5b0122e2145dac403e7249e383d686aa3bfd6fe3e3cba4520363f86256b3e` |
+| [TEST11 `vendor_boot.img`](https://gofile.io/d/1QopYp28) (67,108,864 bytes) | `5bf4600d49fe3277a921e92432b5ebf0dee108077036b37c1f5ef776ce3a5960` |
 | TEST10 `lib/modules/mediatek-drm.ko` | `85e29cc0a61c3af264bef3bc547a87d417de221c90c759f40680f335e741b5d3` |
 | [Existing TEST2 `vendor_dlkm.img`](https://gofile.io/d/8NfbkAXk) | `784a179826bbbc0e11e5f71d221f1f307a41d1c0ceb31d0eca1418af43aea3cf` |
+
+TEST11 restores the V908 `/soc/mtk_leds` path and its DT symbol. Applying the
+stock overlay changes only the same two characters in the merged tree. A
+reference V898 policy labels the resulting `brightness` path for the light
+HAL. The policy on the installed ROM and the cause of the black screen are
+still unknown. All 4,257 original TEST10 recovery entries, including 208
+modules and the load lists, are byte-identical. The sole addition is `/cek11`.
+
+To isolate this change, keep TEST2 and the existing boot image. Only replace
+`vendor_boot_a` after confirming slot A and a working recovery path. Keep the
+previous vendor_boot for rollback. If the screen goes dark, check for a faint
+image under a flashlight, and try one power-button sleep/wake cycle. In the
+TEST11 OrangeFox terminal, `sh /cek11` prints a short Indonesian report. It
+does not mount, save or upload anything. Missing previous logs and unmounted
+partitions are allowed; the recovery brightness belongs to the current boot.
+Dropbox and tombstone ages may refer to older boots.
+
+The diskless TEST11 run exercised both Android module resolvers, all 215
+checksums and all 186 early loads. With the merged LED node, RAM registers
+and 65 MHz fixed clocks, eight brightness requests including off, minimum
+and maximum gave identical PWM states on TEST10 and TEST11. The guest also
+checked `/cek11` using OrangeFox binaries with missing and synthetic records.
+The two-stage results below were unchanged. QEMU has no physical panel.
 
 TEST10 keeps both module paths, the platform fragment, DTB, fstab, recovery
 programs, load order and 207 other modules. Of 4,257 recovery entries, only
@@ -129,10 +153,11 @@ tests including permissions, invalid ranges, the phone's empty slot, panels
 and copyback. The second runs the MT6789 layering rules on a software CRTC
 with 32 TEST9 providers, synthetic resizer limits and fallback bandwidth
 bounds. The strict BSP path reproduces the rejection once per architecture.
-Ten legacy/native pairs then agree on layer results, weights (400 or 1,200)
-and sequential frame indices; all 20 frames' property blobs are released.
-The replay checks the compiled `.text` of the converter, both layering
-objects and MT6789 platform against the board build. Both fixture modules
+Twenty-four legacy/native pairs agree on layer results, weights and sequential
+frame indices for 1–20 layers; all 48 frames' property blobs are released.
+The replay compares the NT36672E timing tables with `panel-x6833b.ko`, tests
+all nine 120/90/60 Hz mode decisions and checks the compiled `.text` of the
+converter, DSI, both layering objects and MT6789 platform against the board build. Both fixture modules
 are excluded from the device images. Hardware scanout and MMQOS remain untested.
 
 ## VCU compatibility
@@ -243,7 +268,16 @@ python3 "$D/drm_boot.py" "$BOOT" "$TEST9" "$P/TEST10" "$P" "$P/stage" "$P/full" 
 python3 "$D/load.py" "$P/stage" "$P/wrapped/vendor_dlkm.img" "$P/full" "$P/virt" \
     "$BUSYBOX" "$P/drm-load.log" --firmware "$P/tfa.bin" --drm-trial "$P/TEST10"
 cmp "$P/load.results.json" "$P/drm-load.results.json"
+python3 "$D/backlight.py" "$P/TEST10/vendor_boot.img" "$STOCK_DTBO_0" \
+    "$TOOLS/bin/avbtool" "$P/TEST11"
+python3 "$D/drm_boot.py" "$BOOT" "$TEST9" "$P/TEST10" "$P" "$P/stage" "$P/full" \
+    "$P/virt" "$BUSYBOX" "$P/boot11.log" --test11 "$P/TEST11/vendor_boot.img" "$STOCK_DTBO_0"
 ```
+
+`$STOCK_DTBO_0` is the raw V908 overlay, SHA-256
+`d31db27f1dd174a39f728951bd7777658fc598f4b60275592196598fb98c63c3`.
+The TEST11 builder requires the exact published TEST10 input. Repeated builds
+used LZ4 1.9.3 and DTC 1.6.1 with Android avbtool 1.3.0.
 
 `drm_image.py` emits a new `TEST10` directory with the raw image, the
 stripped module for the two-stage load test and local metadata. It never
