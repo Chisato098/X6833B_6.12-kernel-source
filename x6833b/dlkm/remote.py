@@ -1,10 +1,30 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """SCP remote side of three RAM register windows on diskless QEMU virt."""
 from contextlib import ExitStack
+import ctypes
 import mmap
 import os
 import struct
+import sys
 import threading
+
+
+# struct.pack_into can clear the destination before filling it. A CPU polling
+# INFRA SET must never observe that intermediate zero. Use one aligned access
+# for the flag and order the associated payload before mailbox acknowledgment.
+_atomic = ctypes.CDLL('libatomic.so.1')
+_load = _atomic.__atomic_load_4
+_load.argtypes = (ctypes.c_void_p, ctypes.c_int)
+_load.restype = ctypes.c_uint32
+_store = _atomic.__atomic_store_4
+_store.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int)
+_store.restype = None
+
+
+def register(window, offset):
+    if offset % 4 or sys.byteorder != 'little':
+        raise ValueError('expected aligned LE register')
+    return ctypes.addressof(ctypes.c_uint32.from_buffer(window, offset))
 
 
 class Remote:
@@ -20,6 +40,7 @@ class Remote:
         self.locks = []
         self.vow = []
         self.logger = []
+        self.shutdown = []
         self.errors = []
 
     def __enter__(self):
@@ -30,6 +51,9 @@ class Remote:
             self.infra, self.voice, self.log = [stack.enter_context(
                 mmap.mmap(fd, 4096, offset=address - 0x40000000))
                 for address in (0x700e0000, 0x722fb000, 0x722fe000)]
+            self.awake = register(self.infra, 0xb14)
+            self.control = register(self.log, 0x100)
+            self.voice_irq = register(self.voice, 0x100)
             thread = threading.Thread(target=self.run, name='virt-SCP')
             thread.start()
             stack.callback(thread.join)
@@ -50,29 +74,36 @@ class Remote:
             self.errors.append(str(error))
 
     def service(self):
-        value = struct.unpack_from('<I', self.infra, 0xb14)[0]
+        value = _load(self.awake, 2)  # __ATOMIC_ACQUIRE
         if value in (0xa1, 0xa2):
             self.locks.append(value)
-            struct.pack_into('<I', self.infra, 0xb14, 0xa0)
-        if struct.unpack_from('<I', self.log, 0x100)[0] == (1 << 3):
+            _store(self.awake, 0xa0, 3)  # __ATOMIC_RELEASE
+        control = _load(self.control, 2)
+        if control == (1 << 3):
             self.logger.append(struct.unpack_from('<3I', self.log, 24))
-            struct.pack_into('<I', self.log, 0x100, 0)
-        if struct.unpack_from('<I', self.voice, 0x100)[0] == 1:
+            _store(self.control, 0, 3)
+        elif control == (1 << 6):
+            self.shutdown.append(struct.unpack_from('<2I', self.log, 48))
+            _store(self.control, 0, 3)
+        if _load(self.voice_irq, 2) == 1:
             head, length, *payload = struct.unpack_from('<11I', self.voice, 0)
             if head & 0xffffff00 != 0x98000000 or length > 9 or any(payload[length:]):
                 raise ValueError('invalid voice command or trailing data')
             self.vow.append((head & 255, *payload[:length]))
-            struct.pack_into('<I', self.voice, 0x100, 0)
+            _store(self.voice_irq, 0, 3)
 
     def verify(self, full):
         if not self.locks or len(self.locks) % 2 or self.locks != [0xa1, 0xa2] * (len(self.locks) // 2):
             raise ValueError(f'bad awake handshake: {self.locks[:32]}')
         if self.logger != [(0x4c4f4701, 0x733ca700, 0x180000)]:
             raise ValueError(f'bad SCP logger initialization: {self.logger}')
+        if self.shutdown != [(5, 0x53435001)]:
+            raise ValueError(f'bad SCP shutdown: {self.shutdown}')
         # ver02: capability queries, VOW and barge-in regions, pre-learn,
         # empty custom model, delay, payload reporting and two 0 dB gains.
         commands = [(22,), (23,), (24,), (3, 0x73200000, 0xca700, 0x7374a700, 0xa000),
                     (5, 1, 1), (28, 0), (5, 12, 0), (5, 13, 0), (5, 14, 16 * 65)]
         if self.vow != (commands if full else []):
             raise ValueError(f'unexpected voice initialization: {self.vow}')
-        return {'awake_pairs': len(self.locks) // 2, 'logger': len(self.logger), 'voice': len(self.vow)}
+        return {'awake_pairs': len(self.locks) // 2, 'logger': len(self.logger), 'voice': len(self.vow),
+                'shutdown': len(self.shutdown)}
