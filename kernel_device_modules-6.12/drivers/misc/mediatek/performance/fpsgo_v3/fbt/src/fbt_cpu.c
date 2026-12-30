@@ -3089,6 +3089,10 @@ static unsigned int fbt_enhance_floor(unsigned int blc_wt, int level, int enh)
 	return blc_wt;
 }
 
+#ifdef X6833B_PERF
+#include "x6833b_fbt.h"
+#endif
+
 unsigned int fbt_get_new_base_blc(struct cpu_ctrl_data *pld,
 				int floor, int enhance, int enhance_opp, int headroom)
 {
@@ -5212,6 +5216,10 @@ static int fbt_boost_policy(
 		rl_l2q_enable, rl_l2q_exp_ns, l2q_ns, is_logic_head_alive,
 		&t2);
 
+#ifdef X6833B_PERF
+	if (!thread_info->bypass_closed_loop)
+		t2 = frame_budget(t2, ts, vsync_time, vsync_period, cooler_on);
+#endif
 	boost_info->last_target_time_ns = t2;
 	if (!fps_margin) {
 		if (fpsgo_set_last_target_t_fp)
@@ -5285,6 +5293,9 @@ static int fbt_boost_policy(
 		blc_wt = blc_wt * blc_boost_final / 100;
 	}
 
+#ifdef X6833B_PERF
+	blc_wt = tune_frame(thread_info, ts, target_time, target_fps, blc_wt, cooler_on);
+#endif
 	blc_wt = fbt_limit_capacity(blc_wt, 0);
 	blc_wt = fbt_limit_capacity_isolation(blc_wt, &isolation_cap);
 	if (separate_aa_final) {

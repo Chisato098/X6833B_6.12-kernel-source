@@ -2,7 +2,7 @@
 DEVICE_MODULES_PATH := $(srctree)/kernel_device_modules-6.12
 MTK_PLATFORM := mt6789
 
-ifneq ($(filter fps-base fps fps-test,$(X6833B_PORTS)),)
+ifneq ($(filter fps-base fps fps-test pnp,$(X6833B_PORTS)),)
 include $(src)/ddk.mk
 obj-m := mtk_fpsgo_v3.o
 # entry_level_legacy.config: CM manager v1, no gearless or group tracking.
@@ -17,6 +17,10 @@ ccflags-y += -I$(src) -I$(src)/base/include -I$(src)/composer/include \
 ifneq ($(X6833B_PORTS),fps-base)
 obj-m += fpsgo.o
 ccflags-y += -DX6833B_FPSGO=1
+endif
+ifeq ($(X6833B_PORTS),pnp)
+obj-m += pnpmgr.o
+ccflags-y += -DX6833B_PERF=1
 endif
 ifeq ($(X6833B_PORTS),fps-test)
 obj-m += fps_test.o

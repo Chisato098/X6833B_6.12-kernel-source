@@ -5,12 +5,14 @@ import argparse
 import json
 from pathlib import Path
 import re
+import tempfile
 
 from build import digest
 import guest
 from pair import IMAGE_SHA, SYM_SHA, require
 import ports
 from test9_stage import ANDROID, REPORT, check_versions, norm, read_symvers
+from vcu_guest import clients
 
 STAGE = '2044da13bcf9bafff3836d3ad7dcfcbc6b90ed9e0d9564ea4351fa526a099e8b'
 DRM = '85e29cc0a61c3af264bef3bc547a87d417de221c90c759f40680f335e741b5d3'
@@ -43,6 +45,33 @@ done
 insmod fps_test.ko detached=1
 rmmod fps_test
 echo FPS-LIFETIME:OK
+'''
+
+PNP_TEST = '''
+cd /lib/modules
+insmod pnpmgr.ko
+sha256sum /sys/kernel/btf/pnpmgr
+key=$(cat /sys/class/pnpmgr/pnpmgr/dev)
+mknod /dev/pnpmgr c ${key%:*} ${key#*:}
+test "$(find /sys/pnpmgr -type f | wc -l)" -eq 53
+for bits in 32 64; do
+    timeout 90 /client$bits
+done
+grep -q 'example 0 2 120-90 60-30' /sys/kernel/fpsgo/fstb/fstb_fps_list
+f=/sys/pnpmgr/fpsgo_boost/fbt
+if cat "$f/fre_db_cmd" >/dev/null 2>&1; then exit 12; fi
+echo PNP-DETACHED:OK
+'''
+
+PNP_EXIT = '''
+rmmod pnpmgr
+test ! -e /sys/pnpmgr
+test ! -e /sys/class/pnpmgr
+insmod pnpmgr.ko
+test "$(cat /sys/pnpmgr/ams/activity)" = default
+test "$(cat /sys/pnpmgr/fpsgo_boost/boost_enable)" = 0
+rmmod pnpmgr
+echo PNP-RELOAD:OK
 '''
 
 
@@ -81,36 +110,56 @@ def closure(stage, drm, bundle, trial, board, roots):
     return {'lib/modules/' + mods[k].path.name: mods[k].path for k in keys}, count
 
 
-def execute(pair, bundle, stage, drm, trial, fixture, busybox, log):
+def execute(pair, bundle, stage, drm, trial, fixture, busybox, log, llvm=None):
     board = json.loads((trial / 'build.json').read_text())
     mode = board['ports']
     require(board['image'] == digest(pair / 'Image') == IMAGE_SHA and
             board['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             board['contract'] == ports.verify(bundle, trial, mode), 'wrong target or port')
-    roots = {'fps-base': ['mtk_fpsgo_v3'], 'fps': ['fpsgo'], 'fps-test': ['fpsgo', 'fps_test']}
+    roots = {'fps-base': ['mtk_fpsgo_v3'], 'fps': ['fpsgo'], 'fps-test': ['fpsgo', 'fps_test'],
+             'pnp': ['fpsgo', 'pnpmgr']}
     require(mode in roots, 'unrecognized test')
     files, versions = closure(stage, drm, bundle, trial, board, roots[mode])
     manual = {'fpsgo.ko', 'fps_test.ko'} if mode == 'fps-test' else set()
+    if mode in ports.PERF_MODES:
+        require(llvm, 'supply --llvm for the two PNP clients')
+        manual.add('pnpmgr.ko')
+    module_count = len(files)
     script = 'set -eu\n' + ''.join('insmod /' + path + '\n' for path in files if Path(path).name not in manual)
     script += 'sha256sum /sys/kernel/btf/mtk_fpsgo_v3\n' + FPS_SYSFS
     if mode == 'fps-test':
         script += FPS_TEST
-    if mode == 'fps':
+    if mode == 'fps' or mode in ports.PERF_MODES:
         script += 'sha256sum /sys/kernel/btf/fpsgo\n'
-    text = guest.run(pair / 'Image', fixture / 'lab.dtb', busybox, script, files, log,
-                     registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin', timeout=300)
+    if mode in ports.PERF_MODES:
+        script += PNP_TEST + PNP_EXIT
+    with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        if mode in ports.PERF_MODES:
+            src = ports.HERE / 'ports/pnp_client.c'
+            files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), src)})
+        text = guest.run(pair / 'Image', fixture / 'lab.dtb', busybox, script, files, log,
+                         registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin', timeout=400)
     require(text.count('FPS-SYSFS:OK\n') == 1 and
             board['split_btf'][ports.CORE] + '  /sys/kernel/btf/mtk_fpsgo_v3\n' in text,
             'missing sysfs or live BTF result')
     if mode == 'fps-test':
         check_frames(text, board['split_btf']['fpsgo.ko'])
-    if mode == 'fps':
+    if mode == 'fps' or mode in ports.PERF_MODES:
         require(board['split_btf']['fpsgo.ko'] + '  /sys/kernel/btf/fpsgo\n' in text, 'wrong FPSGO')
-    print(f'{mode}: {len(files)} modules, {versions} symbol versions, live BTF and sysfs passed')
+    if mode in ports.PERF_MODES:
+        rows = re.findall(r'PNP-OK:(32|64) (\d+)\n', text)
+        require([r[0] for r in rows] == ['32', '64'] and int(rows[0][1]) >= 3900 and
+                rows[0][1] == rows[1][1] and 'PNP-FAIL:' not in text and
+                'PNP-RELOAD:OK\n' in text and 'PNP-DETACHED:OK\n' in text and
+                board['split_btf']['pnpmgr.ko'] + '  /sys/kernel/btf/pnpmgr\n' in text,
+                'PNP checks incomplete')
+        print('PNP checks for each service ABI:', rows[0][1])
+    print(f'{mode}: {module_count} modules, {versions} symbol versions, live BTF and sysfs passed')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('pair', 'bundle', 'stage', 'drm', 'trial', 'fixture', 'busybox', 'log'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--llvm', type=Path)
     execute(**vars(parser.parse_args()))

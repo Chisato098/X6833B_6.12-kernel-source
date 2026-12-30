@@ -262,6 +262,13 @@ int fpsgo_other2fstb_check_cam_do_frame(void)
 	return ret;
 }
 
+#ifdef X6833B_PERF
+#include "x6833b_performance.h"
+static int fixed_rate;
+static char fixed_name[TASK_COMM_LEN] = "null";
+static struct fps_level soft_range;
+#endif
+
 static int fstb_arbitrate_target_fps(int raw_target_fps, int *margin,
 	struct FSTB_FRAME_INFO *iter)
 {
@@ -312,6 +319,17 @@ static int fstb_arbitrate_target_fps(int raw_target_fps, int *margin,
 		}
 	}
 
+#ifdef X6833B_PERF
+	if (fixed_rate && !strncmp(iter->proc_name, fixed_name, TASK_COMM_LEN)) {
+		final_target_fps = fixed_rate;
+		local_margin = 0;
+	}
+	if (soft_range.start) {
+		final_target_fps = clamp(final_target_fps, soft_range.end, soft_range.start);
+		if (final_target_fps == soft_range.start)
+			local_margin = 0;
+	}
+#endif
 	if (final_target_fps > dfps_ceiling) {
 		final_target_fps = dfps_ceiling;
 		set_bit(4, &arb_num);
@@ -1140,6 +1158,10 @@ void fpsgo_ctrl2fstb_dfrc_fps(int fps)
 	dfps_ceiling = fps;
 	mutex_unlock(&fstb_lock);
 }
+
+#ifdef X6833B_PERF
+#include "x6833b_fstb.h"
+#endif
 
 void gpu_time_update(long long t_gpu, unsigned int cur_freq,
 		unsigned int cur_max_freq, u64 ulID)
@@ -2633,6 +2655,7 @@ static ssize_t fstb_fps_list_show(struct kobject *kobj,
 	if (!temp)
 		goto out;
 
+	mutex_lock(&fstb_lock);
 	hlist_for_each_entry(rtfiter, &fstb_render_target_fps, hlist) {
 		length = scnprintf(temp + pos, FPSGO_SYSFS_MAX_BUFF_SIZE - pos,
 			"%s %d %d ",
@@ -2653,6 +2676,7 @@ static ssize_t fstb_fps_list_show(struct kobject *kobj,
 		pos += length;
 	}
 
+	mutex_unlock(&fstb_lock);
 	length = scnprintf(buf, PAGE_SIZE, "%s", temp);
 
 out:

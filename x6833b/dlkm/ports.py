@@ -14,12 +14,13 @@ RULES = '340c451c77f8195878dcbca54131ea496fc36ab99f2dec8207a5100848279d2c'
 BASE_COMMIT = '4e0b7dac91178604e0f1a10dd123c2d7f1b13cd9'
 FPS_PROVIDERS = ('cpufreq_sugov_ext powerhal_cpu_ctrl mtk_cm_mgr_legacy_v1 scheduler '
                  'mtk-dvfsrc mtk_perf_ioctl mediatek-drm ged').split()
+PERF_MODES = ('pnp',)
 
 
 def prepare(src, out, mode):
     vendor = src / 'kernel_device_modules-6.12'
     files = {'Kbuild': HERE / 'ports/Kbuild'}
-    if mode not in ('fps-base', 'fps', 'fps-test'):
+    if mode not in ('fps-base', 'fps', 'fps-test', *PERF_MODES):
         raise ValueError('unknown port group')
     root = vendor / PERF
     rules = root / 'BUILD.bazel'
@@ -46,6 +47,9 @@ def prepare(src, out, mode):
         for n in ('fpsgo.c', 'frame_time.h'):
             files[n] = vendor / 'drivers/misc/transsion/fpsgo' / n
         names.add('fpsgo')
+    if mode in PERF_MODES:
+        files['pnpmgr.c'] = vendor / 'drivers/misc/transsion/pnpmgr/pnpmgr.c'
+        names.add('pnpmgr')
     if mode == 'fps-test':
         files['fps_test.c'] = HERE / 'ports/fps_test.c'
         names.add('fps_test')
@@ -84,9 +88,16 @@ def verify(bundle, out, mode):
     if mode == 'fps-base' and (original != new or actual != base or functions(before) != functions(after)):
         raise ValueError('FPSGO baseline configuration drift')
     if mode != 'fps-base':
-        if new.keys() - original.keys() != {'x6833b_frame_register', 'x6833b_frame_unregister'}:
+        extras = {'x6833b_frame_register', 'x6833b_frame_unregister'}
+        companions = ['fpsgo']
+        if mode in PERF_MODES:
+            extras.update(('x6833b_fbt_setting', 'x6833b_fstb_setting',
+                           'x6833b_forecast_register', 'x6833b_forecast_unregister'))
+            companions.append('pnpmgr')
+        if new.keys() - original.keys() != extras:
             raise ValueError('unexpected FPSGO extension')
-        if REPORT['read_module'](out / 'fpsgo.ko').depends != ('mtk_fpsgo_v3',):
-            raise ValueError('wrong frame timing provider')
+        for name in companions:
+            if REPORT['read_module'](out / (name + '.ko')).depends != ('mtk_fpsgo_v3',):
+                raise ValueError('wrong provider: ' + name)
     return {'reference': ORIGINAL, 'rules': RULES, 'ddk': digest(out / 'ddk.mk'),
             'exports': len(new), 'imports': len(actual)}
