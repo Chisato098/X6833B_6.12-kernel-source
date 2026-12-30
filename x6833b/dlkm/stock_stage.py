@@ -20,7 +20,7 @@ from test9_stage import (ANDROID, DLKM, REPORT, SIGNATURE, check_versions, norm,
 
 TEST11 = '5bf4600d49fe3277a921e92432b5ebf0dee108077036b37c1f5ef776ce3a5960'
 CANDIDATES = 'f2f2aa4916f59559ca6fdbcfcae310eb4db3a1596620e4bb5dbd8c8bf5fb6b2d'
-BOARD = set('audio_ipi mtk-scp-audio fair fs3xxx_haptic look_around shrink_slabd trans_sched vcp'.split())
+BOARD = set('audio_ipi mtk-scp-audiocommon mtk-scp-audio fair fs3xxx_haptic look_around shrink_slabd trans_sched vcp'.split())
 PERF = {'fpsgo', 'pnpmgr', 'tran_fre', 'mtk_fpsgo_v3'}
 STORAGE = {'dev_gc', 'defrag_gc_ko'}
 REPEATED = {'fpsgo.ko', 'tran_fre.ko'}
@@ -157,7 +157,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
             (early / n).write_bytes(files[n])
         for group in GROUPS[1:]:
             for n in base[group]:
-                if n not in (ports.CORE, 'audio_ipi.ko'):
+                if n not in (ports.CORE, 'audio_ipi.ko', 'mtk-scp-audiocommon.ko'):
                     shutil.copyfile(baseline / DLKM['PREFIX'] / n, late / n)
         for n, (source, split) in new.items():
             require(not (late / n).exists() and not (early / n).exists(), 'duplicate: ' + n)
