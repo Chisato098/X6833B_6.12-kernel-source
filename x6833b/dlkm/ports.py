@@ -18,7 +18,8 @@ PERF_MODES = ('pnp', 'perf', 'perf-test')
 GC_MODES = ('gc', 'gc-test')
 GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
 BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test'}
-SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp', 'virt-rv': 'scp'}
+SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp', 'virt-rv': 'scp',
+             'virt-mailbox': 'mtk_scp_audiocommon'}
 TINYSYS = {'scp.ko': '5c6f82b79470b96550a56dcdaabd3e033116ffc87e59e863134526a3d72ff4c9',
            'mtk-scp-audiocommon.ko': 'f04a6adc7616e777488c76bfcc0bd0151f6a6fd9af010e75c71a703624d04d5a',
            'audio_ipi.ko': '183e1993b83f9e4f918d132521672d793c97b7691adf778c365b08009010e218'}
@@ -45,7 +46,7 @@ def prepare(src, out, mode):
     if mode == 'scp-test':
         for n in SCP_TESTS:
             files[n + '.c'] = HERE / 'ports' / (n + '.c')
-        return files, ['clk-common', 'scp'], set(SCP_TESTS)
+        return files, ['clk-common', 'scp', 'mtk-scp-audiocommon'], set(SCP_TESTS)
     if mode == 'board-test':
         for n in sorted(BOARD_TESTS):
             files[n + '.c'] = HERE.parent / 'tests' / (n + '.c')

@@ -122,13 +122,14 @@ rmmod virt_scp
 '''
 
 
-def peer_files(probes, bundle, stage, rv=False):
+def peer_files(probes, bundle, stage, rv=False, mailbox=False):
     tests = json.loads((probes / 'build.json').read_text())
+    optional = {'virt-rv.ko': rv, 'virt-mailbox.ko': mailbox}
     require(tests['image'] == IMAGE_SHA and tests['ports'] == 'scp-test' and
             tests['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA and
-            set(tests['modules']) - {'virt-rv.ko'} == {'virt-fmeter.ko', 'virt-scp.ko'} and
-            (not rv or 'virt-rv.ko' in tests['modules']), 'wrong fixture')
-    files = {n: probes / n for n in tests['modules'] if rv or n != 'virt-rv.ko'}
+            tests['modules'].keys() - optional.keys() == {'virt-fmeter.ko', 'virt-scp.ko'} and
+            all(n in tests['modules'] for n, needed in optional.items() if needed), 'wrong fixture')
+    files = {n: probes / n for n in tests['modules'] if optional.get(n, True)}
     require(all(digest(f) == tests['modules'][n] and
                 not any((stage / d / 'lib/modules' / n).exists() for d in ('vendor_boot', 'vendor_dlkm'))
                 for n, f in files.items()), 'test changed or deployed in stage')
@@ -162,6 +163,8 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, f
     test -e /sys/bus/platform/devices/722ff000.scp_audio_mbox/driver
     grep audio_mailbox /proc/interrupts
     echo "$pass" >/sys/class/misc/scp_audio_ipi/audio_ipi_test
+    insmod /virt-mailbox.ko
+    rmmod virt_mailbox
     rmmod mtk_scp_audiocommon
     test ! -e /sys/class/misc/scp_audio_ipi
     test ! -e /sys/bus/platform/devices/722ff000.scp_audio_mbox/driver
@@ -207,7 +210,7 @@ done
             actions += 'insmod ' + name + '\n'
     if rv:
         actions += 'echo RV-IRQS:$(cat /sys/module/virt_rv/parameters/replies)\nrmmod virt_rv\n'
-    files.update(peer_files(probes, bundle, stage, rv))
+    files.update(peer_files(probes, bundle, stage, rv, mode == 'mailbox'))
     count, errors = check_versions([REPORT['read_module'](f) for f in files.values()],
                                    read_symvers(bundle / 'vmlinux.symvers'))
     require(not errors, str(errors[:3]))
@@ -219,14 +222,18 @@ done
                                     mailbox=mode == 'mailbox' or rv)
         if rv:
             subprocess.run(['fdtput', tree, '/', 'x6833b,rv-ram'], check=True)
+        if mode == 'mailbox':
+            subprocess.run(['fdtput', tree, '/', 'x6833b,mailbox-ram'], check=True)
         remote = AudioRemote() if rv else Remote()
         text = guest.run(pair / 'Image', tree, busybox, actions, files, log, timeout=360,
                          registers=registers, firmware=firmware, ram_peer=remote)
     print(remote.verify(False))
     validate(text, mode)
     if mode == 'mailbox':
-        expected = [(1, struct.pack('<I', i)) for i in (1, 2, 3)]
+        payload = bytes(i ^ 0xa5 for i in range(112))
+        expected = [(1, data) for i in (1, 2, 3) for data in (struct.pack('<I', i), payload)]
         require(remote.audio == expected and re.findall('^RV-DETACH:(.)$', text, re.M) == list('123') and
+                text.count('VIRT-MBOX: accepted 112, rejected 113/240/241, channel and NULL') == 3 and
                 text.count(board['split_btf']['mtk-scp-audiocommon.ko'] +
                            '  /sys/kernel/btf/mtk_scp_audiocommon\n') == 3, 'audio mailbox lifecycle failed')
         print('MT6789 mailbox: 3 probe, payload, IRQ and release cycles;', count, 'versions checked')
