@@ -10,7 +10,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 from build import digest, module_versions, read_symvers
-from display_image import TEST22, TEST23
+from display_image import TEST22, TEST23, TEST24
 from pair import SYM_SHA, require, sha
 from resident import inventory
 from stock_guest import FULL, VIDEO_STAGES, check_stages, identities, split_count
@@ -48,6 +48,7 @@ def audit(stock, stage, symvers, toolbox, ramdisk, output):
         TEST23: ('68cf94f0d510a3ba29b6544c938b0eb23e3c1332e61470a3041c30d6a2967166',
                  '64e76358346d832abd7e66e27dee54df4a77b15b731c857691e1b31f8d86807e'),
     }
+    scripts[TEST24] = scripts[TEST23]
     require(first in scripts and digest(symvers) == SYM_SHA and
             digest(stage / 'stages.json') == VIDEO_STAGES[first, FULL],
             'expected a pinned stage and matching kernel exports')
