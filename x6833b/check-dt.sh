@@ -26,6 +26,14 @@ odm=$(fdtget "$merged" /__symbols__ odm)
 i2c=$(fdtget "$merged" /__symbols__ i2c9)
 gauge=$(fdtget "$merged" /__symbols__ mtk_gauge)
 [[ $(fdtget "$merged" "$odm/flashlight" compatible) == mediatek,flashlight_core ]]
+[[ $(fdtget "$merged" "$odm/flashlight" status) == disabled ]]
+[[ $(fdtget "$merged" /flashlight_core compatible) == mediatek,flashlight_core ]]
+[[ $(fdtget -d okay "$merged" /flashlight_core status) == okay ]]
+for key in sspm-res-ram sspm_res_ram; do
+    sep=${key:4:1}
+    [[ $(fdtget -tx "$merged" /sspm@10400000 "${key}${sep}start") == 0 ]]
+    [[ $(fdtget -tx "$merged" /sspm@10400000 "${key}${sep}size") == 110000 ]]
+done
 [[ $(fdtget "$merged" "$odm/flashlights_aw36515" status) == okay ]]
 [[ $(fdtget -t x "$merged" "$i2c/strobe_main@63" reg) == 63 ]]
 [[ $(fdtget -t x "$merged" "$gauge" active-table) == 5 ]]

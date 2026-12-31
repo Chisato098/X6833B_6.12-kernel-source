@@ -21,6 +21,12 @@
 	regulator-always-on;
 };
 
+/* LK can update the 5.10 cells in place. Leave both start addresses unset. */
+&sspm {
+	sspm_res_ram_start = <0>;
+	sspm_res_ram_size = <0x110000>;
+};
+
 &pio {
 	x6833b_aw_default: aw36515default {};
 
@@ -55,8 +61,10 @@
 };
 
 &odm {
+	/* /flashlight_core owns the device and the three stock battery limits. */
 	flashlight {
 		compatible = "mediatek,flashlight_core";
+		status = "disabled";
 	};
 
 	flashlights_aw36515 {

@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 
+import board_dt
 from build import HERE, digest
 import gpu_lab
 import guest
@@ -25,7 +26,24 @@ SCMI = 'tinysys-scmi.ko'
 CHECK = 'virt-gpu-mem.ko'
 
 
-def tree(base, case, path, model):
+def board_nodes(merged, case):
+    """Copy only the two flashlight declarations and SSPM window cells into virt."""
+    require(case in ('zero', 'legacy', 'native') and digest(merged) == board_dt.MERGED,
+            'use the TEST14 DT with the stock overlay and one LK fixup, or leave both starts zero')
+    board_dt.check_bindings(merged)
+    dts = board_dt.decode(merged)
+    core, = re.findall(r'^\tflashlight_core \{.*?^\t\};', dts, re.M | re.S)
+    dup, = re.findall(r'^\t\t\tflashlight \{.*?^\t\t\t\};', dts, re.M | re.S)
+    props, = re.findall(r'^\tsspm@10400000 \{(.*?)^\t\};', dts, re.M | re.S)
+    cells = [l for l in props.splitlines() if re.match(r'\s*sspm[-_]res[-_]ram[-_](size|start) = ', l)]
+    require(len(cells) == 4, 'wrong number of LK cells')
+    return '\n'.join(cells), core + '''
+        soc { compatible = "simple-bus";
+            odm { compatible = "simple-bus";
+    ''' + dup + '\n }; };\n'
+
+
+def tree(base, case, path, model, merged=None):
     require(case in VALID + INVALID, 'unknown SSPM fixture')
     dts = subprocess.check_output(['dtc', '-q', '-I', 'dtb', '-O', 'dts', base], text=True)
     require('model = "linux,dummy-virt";' in dts and 'sram@70000000 {' in dts and
@@ -69,6 +87,11 @@ def tree(base, case, path, model):
             @LEGACY@
         };
     '''.replace('@PHYS@', phys).replace('@SIZE@', size).replace('@LEGACY@', legacy)
+    if merged:
+        cells, flash = board_nodes(merged, case)
+        first = extra.index('sspm-res-ram-start')
+        last = extra.index('sspm-share-region-base')
+        extra = extra[:first] + cells + '\n' + extra[last:].replace(legacy, '') + flash
     if model:
         extra += '''
         gpufreq_wrapper {
@@ -95,6 +118,10 @@ def tree(base, case, path, model):
         '''
     subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', path, '-'], check=True,
                    input=(dts[:dts.rindex('};')] + extra + '};\n').encode())
+    if merged and case != 'zero':
+        # Simulate an in-place LK write inside this guest's no-map block.
+        key = 'sspm_res_ram_start' if case == 'legacy' else 'sspm-res-ram-start'
+        subprocess.run(['fdtput', '-tx', path, '/sspm@700d0000', key, '71070000'], check=True)
 
 
 def checked(directory, mode, bundle):
@@ -105,7 +132,7 @@ def checked(directory, mode, bundle):
     return data
 
 
-def providers(bundle, stage, peer, sspm, model):
+def providers(bundle, stage, peer, sspm, model, merged=None):
     paths = {SCMI: peer / SCMI, SSPM: sspm / SSPM}
     if model:
         manifest = json.loads((stage / 'stages.json').read_text())
@@ -115,10 +142,14 @@ def providers(bundle, stage, peer, sspm, model):
                 rel = part + '/lib/modules/' + name
                 require(digest(stage / rel) == manifest['sha256'][rel], 'stale provider ' + name)
                 available[name] = stage / rel
+        if merged:
+            gpu_lab.verify(bundle, available[SSPM].parent, 'sspm')
+            gpu_lab.verify(bundle, available[MALI].parent, 'mali')
+            paths[SSPM] = available[SSPM]
         available.update(paths)
         available[MALI] = model / MALI
         mods = {norm(n): REPORT['read_module'](p) for n, p in available.items()}
-        needed = ANDROID['ordered'](mods, [norm(MALI)])
+        needed = ANDROID['ordered'](mods, [norm(MALI)] + (['flashlight'] if merged else []))
         keys = [k for k in mods if k in needed]
         require(ANDROID['ordered'](mods, keys) == keys, 'incorrect GPU provider order')
         paths = {mods[k].path.name: mods[k].path for k in keys}
@@ -130,17 +161,17 @@ def providers(bundle, stage, peer, sspm, model):
 
 
 def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False,
-            llvm=None):
+            llvm=None, merged=None):
     require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             bool(stage) == bool(model) and (not baseline or case == 'legacy') and
-            (not llvm or (model and not baseline)), 'invalid guest arguments')
+            (not (llvm or merged) or (model and not baseline)), 'invalid guest arguments')
     checked(peer, 'peer', bundle)
     tail = '-base' if baseline else ''
     btf = checked(sspm, 'sspm' + tail, bundle)['split_btf']
     if model:
         btf.update(checked(model, 'model' + tail, bundle)['split_btf'])
     valid = int(case in VALID and not baseline)
-    files, count = providers(bundle, stage, peer, sspm, model)
+    files, count = providers(bundle, stage, peer, sspm, model, merged)
     script = runtime.START + 'echo 7 >/proc/sys/kernel/printk\ncd /lib/modules\n'
     # Keep BTF checks out of the asynchronous driver probe's console output.
     script += 'btf() { sha256sum "/sys/kernel/btf/$1" >>/tmp/live-btf; }\n'
@@ -185,6 +216,13 @@ echo GPU_RECORD_OK
 '''
         else:
             script += 'test ! -e /proc/mgq/job_status\n'
+    if merged:
+        script += '''test -e /sys/bus/platform/devices/flashlight_core/driver
+test ! -e /sys/bus/platform/devices/soc:odm:flashlight
+test -f /sys/class/flashlight_core/flashlight/flashlight_pt
+test -f /sys/class/flashlight_core/flashlight/flashlight_torch
+echo FLASH_SINGLE
+'''
     script += '''echo 3 >/proc/sys/kernel/printk
 cat /tmp/live-btf
 cd /sys/module/tinysys_scmi/parameters
@@ -192,7 +230,7 @@ echo "SCMI:$(cat platform):$(cat qos):$(cat bind):$(cat gpu):$(cat errors)"
 '''
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         dtb = Path(tmp) / 'virt.dtb'
-        tree(fixture / 'lab.dtb', case, dtb, model)
+        tree(fixture / 'lab.dtb', case, dtb, model, merged)
         if llvm:
             files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), HERE / 'gpu/client.c')})
             script += '''dmesg | grep -q 'Using Dummy Model'
@@ -215,6 +253,10 @@ echo MALI_UNBOUND
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     expect = [f'SSPM_VALID:{valid}', f'SCMI:{valid}:{int(bool(model))}:{valid if model else 0}:'
               f'{valid if model else 0}:0']
+    if merged:
+        expect += ['FLASH_SINGLE']
+        require(text.count('Parse dt pt=(2,1,2)') == 1 and 'duplicate filename' not in text,
+                'wrong flashlight limits or duplicate registration')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:
@@ -250,4 +292,5 @@ if __name__ == '__main__':
     parser.add_argument('--model', type=Path)
     parser.add_argument('--baseline', action='store_true')
     parser.add_argument('--llvm', type=Path, help='also run 32/64-bit clients and unbind the model')
+    parser.add_argument('--merged', type=Path, help='use staged SSPM and TEST14 flashlight and LK cells')
     execute(**vars(parser.parse_args()))
