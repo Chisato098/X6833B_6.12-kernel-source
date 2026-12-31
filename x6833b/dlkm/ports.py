@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Build X6833B vendor_dlkm ports independently from the booted kernel."""
+import hashlib
+import json
 import re
 import subprocess
 
@@ -32,6 +34,10 @@ AUDIO_IMPORTS = set(('hook_scp_ipi_queue_recv_msg_handler is_audio_mbox_init_don
                       '__module_get kthread_stop blocking_notifier_chain_register '
                       'blocking_notifier_chain_unregister blocking_notifier_call_chain').split())
 AUDIO_EXPORTS = {'audio_scp_register_client', 'audio_scp_unregister_client', 'audio_task_unregister_callback'}
+# The original pair has no speaker module. The reference in TINYSYS came
+# from the TEST2 board build, and was never shipped in its late image.
+SPEAKER = 'mtk-scp-audio.ko'
+SPEAKER_ABI = '175efba1caffc7c430b9239cb88e9aeadebfecd1192b3ed0ee0fef82579b0002'
 
 
 def transport_first(order):
@@ -121,17 +127,32 @@ def functions(path):
     return result
 
 
+def speaker_contract(obj, exports, imports):
+    """Pin the 17 original exports and the complete revised PCM import table."""
+    abi = {'exports': exports, 'imports': imports, 'aliases': obj.aliases,
+           'depends': sorted(obj.depends), 'vermagic': obj.vermagic}
+    if hashlib.sha256(json.dumps(abi, sort_keys=True).encode()).hexdigest() != SPEAKER_ABI:
+        raise ValueError('unexpected SCP PCM provider contract')
+    return {'reference': TINYSYS[SPEAKER], 'exports': len(exports), 'transports': abi['depends']}
+
+
 def verify_providers(bundle, out):
     result = {}
     for name, h in TINYSYS.items():
         before, after = bundle / 'modules' / name, out / name
-        ref_exports, exports = map(module_export_records, (before, after))
+        exports = module_export_records(after)
+        actual = REPORT['read_module'](after)
+        if name == SPEAKER:
+            result[name] = speaker_contract(actual, exports, module_versions(after)[0])
+            if not before.exists() and not before.is_symlink():
+                continue
+        ref_exports = module_export_records(before)
         extras = AUDIO_EXPORTS if name == 'audio_ipi.ko' else set()
         if digest(before) != h or not ref_exports.items() <= exports.items() or \
                 exports.keys() - ref_exports.keys() != extras:
             raise ValueError('unexpected provider or export contract: ' + name)
-        ref, actual = [REPORT['read_module'](p) for p in (before, after)]
-        if name == 'mtk-scp-audio.ko':
+        ref = REPORT['read_module'](before)
+        if name == SPEAKER:
             required = {'audio_scp_register_client', 'audio_scp_unregister_client', 'mtk_ipi_register',
                         'mtk_ipi_unregister', 'audio_task_register_callback', 'audio_task_unregister_callback',
                         'disable_irq', 'enable_irq', 'synchronize_srcu', 'snd_soc_unregister_component',
@@ -142,7 +163,6 @@ def verify_providers(bundle, out):
                     {'scp_A_register_notify', 'tasklet_setup'} & after_api.keys() or \
                     any(after_api[k] != before_api[k] for k in after_api.keys() & before_api.keys()):
                 raise ValueError('unexpected SCP PCM lifecycle or ABI')
-            result[name] = {'reference': h, 'exports': len(exports), 'transports': sorted(actual.depends)}
             continue
         if name == 'mtk-scp-audiocommon.ko':
             legacy = {s.replace('scp-audio-mbox', 'scp_audio_mbox') for s in ref.aliases}

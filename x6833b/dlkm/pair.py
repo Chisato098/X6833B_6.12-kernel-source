@@ -216,8 +216,8 @@ def extend(pair_dir, build_dir, dest):
     if duplicate:
         # The local copies of the tinysys providers exist for ABI comparison.
         # Keep the original BSP objects when reproducing the baseline.
-        from ports import TINYSYS, verify_providers
-        require(duplicate == TINYSYS.keys() and
+        from ports import SPEAKER, TINYSYS, verify_providers
+        require(duplicate == TINYSYS.keys() - {SPEAKER} and
                 sources.get('tinysys') == verify_providers(bundle, build_dir), 'duplicate local provider')
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         root = Path(tmp) / 'bundle'
