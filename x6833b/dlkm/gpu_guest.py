@@ -29,8 +29,8 @@ CHECK = 'virt-gpu-mem.ko'
 
 def board_nodes(merged, case):
     """Copy only the two flashlight declarations and SSPM window cells into virt."""
-    require(case in ('zero', 'legacy', 'native') and digest(merged) == board_dt.MERGED,
-            'use the TEST14 DT with the stock overlay and one LK fixup, or leave both starts zero')
+    require(case in ('zero', 'legacy', 'native') and digest(merged) in (board_dt.MERGED, board_dt.RELAY_MERGED),
+            'use the verified DT with the stock overlay and one LK fixup, or leave both starts zero')
     board_dt.check_bindings(merged)
     dts = board_dt.decode(merged)
     core, = re.findall(r'^\tflashlight_core \{.*?^\t\};', dts, re.M | re.S)
@@ -176,13 +176,13 @@ def attach_display(pair, bundle, stage, files, btf, target, replay):
             REPLAY not in btf and DRM not in btf, 'expected a single staged DRM provider')
     virtual = drm.check_builds(pair, bundle, target, replay, True, True)
     release = manifest['vendor_boot_sha256']
-    require(release in (display_image.TEST15, display_image.TEST17) and
+    require(release in (display_image.TEST15, display_image.TEST17, display_image.TEST19) and
             digest(production) == manifest['sha256']['vendor_boot/' + key] == display_image.RELEASES[release][DRM] and
             not panel.is_symlink() and digest(panel) == manifest['sha256'][panel_key] and
             drm.code(production) == drm.code(target / DRM) and
             drm.mode_bytes(panel, 'nt36672e_modes') == drm.mode_bytes(replay / REPLAY, 'hx_modes') and
             module_export_records(production) == module_export_records(replay / REPLAY),
-            'need the matching TEST15/17 DRM, panel timings and exports')
+            'need the matching TEST15/17/19 DRM, panel timings and exports')
     result = dict((replacement, replay / REPLAY) if k == key else (k, p) for k, p in files.items())
     mods = [REPORT['read_module'](p) for p in result.values()]
     require(all(mods) and len({norm(m.path.name) for m in mods}) == len(mods) and
@@ -345,8 +345,11 @@ def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, m
     valid = int(case in VALID and not baseline)
     files, count = providers(bundle, stage, peer, sspm, model, merged)
     if display:
+        from display_image import merged_hash
         from drm_lab import REPLAY
         from drm_guest import kms_tree
+        release = json.loads((stage / 'stages.json').read_text())['vendor_boot_sha256']
+        require(digest(merged) == merged_hash(release), 'display tree does not match vendor_boot')
         files, count = attach_display(pair, bundle, stage, files, btf, *display)
     script = runtime.START + 'echo 7 >/proc/sys/kernel/printk\ncd /lib/modules\n'
     # Keep BTF checks out of the asynchronous driver probe's console output.
@@ -441,9 +444,9 @@ echo MALI_UNBOUND
         kernel, firmware = pair / 'Image', pair / 'tfa.bin'
         if diagnostic:
             from diagnostic_boot import guest_inputs
-            from display_image import TEST17
-            require(gralloc and json.loads((stage / 'stages.json').read_text())['vendor_boot_sha256'] == TEST17,
-                    'use the TEST17 gralloc trial with the diagnostic boot')
+            from display_image import TEST17, TEST19
+            require(gralloc and release in (TEST17, TEST19),
+                    'use the TEST17 or TEST19 gralloc trial with the diagnostic boot')
             kernel, firmware = guest_inputs(diagnostic[0], bundle, pair, firmware, files, Path(tmp), diagnostic[1:])
         text = guest.run(kernel, dtb, busybox, script, files, log, timeout=300,
                          registers=fixture / 'sram.bin', firmware=firmware, request_enforcing=bool(diagnostic))

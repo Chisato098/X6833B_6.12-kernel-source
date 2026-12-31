@@ -12,8 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
 from build import digest, module_versions
-import board_dt
-from display_image import MERGED, RELEASES, TARGETS, TEST13, TEST15, TEST17, identity
+from display_image import RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, identity, merged_hash
 import fox_report
 import guest
 from package import expected_dependencies
@@ -28,6 +27,7 @@ from wrap import CAPACITY
 VIDEO_STAGES = {
     TEST15: '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7',
     TEST17: '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
+    TEST19: 'f3352d7c617a7113497eae7cb1e1972731639ac2bd1dda26ab3f4a70a3186393',
 }
 
 SETUP = '''
@@ -240,7 +240,7 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     first = digest(vendor_boot)
     require(len(source) == 174 and image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
             and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
-            and first in RELEASES and digest(merged) == (MERGED if first == TEST13 else board_dt.MERGED),
+            and first in RELEASES and digest(merged) == merged_hash(first),
             'wrong guest inputs')
     if split_count(manifest) == 41:
         require(first in VIDEO_STAGES and report['sha256'] == fox_report.VIDEO_DLKM and
@@ -279,7 +279,7 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         kernel = pair / 'Image'
         if diagnostic:
             from diagnostic_boot import guest_inputs
-            require(first == TEST17, 'diagnostic kernel requires the TEST17 pair')
+            require(first in (TEST17, TEST19), 'diagnostic kernel requires a tested AFBC pair')
             kernel, firmware = guest_inputs(boot, bundle, pair, firmware, files, work, diagnostic)
         text = guest.run(kernel, tree, busybox, script + actions(manifest, resolver, radio),
                          files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote,

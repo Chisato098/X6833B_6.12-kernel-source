@@ -18,6 +18,30 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
 
 
 class DisplayImageTest(unittest.TestCase):
+    def test_relay_is_bound_to_the_active_display_and_exact_release(self):
+        self.assertEqual(display.RELEASES[display.TEST19], display.RELEASES[display.TEST17])
+        self.assertEqual(display.merged_hash(display.TEST19), board_dt.RELAY_MERGED)
+        self.assertEqual(display.merged_hash(display.TEST17), board_dt.MERGED)
+        self.assertNotEqual(board_dt.RELAY_MERGED, board_dt.MERGED)
+        with self.assertRaises(ValueError):
+            display.merged_hash('unknown')
+        names = [f'opt{i}' for i in range(50)]
+        names[14] = board_dt.USE_PQ
+        good = [' '.join(names), '0 ' * 50, 'okay', 'mediatek,mt6789-disp', 'disabled',
+                '/v908-legacy/legacy-dispsys_config']
+        with patch.object(subprocess, 'check_output', side_effect=good) as read:
+            self.assertEqual(board_dt.display_values('test', False), ['0'] * 50)
+            for call in read.call_args_list[:4]:
+                self.assertEqual(call.args[0][-2], board_dt.DISPLAY)
+        for index, bad in enumerate([good[0].replace(board_dt.USE_PQ, 'opt1'), '0 ' * 47, 'disabled',
+                                     'other', 'okay', board_dt.DISPLAY]):
+            values = good.copy()
+            values[index] = bad
+            with patch.object(subprocess, 'check_output', side_effect=values), self.assertRaises(ValueError):
+                board_dt.display_values('test', False)
+        with patch.object(subprocess, 'check_output', side_effect=good), self.assertRaises(ValueError):
+            board_dt.display_values('test', True)
+
     @staticmethod
     def report():
         ids = {display.DRM: {'note_sha256': '0377a82184d06f646d8994eda8a4e172066fc680994a3118ec1c490a154d4d47'},

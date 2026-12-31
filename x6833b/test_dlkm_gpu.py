@@ -133,20 +133,20 @@ class SharedDisplayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'single staged'):
                     attach()
                 btf.clear()
-                for wrong in (display_image.TEST14, display_image.TEST17, 'unknown'):
+                for wrong in (display_image.TEST14, display_image.TEST17, display_image.TEST19, 'unknown'):
                     (stage / 'stages.json').write_text(json.dumps(manifest | {'vendor_boot_sha256': wrong}))
-                    with self.assertRaisesRegex(ValueError, 'TEST15/17 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15/17/19 DRM'):
                         attach()
                 (stage / 'stages.json').write_text(json.dumps(manifest))
                 for field in (code, timing, exports):
                     field.side_effect = [field.return_value, None]
-                    with self.assertRaisesRegex(ValueError, 'TEST15/17 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15/17/19 DRM'):
                         attach()
                     field.side_effect = None
                 for path in (production, panel):
                     data = path.read_bytes()
                     path.write_bytes(b'other build')
-                    with self.assertRaisesRegex(ValueError, 'TEST15/17 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15/17/19 DRM'):
                         attach()
                     path.write_bytes(data)
                 for paths in (files | {'lib/modules/' + REPLAY: stage / REPLAY},

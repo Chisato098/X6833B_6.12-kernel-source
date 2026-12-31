@@ -14,7 +14,7 @@ from elftools.elf.elffile import ELFFile
 from baseline import checked
 from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, VCU_PROVIDERS, board_sources, digest, image_btf
 import codec_lab
-from display_image import RELEASES, TEST13, TEST15, TEST17, identity
+from display_image import RELEASES, TEST13, TEST15, TEST17, TEST19, identity
 import gpu_lab
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
@@ -197,8 +197,8 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
         for mode, directory in zip(GPU, gpu):
             new.update(production(bundle, directory, mode, btf, base['release']))
     if video is not None:
-        require(sha(vendor) in (TEST15, TEST17) and len(video) == len(VIDEO),
-                'use TEST15 or TEST17 with VCU and both codecs')
+        require(sha(vendor) in (TEST15, TEST17, TEST19) and len(video) == len(VIDEO),
+                'use TEST15, TEST17 or TEST19 with VCU and both codecs')
         for mode, directory in zip(VIDEO, video):
             new.update(production(bundle, directory, mode, btf, base['release']))
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
