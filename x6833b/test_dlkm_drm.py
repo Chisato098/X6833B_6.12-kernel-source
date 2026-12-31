@@ -12,6 +12,7 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import drm_guest
     import drm_image
     import drm_lab
+    import libdrm_guest
     import pair
 
 
@@ -140,6 +141,26 @@ class DrmTest(unittest.TestCase):
                       'import buf handle fail', 'Cannot get color matrix blob', 'create Fence Object failed'):
             with self.subTest(error=error), self.assertRaises(ValueError):
                 drm_guest.validate_kms(good + error, btf)
+
+    def test_android_drm_discovery_and_recovery(self):
+        btf = 'f' * 64
+        good = (btf + '  /sys/kernel/btf/x6833b_hrt_test\n' +
+                libdrm_guest.LIBDRM + '  /system/lib64/libdrm.so\n'
+                'LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc=22/23 missing=SKIP_CONFIG planes=15x19\n'
+                'LIBDRM_MODESET:rgb332=8 pitch=1080 dim=4096x4096 session=16 um=69170x157560\n'
+                'LIBDRM_PRIMARY:dim=3 rgba=2 retained=1 blank=1 resume=1 buffers=0\n'
+                'KMS_SYNC_STOP:sessions=1 timelines=34 pending=0 freed=0\n'
+                'KMS_SYNC:presented=0 matrices=0 blanks=1 resumes=1\n'
+                'KMS_HRT:applied=0 released=0 errors=0\nKMS_STOP:buffers=0\nLIBDRM_UNLOADED\n')
+        libdrm_guest.validate(good, btf)
+        for key in (btf, libdrm_guest.LIBDRM, 'master=1', 'peer=0', '120,90,60', 'SKIP_CONFIG', '15x19',
+                    '4096x4096', 'session=16', '69170x157560', 'rgb332=8', 'retained=1', 'buffers=0',
+                    'pending=0', 'timelines=34', 'resumes=1', 'errors=0', 'KMS_STOP', 'LIBDRM_UNLOADED'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                libdrm_guest.validate(good.replace(key, 'wrong', 1), btf)
+        for extra in (good, 'CANNOT LINK EXECUTABLE', 'Call trace:', 'Unknown symbol', 'LIBDRM_FAIL'):
+            with self.assertRaises(ValueError):
+                libdrm_guest.validate(good + extra, btf)
 
     def test_image_replaces_only_board_driver_and_its_checksum(self):
         key, sums = drm_image.MODULE, drm_image.SUMS

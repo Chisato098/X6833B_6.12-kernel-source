@@ -184,6 +184,8 @@ static const struct drm_ioctl_desc kms_requests[] = {
 	DRM_IOCTL_DEF_DRV(MTK_CRTC_GETSFFENCE, mtk_drm_crtc_get_sf_fence_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE, mtk_layering_rule_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MTK_GET_DISPLAY_CAPS, mtk_drm_get_display_caps_ioctl, 0),
+	DRM_IOCTL_DEF_DRV(MTK_GET_SESSION_INFO, mtk_drm_get_info_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_GET_MASTER_INFO, mtk_drm_get_master_info_ioctl, 0),
 	DRM_IOCTL_DEF_DRV(MTK_DUMMY_CMD_ON, replay_read_ovl, DRM_MASTER),
 };
 

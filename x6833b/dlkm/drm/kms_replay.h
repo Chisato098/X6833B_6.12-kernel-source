@@ -11,6 +11,7 @@ struct mtk_ddp_comp;
 struct cmdq_pkt;
 
 int mtk_drm_get_display_caps_ioctl(struct drm_device *dev, void *data, struct drm_file *file);
+int mtk_drm_get_info_ioctl(struct drm_device *dev, void *data, struct drm_file *file);
 void replay_bind_driver(struct drm_device *dev);
 int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode);
 void replay_kms_stop(struct drm_device *dev);

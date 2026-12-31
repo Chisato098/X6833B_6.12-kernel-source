@@ -234,6 +234,8 @@ def check_builds(pair, bundle, target, peer, replay, modeset, baseline=False):
                                                           'mtk_drm_crtc_get_sf_fence_ioctl', 'mtk_drm_crtc_release_fence']
             checks['mtk_drm_drv.o', 'replay_drv.o'] = ['mtk_atomic_check', 'mtk_atomic_commit', 'mtk_atomic_complete',
                                                         'mtk_drm_get_display_caps_ioctl',
+                                                        'mtk_drm_get_master_info_ioctl', 'mtk_drm_get_info_ioctl',
+                                                        'mtk_drm_get_panel_info',
                                                         'mtk_drm_suspend_release_present_fence']
             checks['mtk_fence.o', 'replay_fence.o'] = ['mtk_fence_init', 'mtk_fence_prepare_buf', 'mtk_release_fence',
                                                         'mtk_release_layer_fence', 'mtk_release_present_fence']

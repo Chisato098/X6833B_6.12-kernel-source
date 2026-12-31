@@ -6,6 +6,7 @@
 #include <linux/dma-resv.h>
 #include "mtk_drm_fb.h"
 #include "mtk_drm_gem.h"
+#include "mtk_drm_graphics_base.h"
 #include "kms_replay.h"
 
 static struct mtk_drm_plane planes[OVL_LAYER_NR];
@@ -24,14 +25,20 @@ static const struct drm_gem_object_funcs buffer_funcs = {
 	.free = free_buffer,
 };
 
-/* No mapping or DMA. The fake address is consumed only by the RAM OVL. */
+/* The RGB332 modeset buffer follows the BSP allocation path. The 32bpp
+ * register tests use a fixed address, consumed only by the RAM OVL.
+ */
 int replay_dumb_create(struct drm_file *file, struct drm_device *dev,
 		       struct drm_mode_create_dumb *args)
 {
 	struct mtk_drm_gem_obj *buf;
 	int ret;
 
-	if (args->width != 1080 || args->height != 2460 || args->bpp != 32)
+	if (args->width != 1080 || args->height != 2460)
+		return -EINVAL;
+	if (args->bpp == 8)
+		return mtk_drm_gem_dumb_create(file, dev, args);
+	if (args->bpp != 32)
 		return -EINVAL;
 	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
 	if (!buf)
@@ -239,6 +246,7 @@ static const struct drm_crtc_helper_funcs replay_helpers = {
 
 /* Keep the board state and properties. No interrupts, DSI or clock control. */
 static const struct drm_crtc_funcs replay_funcs = {
+	.set_config = drm_atomic_helper_set_config,
 	.destroy = drm_crtc_cleanup,
 	.reset = mtk_drm_crtc_reset,
 	.atomic_duplicate_state = mtk_drm_crtc_duplicate_state,
@@ -260,6 +268,11 @@ static int get_modes(struct drm_connector *connector)
 	struct mtk_drm_crtc *screen = output.ddp_comp.mtk_crtc;
 	int i;
 
+	/* These come from the V908 panel descriptor, independently of the
+	 * micrometre values returned by MTK_GET_SESSION_INFO.
+	 */
+	connector->display_info.width_mm = 64;
+	connector->display_info.height_mm = 129;
 	for (i = 0; i < screen->avail_modes_num; i++) {
 		struct drm_display_mode *mode;
 
@@ -294,7 +307,10 @@ static const struct mtk_ddp_comp_funcs dsi_funcs = { .io_cmd = panel_info };
 
 int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 {
-	static struct mtk_panel_params params = { .data_rate = 1120 };
+	static struct mtk_panel_params params = {
+		.data_rate = 1120, .lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
+		.physical_width_um = 69170, .physical_height_um = 157560,
+	};
 	static struct mtk_panel_ext ext = { .params = &params };
 	struct mtk_drm_private *priv = dev->dev_private;
 	struct drm_crtc *crtc = priv->crtc[0];
@@ -307,8 +323,11 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	dev_set_drvdata(dev->dev, priv);
 	mtk_fence_init();
 	priv->power_state = true;
-	dev->mode_config.max_width = mode->hdisplay;
-	dev->mode_config.max_height = mode->vdisplay;
+	/* mtk_drm_bind() bounds framebuffers, independently of the LCD mode.
+	 * In particular DrmModeResource::initDimFbId uses a 4096x4096 C8 FB.
+	 */
+	dev->mode_config.min_width = dev->mode_config.min_height = 1;
+	dev->mode_config.max_width = dev->mode_config.max_height = 8192;
 	screen->res_switch = RES_SWITCH_NO_USE;
 	screen->planes = planes;
 	screen->layer_nr = ARRAY_SIZE(planes);
