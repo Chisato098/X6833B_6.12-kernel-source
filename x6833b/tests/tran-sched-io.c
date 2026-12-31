@@ -23,6 +23,7 @@ struct tran_sched_query {
 };
 
 #define TRAN_SCHED_QUERY _IOR('s', 1, struct tran_sched_query)
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define CHECK(x) do { cases++; if (!(x)) { \
 	fprintf(stderr, "TRAN-SCHED FAIL line=%d expr=%s errno=%d\n", __LINE__, #x, errno); \
 	exit(1); } } while (0)
@@ -31,6 +32,7 @@ static int probe;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static int ready, command, finished, worker_policy, worker_cpu, worker_errno;
+static pid_t worker_tid;
 static cpu_set_t worker_affinity;
 
 static ssize_t control(const char *name, const void *data, size_t len)
@@ -63,14 +65,15 @@ static struct tran_sched_query state(void)
 	return q;
 }
 
-static void *render(void *unused)
+static void *render(void *name)
 {
 	struct tran_sched_query q;
 	int next;
 
-	(void)unused;
-	prctl(PR_SET_NAME, "RenderThread");
+	if (prctl(PR_SET_NAME, name))
+		exit(2);
 	pthread_mutex_lock(&lock);
+	worker_tid = syscall(SYS_gettid);
 	ready = 1;
 	pthread_cond_broadcast(&wake);
 	for (;;) {
@@ -80,12 +83,13 @@ static void *render(void *unused)
 		if (next < 0)
 			break;
 		/* Discovery must come from the genuine wakeup hook, not a test call. */
-		worker_errno = ioctl(probe, TRAN_SCHED_QUERY, &q);
+		worker_errno = ioctl(probe, TRAN_SCHED_QUERY, &q) ? errno : 0;
 		if (!worker_errno && !q.animation_task)
-			worker_errno = -123;
+			worker_errno = ENOENT;
 		worker_policy = sched_getscheduler(0);
 		worker_cpu = sched_getcpu();
-		sched_getaffinity(0, sizeof(worker_affinity), &worker_affinity);
+		if (sched_getaffinity(0, sizeof(worker_affinity), &worker_affinity))
+			worker_errno = errno;
 		finished = next;
 		pthread_cond_broadcast(&wake);
 	}
@@ -100,8 +104,102 @@ static void inspect_worker(void)
 	pthread_cond_broadcast(&wake);
 	while (finished != command)
 		pthread_cond_wait(&wake, &lock);
+	if (worker_errno)
+		errno = worker_errno;
 	CHECK(!worker_errno);
 	pthread_mutex_unlock(&lock);
+}
+
+/* A condition variable may be signalled before its waiter leaves the run
+ * queue. In that case try_to_wake_up() legitimately skips the discovery
+ * hook. Observe the first blocked wait on a common CPU, then release it.
+ */
+static int blocked(pid_t tid)
+{
+	char path[64], buf[256], *end;
+	ssize_t len;
+	int fd;
+
+	snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return 0;
+	len = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (len < 1)
+		return 0;
+	buf[len] = '\0';
+	end = strrchr(buf, ')');
+	return end && !strncmp(end, ") S ", 4);
+}
+
+static void animation_pair(const char *leader, char *render_name, int cpu,
+			   const cpu_set_t *original, int policy)
+{
+	static const char * const scenes[] = { "2", "3", "6" };
+	int boosted = cpu == 7 ? SCHED_FIFO : policy;
+	cpu_set_t mask;
+	pthread_t thread;
+
+	ready = command = finished = 0;
+	CPU_ZERO(&mask);
+	CPU_SET(0, &mask);
+	CHECK(!sched_setaffinity(0, sizeof(mask), &mask));
+	CHECK(!prctl(PR_SET_NAME, leader));
+	CHECK(!pthread_create(&thread, NULL, render, render_name));
+	pthread_mutex_lock(&lock);
+	while (!ready)
+		pthread_cond_wait(&wake, &lock);
+	pthread_mutex_unlock(&lock);
+	for (int i = 0; i < 500 && !blocked(worker_tid); i++)
+		usleep(1000);
+	CHECK(blocked(worker_tid));
+	inspect_worker();
+	CHECK(state().animation_task);
+	CHECK(worker_cpu == 0 && CPU_EQUAL(&worker_affinity, &mask));
+	CHECK(!sched_setaffinity(0, sizeof(*original), original));
+	CHECK(!sched_setaffinity(worker_tid, sizeof(*original), original));
+	for (unsigned int i = 0; i < ARRAY_SIZE(scenes); i++) {
+		put("scene", scenes[i]);
+		inspect_worker();
+		CHECK(sched_getscheduler(0) == boosted && worker_policy == boosted);
+		CHECK(!sched_getaffinity(0, sizeof(mask), &mask));
+		CHECK(CPU_COUNT(&mask) == 1 && CPU_ISSET(cpu, &mask));
+		CHECK(CPU_EQUAL(&worker_affinity, &mask) && worker_cpu == cpu);
+		put("scene", "0");
+		inspect_worker();
+		CHECK(sched_getscheduler(0) == policy && worker_policy == policy);
+		CHECK(!sched_getaffinity(0, sizeof(mask), &mask) && CPU_EQUAL(&mask, original));
+		CHECK(CPU_EQUAL(&worker_affinity, original));
+	}
+	/* A later affinity choice must survive scene release. Limit the worker
+	 * alone and make sure a second boost cannot widen that mask either.
+	 */
+	put("scene", "2");
+	CPU_ZERO(&mask);
+	CPU_SET(0, &mask);
+	CHECK(!sched_setaffinity(worker_tid, sizeof(mask), &mask));
+	put("scene", "0");
+	inspect_worker();
+	CHECK(CPU_EQUAL(&worker_affinity, &mask) && worker_policy == policy);
+	put("scene", "3");
+	inspect_worker();
+	CHECK(CPU_EQUAL(&worker_affinity, &mask) && worker_cpu == 0);
+	CHECK(worker_policy == boosted && sched_getscheduler(0) == boosted);
+	/* Exit during an active scene. The next scene must ignore the stale
+	 * pair, and restoration must still run for the live leader.
+	 */
+	pthread_mutex_lock(&lock);
+	command = -1;
+	pthread_cond_broadcast(&wake);
+	pthread_mutex_unlock(&lock);
+	CHECK(!pthread_join(thread, NULL));
+	put("scene", "0");
+	put("scene", "6");
+	CHECK(sched_getscheduler(0) == policy);
+	CHECK(!sched_getaffinity(0, sizeof(mask), &mask) && CPU_EQUAL(&mask, original));
+	put("scene", "0");
+	printf("TRAN-SCHED pair=%s cpu=%d scenes=2,3,6 restored=1 exit=1\n", leader, cpu);
 }
 
 int main(void)
@@ -109,7 +207,6 @@ int main(void)
 	struct tran_sched_query q;
 	struct sched_param original_param;
 	cpu_set_t original, mask;
-	pthread_t thread;
 	char uid[32], sys[64], value[128];
 	FILE *file;
 	unsigned int major, minor;
@@ -176,26 +273,8 @@ int main(void)
 		_exit(control("scene", "2", 1) == -1 && errno == EPERM ? 0 : 3);
 	}
 	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
-	/* Real userspace launcher/render tasks; verify actual scheduling and restore. */
-	CHECK(!prctl(PR_SET_NAME, "ion.XOSLauncher"));
-	CHECK(!pthread_create(&thread, NULL, render, NULL));
-	pthread_mutex_lock(&lock);
-	while (!ready) pthread_cond_wait(&wake, &lock);
-	pthread_mutex_unlock(&lock);
-	inspect_worker();
-	q = state(); CHECK(q.animation_task);
-	for (int i = 0; i < 3; i++) {
-		put("scene", "2"); inspect_worker();
-		CHECK(sched_getscheduler(0) == SCHED_FIFO && worker_policy == SCHED_FIFO);
-		CHECK(!sched_getaffinity(0, sizeof(mask), &mask) && CPU_COUNT(&mask) == 1 && CPU_ISSET(7, &mask));
-		CHECK(CPU_COUNT(&worker_affinity) == 1 && CPU_ISSET(7, &worker_affinity) && worker_cpu == 7);
-		put("scene", "0"); inspect_worker();
-		CHECK(sched_getscheduler(0) == original_policy && worker_policy == original_policy);
-		CHECK(!sched_getaffinity(0, sizeof(mask), &mask) && CPU_EQUAL(&mask, &original));
-		CHECK(CPU_EQUAL(&worker_affinity, &original));
-	}
-	pthread_mutex_lock(&lock); command = -1; pthread_cond_broadcast(&wake); pthread_mutex_unlock(&lock);
-	CHECK(!pthread_join(thread, NULL));
+	animation_pair("ion.XOSLauncher", "RenderThread", 7, &original, original_policy);
+	animation_pair("surfaceflinger", "RenderEngine", 6, &original, original_policy);
 	close(probe);
 	printf("TRAN-SCHED client cases=%u result=0\n", cases);
 	return 0;

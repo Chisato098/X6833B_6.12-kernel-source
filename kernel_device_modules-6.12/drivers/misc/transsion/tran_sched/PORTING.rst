@@ -1,10 +1,11 @@
-X6833B fair.ko -- stock-contract implementation candidate for 6.12
-=================================================================
+.. SPDX-License-Identifier: GPL-2.0-only
 
-This is an isolated implementation candidate, NOT an automatic phone-stage
-entry or a claim that all 17 remaining modules are finished. It uses genuine
-6.12 task, credential, PID, procfs, scheduling, affinity and vendor-hook APIs.
-No 5.10 task_struct offsets, CRC edits, empty hooks or binary module patches.
+X6833B fair.ko -- scene scheduling on 6.12
+==========================================
+
+The TEST12 vendor_dlkm trial loads this implementation through modules.load.
+It uses 6.12 task, credential, PID, procfs, scheduling, affinity and vendor-hook
+APIs. Hardware validation on the X6833B is pending.
 
 Reverse-engineering input
 ------------------------
@@ -68,20 +69,23 @@ Deliberate 6.12 safety adaptations
 Build and runtime evidence
 -------------------------
 
-The actual fair.ko builds against the unchanged v3b 6.12 kernel:43 matching
-imports. A separate marked export-consumer module brings the closure to62.
-All nine exports are consumed with their real types. The host parser test runs
-the actual shared headers with ASan/UBSan; the full host suite has140 tests.
+The TEST12 build has 44 matching imports and nine exports. The separate
+tran-sched-probe module consumes the exports in a marked QEMU guest. Run
+x6833b/dlkm/board_guest.py with --mode policy to exercise the production
+driver alongside the other scheduler, reclaim and slab modules.
 
-The actual product module, unmodified restricted discovery hook and real user
-launcher/render threads pass131 client checks in each of three fresh eight-CPU
-QEMU boots (matrix-v2). Tests include proc copy faults and exact input errors,
-UID/name/PID gates, all four CPU choices, affinity refusal, animation ranges,
-unprivileged write denial, real FIFO transitions/CPU7 binding and restoration,
-and kernel refusal to unload the registered restricted-hook owner. There are no
-physical mailbox, charger, fingerprint, reboot or PMIC operations in this test.
-The first matrix failed before loading the candidate because its fresh QEMU DT
-lacked a model property; the corrected test sets its genuine dummy-virt model.
+The user thread test pins both tasks to CPU0 until the render thread actually
+blocks. A condition-variable signal alone can arrive while the waiter is still
+runnable. In that case try_to_wake_up can legitimately skip the discovery hook.
+The test restores both original masks before applying the first scene.
+
+Two fresh eight-CPU guests passed 211 client checks each, including proc copy
+faults, UID/name/PID checks, all four CPU choices, invalid writes and denied
+unprivileged controls. The real hook discovered both launcher/RenderThread and
+surfaceflinger/RenderEngine. Scenes 2, 3 and 6 selected CPU7 and CPU6 respectively;
+only the launcher pair received FIFO. The test also changes worker affinity,
+exits a worker during a boost and checks the next scene after release. The
+kernel rejects ordinary removal of the restricted-hook owner.
 
 The migrated system libdw cannot process this compiler's DWARF reliably. The
 successful build uses UNCHANGED kernel gendwarfksyms objects relinked to the
@@ -92,10 +96,7 @@ no kernel config or generator logic is changed. See the lab host-tool manifest.
 Remaining before deployment
 ----------------------------
 
-Init/proc-allocation failures, concurrent role replacement and exit, the
-SurfaceFlinger branch, scheduler/affinity operation faults, cpuset/hotplug races,
+Init/proc-allocation failures, concurrent role replacement during a scene write,
+scheduler/affinity operation faults, cpuset/hotplug races,
 Android service/SELinux permission compatibility, and physical policy behavior
-need more coverage. The exact CPU-selection export has no in-tree consumer and
-must not be advertised as active kernel placement. Keep the unresolved stage
-guard until these integration decisions are reviewed. A flash ZIP with fake or
-unverified entries is not a substitute for those gates.
+need more coverage. The CPU-selection export has no in-tree production consumer.

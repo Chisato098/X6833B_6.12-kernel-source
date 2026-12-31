@@ -209,8 +209,10 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, m
     if mode == 'policy':
         result = runtime.checks(text, board, True)
         rows = re.findall(r'^TRAN-SCHED client cases=(\d+) result=0$', text, re.M)
+        pairs = re.findall(r'^TRAN-SCHED pair=(\S+) cpu=(\d+) scenes=2,3,6 restored=1 exit=1$', text, re.M)
+        require(pairs == [('ion.XOSLauncher', '7'), ('surfaceflinger', '6')], 'missing animation pair')
         slab = re.findall(r'^SLAB:(\d+) (\d+) (\d+) (\d+)$', text, re.M)
-        require(len(rows) == 1 and int(rows[0]) >= 131 and len(slab) == 1 and
+        require(len(rows) == 1 and int(rows[0]) >= 211 and len(slab) == 1 and
                 int(slab[0][0]) > 0 and slab[0][0] == slab[0][1], 'incomplete scene or reclaim checks')
         print(result, 'scene checks', rows[0], 'slab counters', slab[0])
     elif mode == 'devices':
