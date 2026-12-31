@@ -2849,10 +2849,14 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 		unsigned long due = READ_ONCE(next), now = jiffies;
 
 		if (time_after_eq(now, due) && cmpxchg(&next, due, now + 3 * HZ) == due)
-			pr_info("[DISP] X6833B OVL: eof=%u size=%ux%u alpha=%u aen=%u afbc=%u dim=%u\n",
+			pr_info("[DISP] X6833B OVL: eof=%u size=%ux%u alpha=%u aen=%u afbc=%u dim=%u pitch=%u rows=%u/%u rgba=%u ovl2l=%u\n",
 				atomic_read(&x6833b_rdma_eof), pending->width, pending->height,
 				alpha, alpha_con, !!pending->prop_val[PLANE_PROP_COMPRESS],
-				fmt == DRM_FORMAT_C8);
+				fmt == DRM_FORMAT_C8, pending->pitch,
+				(u32)state->prop_val[PLANE_PROP_VPITCH],
+				(u32)pending->prop_val[PLANE_PROP_VPITCH],
+				fmt == DRM_FORMAT_ABGR8888 || fmt == DRM_FORMAT_XBGR8888,
+				comp->id == DDP_COMPONENT_OVL0_2L);
 	}
 #endif
 	if (ext_lye_idx != LYE_NORMAL) {

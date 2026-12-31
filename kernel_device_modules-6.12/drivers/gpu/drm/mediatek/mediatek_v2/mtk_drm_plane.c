@@ -222,6 +222,34 @@ static bool x6833b_format_supported(struct drm_plane *plane, u32 format, u64 mod
 		 modifier == (X6833B_FMT_TAG | MTK_FMT_SECURE | MTK_FMT_PREMULTIPLIED));
 }
 
+/* V753 gralloc_extra returns 0 rows for a wide AFBC allocation, while
+ * plane 0 records the padded height. With VPITCH=0 the BSP computes a
+ * zero-length header and points the body at the header. Only reconstruct
+ * this missing value for the exact full-panel RGBA/RGBX PRIME layout.
+ * Keep the atomic property untouched so it cannot leak to the next FB.
+ */
+static void x6833b_afbc_rows(struct mtk_plane_pending_state *p, struct drm_framebuffer *fb)
+{
+	struct drm_gem_object *obj;
+	u32 rows, header;
+
+	if (!p->enable || !(p->modifier & X6833B_OVL_LEGACY) || p->is_sec ||
+	    p->prop_val[PLANE_PROP_COMPRESS] != 1 || p->prop_val[PLANE_PROP_VPITCH] ||
+	    p->prop_val[PLANE_PROP_IS_MML] || p->prop_val[PLANE_PROP_MODE] ||
+	    p->src_x || p->src_y || p->width != 1080 || p->height != 2460 ||
+	    fb->width != p->width || fb->height != p->height || fb->offsets[0] ||
+	    p->pitch != 1088 * 4 || !p->addr || p->addr != mtk_fb_get_dma(fb) ||
+	    (p->format != DRM_FORMAT_ABGR8888 && p->format != DRM_FORMAT_XBGR8888))
+		return;
+	obj = mtk_fb_get_gem_obj(fb);
+	if (!obj || !obj->import_attach)
+		return;
+	rows = ALIGN(fb->height, 8);
+	header = ALIGN((p->pitch / (32 * 4)) * (rows / 8) * 16, SZ_1K);
+	if (p->size == header + p->pitch * rows && obj->size == p->size)
+		p->prop_val[PLANE_PROP_VPITCH] = rows;
+}
+
 static int x6833b_check_blend(struct drm_plane *plane, struct drm_plane_state *base)
 {
 	struct mtk_plane_state *state = to_mtk_plane_state(base);
@@ -857,6 +885,10 @@ static void mtk_plane_atomic_update(struct drm_plane *plane,
 		mtk_plane_state->pending.is_sec = false;
 	for (i = 0; i < PLANE_PROP_MAX; i++)
 		mtk_plane_state->pending.prop_val[i] = mtk_plane_state->prop_val[i];
+#ifdef X6833B_DRM_LEGACY
+	if (priv && priv->data->mmsys_id == MMSYS_MT6789 && !crtc_index)
+		x6833b_afbc_rows(&mtk_plane_state->pending, fb);
+#endif
 
 	wmb(); /* Make sure the above parameters are set before update */
 	mtk_plane_state->pending.dirty = true;
