@@ -12,7 +12,9 @@ from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
 from build import digest, module_versions
-from display_image import TARGETS, TEST13, identity
+import board_dt
+from display_image import MERGED, TARGETS, TEST13, TEST14, identity
+import fox_report
 import guest
 from package import expected_dependencies
 from pair import IMAGE_SHA, NOTE, REPACK, require, sha
@@ -226,9 +228,13 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     source = DLKM['validate_source'](stage)
     image = wrapped / 'vendor_dlkm.img'
     report = json.loads((wrapped / 'verified.json').read_text())
+    first = digest(vendor_boot)
     require(len(source) == 174 and image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
-            and digest(pair / 'Image') == IMAGE_SHA and digest(vendor_boot) == manifest['vendor_boot_sha256']
-            == TEST13, 'wrong guest inputs')
+            and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
+            and digest(merged) == {TEST13: MERGED, TEST14: board_dt.MERGED}.get(first), 'wrong guest inputs')
+    if first == TEST14:
+        require(report['sha256'] == fox_report.DLKM and split_count(manifest) == 39 and
+                manifest['symbol_versions'] == 20211, 'incomplete TEST14 pair')
     records = REPACK['unpack'](vendor_boot.read_bytes())[0]
     display = {n: identity(records['lib/modules/' + n][1]) for n in TARGETS}
     require({n: v['sha256'] for n, v in display.items()} == TARGETS and display == manifest['display'] and

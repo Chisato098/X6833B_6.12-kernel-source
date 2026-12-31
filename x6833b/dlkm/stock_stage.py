@@ -13,7 +13,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 from baseline import checked
 from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, board_sources, digest, image_btf
-from display_image import TARGETS, TEST13, identity
+from display_image import TARGETS, TEST13, TEST14, identity
 import gpu_lab
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
@@ -158,7 +158,8 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
             'incorrect kernel bundle')
     btf = sha(image_btf(image))
     vendor = vendor_boot.read_bytes()
-    require(sha(vendor) == TEST13, 'expected TEST13')
+    require(sha(vendor) in (TEST13, TEST14), 'expected TEST13 or TEST14')
+    require(sha(vendor) != TEST14 or gpu is not None, 'TEST14 needs both production GPU builds')
     files, platform = recovery_files(vendor)
     require(platform == base['platform'] and TARGETS.keys() <= set(base['vendor_boot']) and
             files['modules.load'] == files['modules.load.recovery'] and
