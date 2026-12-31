@@ -165,11 +165,11 @@ static void bind_layer(struct request *r, int layer, uint32_t fb)
 	place(r, layer, fb, &full);
 }
 
-static int create_fb(uint32_t format, uint64_t modifier, uint32_t *id)
+static int create_fb_handle(uint32_t handle, uint32_t format, uint64_t modifier, uint32_t *id)
 {
 	struct drm_mode_fb_cmd2 fb = {
 		.width = WIDTH, .height = HEIGHT, .pixel_format = format,
-		.flags = DRM_MODE_FB_MODIFIERS, .handles = { buffer.handle },
+		.flags = DRM_MODE_FB_MODIFIERS, .handles = { handle },
 		.pitches = { buffer.pitch }, .modifier = { modifier },
 	};
 
@@ -177,6 +177,11 @@ static int create_fb(uint32_t format, uint64_t modifier, uint32_t *id)
 
 	*id = fb.fb_id;
 	return ret;
+}
+
+static int create_fb(uint32_t format, uint64_t modifier, uint32_t *id)
+{
+	return create_fb_handle(buffer.handle, format, modifier, id);
 }
 
 static uint32_t framebuffer(uint32_t format, uint64_t modifier)
@@ -586,7 +591,9 @@ static void check_signal(int fence, int ready)
 		CHECK(!close(fence));
 }
 
-static void frame_sync(uint32_t bg, uint32_t fg)
+#include "scanout.h"
+
+static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 {
 	struct session session = { .type = 1 };
 	struct drm_prime_handle dma = { .handle = buffer.handle, .flags = DRM_CLOEXEC, .fd = -1 };
@@ -597,7 +604,10 @@ static void frame_sync(uint32_t bg, uint32_t fg)
 	_Static_assert(sizeof(struct submit) == 40 && sizeof(struct transform) == 72, "GEM/blob ABI");
 	CHECK(ioctl(fd, 0xc00c6446U, &unknown) == -1 && errno == ENOENT);
 	CHECK(!ioctl(fd, 0xc0106443U, &session) && session.id == 0x10000);
-	CHECK(!ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &dma) && dma.fd >= 0);
+	if (s)
+		scanout_start(s);
+	else
+		CHECK(!ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &dma) && dma.fd >= 0);
 	for (int i = 0; i < 4; i++) {
 		uint32_t index = i + (BITS == 32 ? 1 : 5);
 		uint32_t seq = i + (BITS == 32 ? 1 : 6) + (i >= 2);
@@ -612,8 +622,11 @@ static void frame_sync(uint32_t bg, uint32_t fg)
 		struct transform color = { .mode = 1, .feature = seq & 1 };
 		struct drm_mode_create_blob blob = { .data = PTR(&color), .length = sizeof(color) };
 		struct drm_mode_destroy_blob destroy;
+		struct shared_fb *pair = s ? s->pair[i % 2] : NULL;
 		int current[2];
 
+		if (s)
+			jm_render(s, pair, i);
 		for (int j = 0; j < 2; j++) {
 			data[j].format = j ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_XBGR8888;
 			data[j].ext = -1;
@@ -633,18 +646,21 @@ static void frame_sync(uint32_t bg, uint32_t fg)
 		add(&draw, &display, "PRESENT_FENCE", present.index);
 		add(&draw, &display, "COLOR_TRANSFORM", blob.blob_id);
 		for (int j = 0; j < 2; j++) {
-			struct submit s = { .type = 1, .session = session.id, .layer = j,
-				.enable = 1, .fb = j ? fg : bg, .fd = -1, .ion_fd = dma.fd };
+			struct submit req = { .type = 1, .session = session.id, .layer = j,
+				.enable = 1, .fb = pair ? pair[j].fb : (j ? fg : bg), .fd = -1,
+				.ion_fd = pair ? pair[j].dma : dma.fd };
 
-			CHECK(!ioctl(fd, 0xc0286442U, &s) && s.index == index);
-			current[j] = s.fd;
+			CHECK(!ioctl(fd, 0xc0286442U, &req) && req.index == index);
+			current[j] = req.fd;
 			check_signal(current[j], 0);
 			CHECK(data[j].ovl == j && data[j].ext == -1);
-			place(&draw, j, s.fb, &data[j]);
+			place(&draw, j, req.fb, &data[j]);
 			add(&draw, &layers[j], ENABLE, 1);
 			add(&draw, &layers[j], ALPHA, j ? 128 + i : 255);
-			add(&draw, &layers[j], "NEXT_BUFF_IDX", s.index);
+			add(&draw, &layers[j], "NEXT_BUFF_IDX", req.index);
 		}
+		if (s && previous[0] >= 0)
+			jm_wait(s, previous[0], 4 * i + 3);
 		CHECK(!commit(&draw, DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY));
 		check_signal(present.fd, 0);
 		for (int j = 0; j < 2; j++)
@@ -652,6 +668,8 @@ static void frame_sync(uint32_t bg, uint32_t fg)
 				check_signal(previous[j], 0);
 		CHECK(!commit(&draw, DRM_MODE_ATOMIC_ALLOW_MODESET));
 		check_signal(present.fd, 1);
+		if (s && previous[0] >= 0)
+			jm_events(s->gpu, 3, 1);
 		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
 		CHECK(get(&display, "ACTIVE") && get(&display, "COLOR_TRANSFORM") == blob.blob_id);
 		EXPECT(0x2c, 3);
@@ -683,7 +701,11 @@ static void frame_sync(uint32_t bg, uint32_t fg)
 				bind_layer(&clear, j, 0);
 				add(&clear, &layers[j], "alpha", 65535);
 			}
+			if (s)
+				jm_wait(s, previous[1], 4 * i + 4);
 			CHECK(!commit(&clear, DRM_MODE_ATOMIC_ALLOW_MODESET));
+			if (s)
+				jm_events(s->gpu, 3, 1);
 			if (i == 1)
 				check_signal(pending.fd, 1);
 			read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
@@ -694,7 +716,10 @@ static void frame_sync(uint32_t bg, uint32_t fg)
 			}
 		}
 	}
-	CHECK(!close(dma.fd));
+	if (s)
+		scanout_stop(s);
+	else
+		CHECK(!close(dma.fd));
 	CHECK(!ioctl(fd, 0xc0106444U, &session));
 	CHECK(ioctl(fd, 0xc0106444U, &session) == -1 && errno == EFAULT);
 	printf("KMS_TIMELINE:bits=%d inputs=8 presents=4 queued=1 sf=0 matrices=4 cycle=1\n", BITS);
@@ -721,8 +746,10 @@ int main(int argc, char **argv)
 	bg = framebuffer(DRM_FORMAT_XBGR8888, 0);
 	fg = framebuffer(DRM_FORMAT_ABGR8888, PREMULT);
 	linear = framebuffer(DRM_FORMAT_ABGR8888, 0);
-	if (argc == 2 && !strcmp(argv[1], "timeline")) {
-		frame_sync(bg, fg);
+	if (argc == 2 && (!strcmp(argv[1], "timeline") || !strcmp(argv[1], "shared"))) {
+		struct scanout shared = {};
+
+		frame_sync(bg, fg, !strcmp(argv[1], "shared") ? &shared : NULL);
 		goto free_buffers;
 	}
 	bind_layer(&start, 0, bg);

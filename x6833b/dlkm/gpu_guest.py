@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise SSPM memory discovery and the Mali JM probe in diskless QEMU virt."""
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -9,7 +10,7 @@ import subprocess
 import tempfile
 
 import board_dt
-from build import HERE, digest
+from build import HERE, digest, module_export_records
 import gpu_lab
 import guest
 from pair import IMAGE_SHA, SYM_SHA, require
@@ -160,11 +161,73 @@ def providers(bundle, stage, peer, sspm, model, merged=None):
     return {'lib/modules/' + n: p for n, p in paths.items()}, versions
 
 
+def attach_display(pair, bundle, stage, files, btf, target, replay):
+    """Substitute the RAM CRTC only in this guest, after checking the production closure."""
+    import display_image
+    import drm_guest as drm
+    from drm_lab import DRM, REPLAY
+    manifest = json.loads((stage / 'stages.json').read_text())
+    production = files['lib/modules/' + DRM]
+    virtual = drm.check_builds(pair, bundle, target, replay, True, True)
+    require(manifest['vendor_boot_sha256'] == display_image.TEST14 and
+            digest(production) == display_image.TARGETS[DRM] and
+            module_export_records(production) == module_export_records(replay / REPLAY),
+            'need the TEST14 DRM exports')
+    btf[REPLAY] = virtual['split_btf'][REPLAY]
+    result = {'lib/modules/' + REPLAY if p == production else k: replay / REPLAY if p == production else p
+              for k, p in files.items()}
+    mods = [REPORT['read_module'](p) for p in result.values()]
+    require({m.path.name for m in mods if norm(DRM) in m.depends} ==
+            {'ccci_md_all.ko', 'thermal_interface.ko', 'ged.ko'}, 'unexpected DRM consumer')
+    # Only the host verifier's dependency label changes. No ELF is patched;
+    # the loader resolves all six imports against the test module's exports.
+    audit = [replace(m, depends=tuple(norm(REPLAY) if n == norm(DRM) else n for n in m.depends)) for m in mods]
+    count, errors = check_versions(audit, read_symvers(bundle / 'vmlinux.symvers'))
+    require(not errors, str(errors[:5]))
+    return result, count
+
+
+SHARED = '''
+test ! -e /sys/module/mediatek_drm
+for n in ged thermal_interface ccci_md_all; do test -e /sys/module/x6833b_hrt_test/holders/$n; done
+id=$(cat /sys/class/drm/card0/dev)
+mknod /dev/card0 c ${id%:*} ${id#*:}
+mkdir /dev/dma_heap
+for name in system system-uncached mtk_mm mtk_mm-uncached; do
+    id=$(cat /sys/class/dma_heap/$name/dev)
+    mknod /dev/dma_heap/$name c ${id%:*} ${id#*:}
+done
+mount -t debugfs none /sys/kernel/debug
+buffers=/sys/kernel/debug/dma_buf/bufinfo
+grep '^Total .* objects,' "$buffers" >/tmp/before
+for bits in 32 64; do
+    timeout 45 /display$bits shared || { dmesg | tail -45; exit 1; }
+    grep '^Total .* objects,' "$buffers" >/tmp/after
+    cmp /tmp/before /tmp/after
+    echo "DISPLAY-CLEAN:$bits"
+done
+echo "DISPLAY-COUNTS:$(cat /sys/module/x6833b_hrt_test/parameters/kms_counts)"
+'''
+
+
+def check_display(text):
+    expected = [f'{label}:bits={bits} {detail}' for bits in (32, 64) for label, detail in (
+        ('KMS_PANEL', 'modes=3 planes=15 caps=0x9047'),
+        ('KMS_PRIME', 'UK=11.38 heaps=4 JS0=4 trigger=4 wait=4'),
+        ('KMS_TIMELINE', 'inputs=8 presents=4 queued=1 sf=0 matrices=4 cycle=1'))]
+    require(re.findall(r'^KMS_\w+:bits=.*$', text, re.M) == expected and
+            re.findall(r'^DISPLAY-CLEAN:.*$', text, re.M) == ['DISPLAY-CLEAN:32', 'DISPLAY-CLEAN:64'] and
+            re.findall(r'^DISPLAY-COUNTS:.*$', text, re.M) == ['DISPLAY-COUNTS:8 8 8 2 2 16 0'] and
+            not re.search('DRM_FAIL|import buf handle fail|create Fence Object failed|empty crtc state', text),
+            'incomplete dma-buf or sync file exchange')
+
+
 def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False,
-            llvm=None, merged=None):
+            llvm=None, merged=None, display=None):
     require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             bool(stage) == bool(model) and (not baseline or case == 'legacy') and
-            (not (llvm or merged) or (model and not baseline)), 'invalid guest arguments')
+            (not (llvm or merged) or (model and not baseline)) and (not display or (llvm and merged)),
+            'invalid guest arguments')
     checked(peer, 'peer', bundle)
     tail = '-base' if baseline else ''
     btf = checked(sspm, 'sspm' + tail, bundle)['split_btf']
@@ -172,6 +235,10 @@ def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, m
         btf.update(checked(model, 'model' + tail, bundle)['split_btf'])
     valid = int(case in VALID and not baseline)
     files, count = providers(bundle, stage, peer, sspm, model, merged)
+    if display:
+        from drm_lab import REPLAY
+        from drm_guest import kms_tree
+        files, count = attach_display(pair, bundle, stage, files, btf, *display)
     script = runtime.START + 'echo 7 >/proc/sys/kernel/printk\ncd /lib/modules\n'
     # Keep BTF checks out of the asynchronous driver probe's console output.
     script += 'btf() { sha256sum "/sys/kernel/btf/$1" >>/tmp/live-btf; }\n'
@@ -179,7 +246,7 @@ def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, m
         name = Path(f).name
         if name == CHECK:
             continue
-        script += 'insmod ' + name + '\n'
+        script += 'insmod ' + name + (' modeset=1' if display and name == REPLAY else '') + '\n'
         if name in btf:
             script += 'btf ' + norm(name) + '\n'
         if name == SSPM:
@@ -231,6 +298,12 @@ echo "SCMI:$(cat platform):$(cat qos):$(cat bind):$(cat gpu):$(cat errors)"
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         dtb = Path(tmp) / 'virt.dtb'
         tree(fixture / 'lab.dtb', case, dtb, model, merged)
+        if display:
+            original, dtb = dtb, Path(tmp) / 'display.dtb'
+            kms_tree(original, merged, dtb)
+            work = Path(tmp).resolve() / 'display'
+            work.mkdir()
+            files.update({p.name.replace('client', 'display'): p for p in clients(llvm, work, HERE / 'drm/kms_client.c')})
         if llvm:
             files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), HERE / 'gpu/client.c')})
             script += '''dmesg | grep -q 'Using Dummy Model'
@@ -241,6 +314,8 @@ test "$(cat /sys/module/tinysys_scmi/parameters/errors)" = 0
                 script += '''test "$(cat /sys/module/virt_gpu_mem/parameters/record)" = ok
 cat /proc/mgq/job_status
 '''
+            if display:
+                script += SHARED
             script += '''
 echo 7 >/proc/sys/kernel/printk
 echo 70180000.mali >/sys/bus/platform/drivers/mali/unbind
@@ -257,6 +332,9 @@ echo MALI_UNBOUND
         expect += ['FLASH_SINGLE']
         require(text.count('Parse dt pt=(2,1,2)') == 1 and 'duplicate filename' not in text,
                 'wrong flashlight limits or duplicate registration')
+    if display:
+        check_display(text)
+        print('ARM32/64: four DMA heaps, PRIME import, 16 OVL addresses, eight JS0 and eight release waits')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:
@@ -293,4 +371,6 @@ if __name__ == '__main__':
     parser.add_argument('--baseline', action='store_true')
     parser.add_argument('--llvm', type=Path, help='also run 32/64-bit clients and unbind the model')
     parser.add_argument('--merged', type=Path, help='use staged SSPM and TEST14 flashlight and LK cells')
+    parser.add_argument('--display', type=Path, nargs=2, metavar=('TARGET', 'REPLAY'),
+                        help='also import the same DMA buffers into the G57 and RAM OVL fixtures')
     execute(**vars(parser.parse_args()))

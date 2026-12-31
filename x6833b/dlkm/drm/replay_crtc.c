@@ -10,6 +10,7 @@ static struct mtk_drm_plane planes[OVL_LAYER_NR];
 static struct mtk_dsi output;
 static unsigned int frames, released, errors;
 static unsigned int presented, matrices, blanks, resumes;
+static unsigned int imported;
 
 static void free_buffer(struct drm_gem_object *obj)
 {
@@ -115,6 +116,25 @@ static void replay_flush(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
 
 	if (session != MAKE_MTK_SESSION(MTK_SESSION_PRIMARY, 0))
 		return;
+	/* PRIME imports exercise the board scatter/gather and framebuffer
+	 * callbacks. Check what the RAM OVL latched; never perform DMA here.
+	 */
+	for (int i = 0; i < 2; i++) {
+		struct drm_framebuffer *fb = planes[i].base.state->fb;
+		struct drm_gem_object *obj;
+		u32 addr = 0xf40 + 0x20 * i;
+
+		if (!fb)
+			continue;
+		obj = mtk_fb_get_gem_obj(fb);
+		if (!obj || !obj->import_attach)
+			continue;
+		if (replay_read_ovl(crtc->dev, &addr, NULL) || !addr ||
+		    mtk_fb_get_dma(fb) != addr || mtk_drm_fb_is_secure(fb) ||
+		    obj->size != mtk_fb_get_size(fb) || !to_mtk_gem_obj(obj)->sg)
+			errors++;
+		imported++;
+	}
 	if (state->prop_val[CRTC_PROP_COLOR_TRANSFORM]) {
 		struct disp_ccorr_config *cfg = mtk_crtc_get_color_matrix_data(crtc);
 
@@ -157,6 +177,18 @@ static void replay_enable(struct drm_crtc *crtc, struct drm_atomic_state *atomic
 		resumes++;
 	}
 }
+
+/* In the combined GPU guest this module provides symbols for GED, thermal
+ * and CCCI until poweroff. Report live counts without detaching providers.
+ */
+static int replay_counts(char *buf, const struct kernel_param *param)
+{
+	return sysfs_emit(buf, "%u %u %u %u %u %u %u\n", frames, presented,
+			  matrices, blanks, resumes, imported, errors);
+}
+
+static const struct kernel_param_ops counts_ops = { .get = replay_counts };
+module_param_cb(kms_counts, &counts_ops, NULL, 0400);
 
 static const struct drm_crtc_helper_funcs replay_helpers = {
 	.atomic_begin = replay_begin,

@@ -194,6 +194,8 @@ static const struct drm_driver kms = {
 	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
 	.fops = &fops,
 	.dumb_create = replay_dumb_create,
+	.gem_prime_import = mtk_gem_prime_import,
+	.gem_prime_import_sg_table = mtk_gem_prime_import_sg_table,
 	.ioctls = kms_requests,
 	.num_ioctls = ARRAY_SIZE(kms_requests),
 };

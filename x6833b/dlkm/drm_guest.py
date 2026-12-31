@@ -208,14 +208,7 @@ def kms_tree(virt, merged, dest):
         require(subprocess.check_output([*cmd, dest, guest_node, key]) == raw, 'helper mismatch: ' + key)
 
 
-def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None, leds=None,
-            modeset=False, baseline=False, display_options=None):
-    require(not picture or replay, 'the picture test needs the MT6789 replay and its providers')
-    require(not modeset or (replay and not picture), 'the KMS replay needs its own virtual display')
-    require(not baseline or modeset, 'the pre-fix control needs the KMS replay')
-    require(bool(display_options) == (modeset and not baseline), 'supply --display-options for current KMS')
-    require(not leds or picture, 'the LED test requires a picture replay')
-    led_btf = None
+def check_builds(pair, bundle, target, peer, replay, modeset, baseline=False):
     board, virtual = (json.loads((root / 'build.json').read_text()) for root in (target, peer))
     test, variant = (REPLAY, 'replay') if replay else (PEER, 'guest')
     require(board.get('drm') == 'target' and virtual.get('drm') == variant and
@@ -251,6 +244,18 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
                         'board/guest KMS callback mismatch: ' + name)
     for name in objects:
         require(code(target / name) == code(peer / name), 'board/guest code mismatch: ' + name)
+    return virtual
+
+
+def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None, leds=None,
+            modeset=False, baseline=False, display_options=None):
+    require(not picture or replay, 'the picture test needs the MT6789 replay and its providers')
+    require(not modeset or (replay and not picture), 'the KMS replay needs its own virtual display')
+    require(not baseline or modeset, 'the pre-fix control needs the KMS replay')
+    require(bool(display_options) == (modeset and not baseline), 'supply --display-options for current KMS')
+    require(not leds or picture, 'the LED test requires a picture replay')
+    led_btf = None
+    virtual = check_builds(pair, bundle, target, peer, replay, modeset, baseline)
     if replay:
         files = replay_files(replay, peer)
         script = 'set -eu\n' + ''.join('insmod /' + path + '\n' for path in files) + '''

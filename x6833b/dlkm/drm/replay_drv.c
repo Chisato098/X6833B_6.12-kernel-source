@@ -7,6 +7,8 @@ void replay_bind_driver(struct drm_device *dev)
 	struct mtk_drm_private *priv = dev->dev_private;
 
 	priv->mmsys_dev = dev->dev;
+	priv->dma_dev = dev->dev;
+	dma_set_max_seg_size(dev->dev, DMA_BIT_MASK(32));
 	INIT_WORK(&priv->commit.work, mtk_atomic_work);
 	atomic_set(&priv->kernel_pm.wakelock_cnt, -1);
 	atomic_set(&priv->kernel_pm.status, KERNEL_PM_RESUME);
