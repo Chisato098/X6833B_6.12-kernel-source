@@ -246,8 +246,44 @@ def check_display(text, valid):
             'incomplete dma-buf or sync file exchange')
 
 
+def egl_clients(work, files, ndk, rom, runtime_root, vndk):
+    import vendor_runtime as vr
+    script = ''
+    for bits, arch, entry in ((64, 'aarch64-linux-android', vr.EGL64), (32, 'armv7a-linux-androideabi', vr.EGL32)):
+        script += vr.install(work, files, entry, rom, runtime_root, vndk, second_abi=bits == 32)
+        client = work / f'egl{bits}'
+        subprocess.run([ndk / f'bin/{arch}31-clang', '-O2', '-Wall', '-Wextra', '-Werror',
+                        HERE / 'gpu/egl_client.c', '-ldl', '-o', client], check=True)
+        files[client.name] = client
+    return script + '''
+mv /egl64 /egl32 /vendor/bin/
+for bits in 64 32; do
+    lib=lib
+    if test "$bits" = 64; then lib=lib64; fi
+    export LD_LIBRARY_PATH=/vendor/$lib
+    sha256sum /vendor/$lib/libGLES_mali.so
+    timeout 60 /vendor/bin/egl$bits
+    test "$(cat /sys/module/tinysys_scmi/parameters/errors)" = 0
+    grep '^Total .* objects,' "$buffers" >/tmp/after
+    cmp /tmp/before /tmp/after
+done
+'''
+
+
+def check_egl(text):
+    expected = [line for bits in (64, 32) for line in (
+        f'EGL_START:{bits}', 'EGL_INIT:1.4 vendor=ARM configs=25',
+        'EGL_GL:Mali-G57 MC4 OpenGL ES 3.2 v1.r32p1-01eac0.394145956bc7cd8e697b330aba11e3d3',
+        'EGL_END:shaders=2 draws=2 swaps=2')]
+    require(re.findall('^EGL_.*', text, re.M) == expected and
+            '281306ada226709f6f1fef70808479ec4e04939a0fefd4a9b6365f0a22bbbdf5  /vendor/lib64/libGLES_mali.so\n' in text and
+            'cdb171d156b8c5cec47e060fbf7eb307c25dc5ff9fba17de325662ef5015cedc  /vendor/lib/libGLES_mali.so\n' in text and
+            not re.search('CANNOT LINK EXECUTABLE|Fatal signal|EGL_FAIL', text), 'V753 EGL model failed')
+
+
 def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False,
-            llvm=None, merged=None, display=None):
+            llvm=None, merged=None, display=None, egl=None):
+    require(not egl or display, 'EGL needs the four display DMA heaps')
     require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             bool(stage) == bool(model) and (not baseline or case == 'legacy') and
             (not (llvm or merged) or (model and not baseline)) and (not display or (llvm and merged)),
@@ -340,6 +376,8 @@ cat /proc/mgq/job_status
 '''
             if display:
                 script += SHARED
+            if egl:
+                script += egl_clients(work, files, *egl)
             script += '''
 echo 7 >/proc/sys/kernel/printk
 echo 70180000.mali >/sys/bus/platform/drivers/mali/unbind
@@ -359,6 +397,9 @@ echo MALI_UNBOUND
     if display:
         check_display(text, valid)
         print('ARM32/64: four DMA heaps, PRIME round trips, 16 shared OVL buffers, 16 JS0 and eight release waits')
+    if egl:
+        check_egl(text)
+        print('V753 ARM64/32 EGL 1.4: 25 configs, GLES 3.2, shader compilation, draw and swap on G57 model')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:
@@ -397,4 +438,5 @@ if __name__ == '__main__':
     parser.add_argument('--merged', type=Path, help='use staged SSPM and TEST14 flashlight and LK cells')
     parser.add_argument('--display', type=Path, nargs=2, metavar=('TARGET', 'REPLAY'),
                         help='also import the same DMA buffers into the G57 and RAM OVL fixtures')
+    parser.add_argument('--egl', type=Path, nargs=4, metavar=('NDK', 'ROM', 'RUNTIME', 'VNDK31'))
     execute(**vars(parser.parse_args()))

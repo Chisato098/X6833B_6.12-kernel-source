@@ -60,6 +60,21 @@ and `toolbox_ramdisk` loaded all 356 modules in the expected order, with
 356 matching build IDs and 39 matching live split BTF records. See the
 [current inventory](../ANDROID-BRINGUP.md#current-inventory) for the split.
 
+### Mali userspace on the G57 model
+
+To run the V753 EGL libraries, append `--egl "$NDK" "$ROM" "$RUNTIME" "$VNDK31"`
+to a `gpu_guest.py` run with `--display`, `--model`, `--stage`, `--merged` and
+`--llvm`. Use the Linux x86_64 LLVM prebuilt root from NDK r26 and the extracted
+ROM and APEX trees below. The test pins 66 ELF inputs for each ABI. The linker
+keeps system `libbinder_ndk` and its system C++ Binder dependencies separate
+from VNDK 31. No Android binaries are included in the lab source or images.
+
+Both ARM64 and ARM32 reported EGL 1.4, 25 configs and Mali-G57 MC4 GLES 3.2
+with the r32p1 driver. Each compiled two shaders, drew and swapped twice on a
+32×32 pbuffer, destroyed the context and returned to the original DMA-BUF
+count. The JM model acknowledges work without executing shader instructions.
+This checks submission and API compatibility; it cannot validate pixel values.
+
 ## V753 codec capability tests
 
 These builds are separate from the TEST15 display pair. The 5.10 V753

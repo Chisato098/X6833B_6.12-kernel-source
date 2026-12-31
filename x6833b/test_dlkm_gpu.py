@@ -31,6 +31,22 @@ def transcript(valid):
 
 
 class SharedDisplayTest(unittest.TestCase):
+    def test_both_v753_egl_clients_must_complete(self):
+        lines = []
+        for bits, lib, digest in [(64, 'lib64', '281306ada226709f6f1fef70808479ec4e04939a0fefd4a9b6365f0a22bbbdf5'),
+                                  (32, 'lib', 'cdb171d156b8c5cec47e060fbf7eb307c25dc5ff9fba17de325662ef5015cedc')]:
+            lines.extend([f'{digest}  /vendor/{lib}/libGLES_mali.so', f'EGL_START:{bits}',
+                          'EGL_INIT:1.4 vendor=ARM configs=25',
+                          'EGL_GL:Mali-G57 MC4 OpenGL ES 3.2 v1.r32p1-01eac0.394145956bc7cd8e697b330aba11e3d3',
+                          'EGL_END:shaders=2 draws=2 swaps=2'])
+        good = '\n'.join(lines) + '\n'
+        gpu_guest.check_egl(good)
+        for bad in (good.replace('lib64/', 'lib/'), good.replace('START:32', 'START:64'),
+                    good.replace('G57', 'G52'), good.replace('swaps=2', 'swaps=0', 1),
+                    good.replace('configs=25', 'configs=0'), good + 'Fatal signal 6'):
+            with self.assertRaises(ValueError):
+                gpu_guest.check_egl(bad)
+
     def test_only_the_verified_guest_can_substitute_for_the_drm_provider(self):
         with tempfile.TemporaryDirectory() as name:
             stage = Path(name)
