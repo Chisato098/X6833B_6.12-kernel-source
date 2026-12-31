@@ -1,5 +1,49 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST16 codec trial
+
+Use the matching X6833B ROM and the existing verified `boot_a` on an
+unlocked phone with slot `_a` confirmed, working recovery and backups. If
+TEST15 is already installed, replace **only `vendor_dlkm_a`**. Keep the
+partition sizes, slot, data and vbmeta unchanged. Verify SHA-256 first.
+
+| Partition | Raw image | SHA-256 |
+| --- | --- | --- |
+| `vendor_dlkm_a` | [TEST16](https://gofile.io/d/EnxmwL12), 37,847,040 bytes | `99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc` |
+| `vendor_boot_a` | [TEST15](https://gofile.io/d/BBwJIjrz), 67,108,864 bytes | `9f3867ff127d5f1a1418fb415c42d56ccadbe71b0346937d835e448392e487a8` |
+| `boot_a` | keep existing kernel | `6dd012c5bab2d720396d93278cb63ffef2a9d050fe3e0b297245ba23ba66065b` |
+
+Only `mtk-vcu.ko`, `mtk-vcodec-dec.ko` and `mtk-vcodec-enc.ko` changed in
+the late filesystem. The original V753 daemon answered decoder and encoder
+capability queries on two successive starts in each guest. See the
+[codec tests](#v753-codec-capability-tests) for limits. Playback, recording,
+boot animation and the Android screen still need a phone test.
+
+On the first return to OrangeFox after a black screen, run `sh /cek11`
+in Terminal and photograph the output before rebooting. TEST15's script
+predates this image: `vendor_dlkm_a=lain` is expected when it can read
+TEST16, and `?` means the mapping was unavailable. Neither verifies the
+image. To undo only TEST16, restore [TEST14 vendor_dlkm](https://gofile.io/d/SgMQPjIJ).
+The [TEST15 notes](#test15-display-trial) include the last pair confirmed
+to show an animation and the limits of that rollback.
+
+### Reproduce TEST16
+
+Build both `target` outputs using the [codec instructions](#v753-codec-capability-tests).
+Repeat the [display pair commands](#reproducing-the-display-pair) in fresh
+directories, adding `--video "$OUT/vcu-target" "$OUT/codec-target"` to
+`stock_stage.py`. Both independent runs produced identical raw images.
+`stages.json` SHA-256: `87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7`.
+The 13,365,248-byte EROFS contains 170 modules and four metadata files.
+The local AVB `NONE` footer, hash tree and FEC were checked. The ROM's
+parent vbmeta has not authorized this trial image.
+
+The two Android resolvers each loaded 356 modules in order, with 356
+matching build IDs and 41 live split BTF records. The pair covers 202
+stock requests, 46 aliases and 20,214 symbol versions. Each staging also
+passed the DMA-BUF, PRIME and fence tests with zero, native and legacy
+SSPM properties. See [current inventory](../ANDROID-BRINGUP.md#current-inventory).
+
 ## TEST15 display trial
 
 Use only on the matching X6833B ROM, with an unlocked bootloader, confirmed

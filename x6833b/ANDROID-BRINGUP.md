@@ -17,7 +17,9 @@ restarts. The excerpt lacks early initialization and build IDs. It cannot
 establish which image was running or why the screen was black.
 
 [TEST15](dlkm/README.md#test15-display-trial) isolates the DRM changes from
-codec work. QEMU exercises module loading, shared buffers and display state
+codec work. [TEST16](dlkm/README.md#test16-codec-trial) keeps TEST15's
+`vendor_boot` and changes three late modules to support V753 codec discovery.
+QEMU exercises module loading, shared buffers and display state
 transitions. The real panel, Mali rendering, HiOS lock screen, Trustonic,
 SCP/ADSP firmware and camera still require device validation. Keep the offline
 build products separate from the paired raw trial images.

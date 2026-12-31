@@ -1,6 +1,6 @@
 # Infinix X6833B Linux 6.12 development port
 
-See [the TEST15 display trial](dlkm/README.md#test15-display-trial) for the
+See [the TEST16 codec trial](dlkm/README.md#test16-codec-trial) for the
 paired raw images, SHA-256 values, OrangeFox diagnostics and rollback. The
 last confirmed animation was on TEST10. A usable Android screen still needs
 confirmation on a phone.
