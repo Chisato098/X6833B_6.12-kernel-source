@@ -1,1 +1,0 @@
-export MTK_PLATFORM_VERSION := mt6789

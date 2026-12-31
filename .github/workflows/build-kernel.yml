@@ -1,0 +1,33 @@
+name: X6833B Image.gz
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libelf-dev libssl-dev python3 git curl rsync lz4 zstd
+          git init -q "$RUNNER_TEMP/git-repo"
+          git -C "$RUNNER_TEMP/git-repo" fetch -q --depth=1 https://gerrit.googlesource.com/git-repo 16f1a021f00cb62b8cc8b46e60b4a62060a37dac
+          git -C "$RUNNER_TEMP/git-repo" checkout -q FETCH_HEAD
+          echo "$RUNNER_TEMP/git-repo" >> "$GITHUB_PATH"
+      - name: Prepare pinned tools
+        run: bash scripts/x6833b/fetch-workspace.sh --ws "$RUNNER_TEMP/kleaf" --jobs 4
+      - name: Build kernel only
+        run: bash build.sh --ws "$RUNNER_TEMP/kleaf" --out "$RUNNER_TEMP/dist" --jobs "$(nproc)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Image.gz
+          path: ${{ runner.temp }}/dist/Image.gz
+          if-no-files-found: error

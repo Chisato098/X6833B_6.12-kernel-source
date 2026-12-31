@@ -1,7 +1,0 @@
-
-
-config S6E8FC3_A17_TEST
-	bool "KUnit test for tft_common ddi driver"
-	depends on SEC_KUNIT
-	help
-	  TODO: Describe config fully.
