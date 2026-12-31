@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""TEST13 production stages must stay separate from the QEMU modules."""
+"""Production stages must stay separate from the QEMU modules."""
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import build
     import display_image
     import gpu_lab
+    import load
     import pair
     import ports
     import ports_guest
@@ -23,6 +25,33 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
 
 
 class StockStageTest(unittest.TestCase):
+    def test_insmod_results_are_buffered_in_order_and_checked_against_live_modules(self):
+        groups = dict(vendor_boot=['aee_hangdet.ko'], vendor_dlkm=['late-driver.ko', 'failed.ko'])
+        with tempfile.TemporaryDirectory() as tmp:
+            script = load.HEADER + '''
+insmod() {
+    echo "[  69.328605][ T263] deferred probe"
+    test "$1" != /late/failed.ko
+}
+load_module /lib/modules/aee_hangdet.ko
+load_module /late/late-driver.ko
+load_module /late/failed.ko
+''' + load.FOOTER.split('for a in', 1)[0]
+            output = subprocess.check_output(['sh', '-c', script.replace('/tmp/attempts', 'attempts')],
+                                             cwd=tmp, text=True)
+        self.assertEqual(output.splitlines()[:3], ['[  69.328605][ T263] deferred probe'] * 3)
+        text = output + ('MODULES-BEGIN\nlate_driver 4096 0 - Live 0x0\naee_hangdet 4096 0 - Live 0x0\n'
+                         'virt_fmeter 4096 0 - Live 0x0\nMODULES-END\n')
+        expected = {'vendor_boot': dict(attempted=1, loaded=1, failures=[]),
+                    'vendor_dlkm': dict(attempted=2, loaded=1, failures=['failed.ko'])}
+        self.assertEqual(load.analyze(text, groups, ['virt_fmeter']), expected)
+        for before, after in [('START:failed.ko\n', ''), ('START:failed.ko', 'START:late-driver.ko'),
+                              ('PASS:aee_hangdet.ko', 'PASS:aee_hangdet.ko[ T263] deferred probe'),
+                              ('FAIL:failed.ko', 'PASS:failed.ko'), ('PASS:late-driver.ko', 'FAIL:late-driver.ko'),
+                              ('virt_fmeter ', 'other '), ('deferred probe', 'invalid module format')]:
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                load.analyze(text.replace(before, after), groups, ['virt_fmeter'])
+
     def test_android_resolvers_use_the_expected_lists_before_late_mount(self):
         manifest = dict(insmod=['late.ko'], optional=['other.ko'], stock_aliases={}, split_btf={})
         for resolver, name in [('toolbox', 'modules.load.recovery'), ('toolbox_ramdisk', 'modules.load')]:
