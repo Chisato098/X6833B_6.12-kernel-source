@@ -159,6 +159,18 @@ closure and baseline DMA-BUF totals. `FbCacheInfo::paramIsSame` rejected
 changes to size, stride, format or protection, but accepted a blend-only
 change. This tests the comparison and fresh framebuffer creation separately.
 
+The same guest also alternates two pairs of gralloc buffers over four
+`DrmDevice` commits. It requests wide AFBC explicitly for the background
+and uses a linear premultiplied foreground. The client constructs the
+overlay parameters from plane 0 of each allocation. For AFBC the ordinary
+stride and row fields are both zero; the allocated plane is 1088×2464.
+The real composer queries HRT, prepares input and present fences, updates
+the overlays and triggers the atomic commit. The guest checks both Mali
+and display attachments, the 164 KiB header offset, tile pitch, clipping,
+four present signals, eight release signals and four Mali waits. Only the
+QEMU driver exposes the RAM register reader. Physical rendering, the
+framework's choice of formats and actual panel output need a phone test.
+
 ## V753 codec capability tests
 
 These builds are separate from the TEST15 display pair. The 5.10 V753

@@ -36,6 +36,7 @@ struct jm_fence {
 _Static_assert(sizeof(struct jm_job) == 72 && sizeof(struct jm_fence) == 8, "stock atom ABI");
 _Static_assert(KBASE_IOCTL_MEM_IMPORT == 0xc0188016U, "JM dma-buf import");
 
+#ifndef GR_HWC
 static void check_pixels(int dma, int tag, int write)
 {
 	struct dma_buf_sync sync = { .flags = write ? DMA_BUF_SYNC_WRITE : DMA_BUF_SYNC_READ };
@@ -100,12 +101,10 @@ static void attach_fb(struct scanout *s, int i, const char *name)
 				i & 1 ? PREMULT : 0, &b->fb) && b->fb);
 }
 
-static void scanout_start(struct scanout *s)
+#endif
+
+static void jm_start(struct scanout *s)
 {
-	static const char * const heaps[] = {
-		"/dev/dma_heap/system", "/dev/dma_heap/system-uncached",
-		"/dev/dma_heap/mtk_mm", "/dev/dma_heap/mtk_mm-uncached",
-	};
 	struct kbase_ioctl_version_check uk = { .major = 11, .minor = 38 };
 	struct kbase_ioctl_set_flags flags = {};
 	struct kbase_ioctl_get_context_id id = { .id = ~0U };
@@ -128,8 +127,6 @@ static void scanout_start(struct scanout *s)
 	memset(s->chain, 0, 4096);
 	s->stream = ioctl(s->gpu, KBASE_IOCTL_STREAM_CREATE, &stream);
 	CHECK(s->stream >= 0);
-	for (int i = 0; i < ARRAY_SIZE(heaps); i++)
-		attach_fb(s, i, heaps[i]);
 }
 
 static void jm_events(int gpu, int first, unsigned int count)
@@ -137,7 +134,7 @@ static void jm_events(int gpu, int first, unsigned int count)
 	struct pollfd p = { .fd = gpu, .events = POLLIN };
 	unsigned int seen = 0;
 
-	for (int i = 0; i < count; i++) {
+	for (unsigned int i = 0; i < count; i++) {
 		struct event event;
 
 		CHECK(poll(&p, 1, 5000) == 1 && p.revents == POLLIN);
@@ -189,6 +186,25 @@ static void jm_wait(struct scanout *s, int fence, int seq)
 	CHECK(!poll(&p, 1, 0));
 }
 
+static void jm_stop(struct scanout *s)
+{
+	CHECK(!munmap(s->chain, 4096) && !munmap(s->tracking, 4096));
+	CHECK(!close(s->stream) && !close(s->gpu));
+}
+
+#ifndef GR_HWC
+static void scanout_start(struct scanout *s)
+{
+	static const char * const heaps[] = {
+		"/dev/dma_heap/system", "/dev/dma_heap/system-uncached",
+		"/dev/dma_heap/mtk_mm", "/dev/dma_heap/mtk_mm-uncached",
+	};
+
+	jm_start(s);
+	for (int i = 0; i < ARRAY_SIZE(heaps); i++)
+		attach_fb(s, i, heaps[i]);
+}
+
 static void scanout_stop(struct scanout *s)
 {
 	for (int i = 0; i < 4; i++) {
@@ -200,10 +216,10 @@ static void scanout_stop(struct scanout *s)
 		CHECK(!ioctl(fd, DRM_IOCTL_GEM_CLOSE, &gem));
 		CHECK(!munmap(b->gpu_va, buffer.size) && !close(b->dma));
 	}
-	CHECK(!munmap(s->chain, 4096) && !munmap(s->tracking, 4096));
-	CHECK(!close(s->stream) && !close(s->gpu));
+	jm_stop(s);
 	printf("KMS_PRIME:bits=%d UK=11.38 heaps=4 reexport=4 JS0=8 trigger=4 wait=4 ctx=%u\n",
 	       BITS, s->context);
 }
+#endif
 
 #endif

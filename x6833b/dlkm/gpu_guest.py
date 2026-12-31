@@ -320,7 +320,9 @@ def check_gralloc(text):
         expected.extend(f'GR_BUFFER:{bits} case={i} heap=mtk_mm-uncached stride=1088 ged=1' for i in range(4))
         expected.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
     expected.extend(expected[:4])  # composer repeats the ARM64 allocation cases
-    expected.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4', 'GR_COUNTS:8 8 8 4 3 16 16 0'])
+    expected.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4',
+                     'GR_FRAMES:hrt=4 afbc=4 linear=4 JS0=8 inputs=8 presents=4 waits=4',
+                     'GR_COUNTS:12 12 8 4 3 24 24 0'])
     require(re.findall('^GR_.*', text, re.M) == expected and 'GR_FAIL' not in text,
             'incomplete gralloc, composer or DMA-BUF cleanup')
 
@@ -449,7 +451,7 @@ echo MALI_UNBOUND
         import hwc_guest
         hwc_guest.validate_session(text, btf[REPLAY], False, False)
         check_gralloc(text)
-        print('V753 ARM64/32 gralloc, GED, 12 framebuffer round trips including four through DrmDevice')
+        print('V753 gralloc and GED: 12 FB checks, four DrmDevice AFBC + linear frames and eight JS0 jobs')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:

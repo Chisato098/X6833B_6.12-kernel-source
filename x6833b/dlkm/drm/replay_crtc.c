@@ -151,6 +151,27 @@ static bool replay_shared(struct drm_plane_state *state, unsigned int session, u
  * pending indices and subtractors from the RAM packet after plane updates.
  * The primary session exists only in the timeline client.
  */
+static bool replay_address(struct drm_crtc *crtc, struct drm_plane_state *state, u32 i)
+{
+	struct drm_framebuffer *fb = state->fb;
+	struct mtk_plane_pending_state *p = &to_mtk_plane_state(state)->pending;
+	u32 body = 0xf40 + 0x20 * i, header = body + 4;
+	dma_addr_t start = mtk_fb_get_dma(fb);
+
+	if (!start || replay_read_ovl(crtc->dev, &body, NULL) || !body)
+		return false;
+	if (!p->prop_val[PLANE_PROP_COMPRESS])
+		return body == start;
+	/* The gralloc client imports an uncropped 1080x2460 AFBC surface.
+	 * Check both programmed addresses against the same PRIME allocation:
+	 * 34 x 308 superblocks, each with 16 bytes of header and 1 KiB body.
+	 */
+	return !p->src_x && !p->src_y && p->width == 1080 && p->height == 2460 &&
+		p->pitch == 4352 && p->prop_val[PLANE_PROP_VPITCH] == 2464 &&
+		mtk_fb_get_size(fb) == 10891264 && !replay_read_ovl(crtc->dev, &header, NULL) &&
+		header == start && body == start + 164 * SZ_1K;
+}
+
 static void replay_flush(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
 {
 	struct mtk_crtc_state *state = to_mtk_crtc_state(crtc->state);
@@ -165,15 +186,13 @@ static void replay_flush(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
 	for (int i = 0; i < 2; i++) {
 		struct drm_framebuffer *fb = planes[i].base.state->fb;
 		struct drm_gem_object *obj;
-		u32 addr = 0xf40 + 0x20 * i;
 
 		if (!fb)
 			continue;
 		obj = mtk_fb_get_gem_obj(fb);
 		if (!obj || !obj->import_attach)
 			continue;
-		if (replay_read_ovl(crtc->dev, &addr, NULL) || !addr ||
-		    mtk_fb_get_dma(fb) != addr || mtk_drm_fb_is_secure(fb) ||
+		if (!replay_address(crtc, planes[i].base.state, i) || mtk_drm_fb_is_secure(fb) ||
 		    obj->size != mtk_fb_get_size(fb) || !to_mtk_gem_obj(obj)->sg)
 			errors++;
 		if (replay_shared(planes[i].base.state, session, i, obj))

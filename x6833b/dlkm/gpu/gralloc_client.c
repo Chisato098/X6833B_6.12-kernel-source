@@ -52,6 +52,8 @@ static void inspect(const struct handle *h, int k)
 }
 
 #ifdef GR_HWC
+#include "../drm/hwc_frames.h"
+
 /* OverlayPortParam and FbCacheInfo are private to the V753 ARM64 HWC.
  * Exercise its cache predicate and its actual PRIME/ADDFB2 calls. The
  * cache object here stays empty; we own and remove each created FB.
@@ -161,6 +163,7 @@ int main(void)
 	}
 #ifdef GR_HWC
 	puts("GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4");
+	hwc_frames(lib, device, alloc, release, fd);
 #else
 	CHECK(!close(fd));
 	printf("GR_PRIME:%d fb=4 removed=4\n", BITS);
