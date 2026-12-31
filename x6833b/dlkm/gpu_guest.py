@@ -8,12 +8,13 @@ import re
 import subprocess
 import tempfile
 
-from build import digest
+from build import HERE, digest
 import gpu_lab
 import guest
 from pair import IMAGE_SHA, SYM_SHA, require
 import runtime
 from test9_stage import ANDROID, REPORT, check_versions, norm, read_symvers
+from vcu_guest import clients
 
 VALID = ('legacy', 'native', 'both', 'reserved', 'renumbered')
 INVALID = ('absent', 'zero', 'unaligned', 'too-small', 'out-of-range', 'overflow', 'cells',
@@ -128,9 +129,11 @@ def providers(bundle, stage, peer, sspm, model):
     return {'lib/modules/' + n: p for n, p in paths.items()}, versions
 
 
-def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False):
+def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False,
+            llvm=None):
     require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
-            bool(stage) == bool(model) and (not baseline or case == 'legacy'), 'invalid guest arguments')
+            bool(stage) == bool(model) and (not baseline or case == 'legacy') and
+            (not llvm or (model and not baseline)), 'invalid guest arguments')
     checked(peer, 'peer', bundle)
     tail = '-base' if baseline else ''
     btf = checked(sspm, 'sspm' + tail, bundle)['split_btf']
@@ -190,12 +193,26 @@ echo "SCMI:$(cat platform):$(cat qos):$(cat bind):$(cat gpu):$(cat errors)"
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         dtb = Path(tmp) / 'virt.dtb'
         tree(fixture / 'lab.dtb', case, dtb, model)
+        if llvm:
+            files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), HERE / 'gpu/client.c')})
+            script += '''for bits in 32 64; do timeout 45 /client$bits 0; done
+echo 7 >/proc/sys/kernel/printk
+echo 70180000.mali >/sys/bus/platform/drivers/mali/unbind
+test ! -e /sys/bus/platform/devices/70180000.mali/driver
+test ! -e /sys/class/misc/mali0
+echo MALI_UNBOUND
+'''
         text = guest.run(pair / 'Image', dtb, busybox, script, files, log, timeout=300,
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     expect = [f'SSPM_VALID:{valid}', f'SCMI:{valid}:{int(bool(model))}:{valid if model else 0}:'
               f'{valid if model else 0}:0']
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
+        if llvm:
+            expect += ['MALI_UNBOUND']
+            sessions = re.findall(r'^JM_PASS:(32|64) UK=11[.](\d+) G57r0p1 ctx=(\d+) short=0$', text, re.M)
+            require([(b, m) for b, m, _ in sessions] == [(b, m) for b in ('32', '64') for m in ('38', '46')]
+                    and len({c for _, _, c in sessions}) == 4 and 'JM_FAIL' not in text, 'JM ABI mismatch')
         if valid:
             expect += ['GPU_RECORD_OK']
         status = -1 if baseline else 0
@@ -220,4 +237,5 @@ if __name__ == '__main__':
     parser.add_argument('--stage', type=Path)
     parser.add_argument('--model', type=Path)
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--llvm', type=Path, help='also run 32/64-bit clients and unbind the model')
     execute(**vars(parser.parse_args()))
