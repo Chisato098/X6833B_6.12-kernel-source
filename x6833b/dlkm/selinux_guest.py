@@ -46,6 +46,10 @@ echo SELINUX:normal-ok
 '''
 
 DIAGNOSTIC = r'''
+release=$(/system/bin/toybox uname -r)
+echo "SELINUX:release=$release"
+test "$release" = 6.12.121-android16-fontain-prjkt
+test "$(cat /proc/sys/kernel/osrelease)" = "$release"
 mode 0
 test "$loaded" = 0
 dd if=/fox.policy of=load bs=1048576

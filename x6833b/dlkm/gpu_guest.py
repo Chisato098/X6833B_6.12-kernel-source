@@ -330,7 +330,7 @@ def check_gralloc(text):
 
 
 def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False,
-            llvm=None, merged=None, display=None, egl=None, gralloc=False):
+            llvm=None, merged=None, display=None, egl=None, gralloc=False, diagnostic=None):
     require(not gralloc or egl, 'gralloc needs the V753 EGL runtime')
     require(not egl or display, 'EGL needs the four display DMA heaps')
     require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
@@ -438,8 +438,15 @@ test ! -e /sys/class/misc/mali0
 if dmesg | grep -E 'WARNING: CPU:|BUG:|Call trace:|Internal error:'; then exit 1; fi
 echo MALI_UNBOUND
 '''
-        text = guest.run(pair / 'Image', dtb, busybox, script, files, log, timeout=300,
-                         registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
+        kernel, firmware = pair / 'Image', pair / 'tfa.bin'
+        if diagnostic:
+            from diagnostic_boot import guest_inputs
+            from display_image import TEST17
+            require(gralloc and json.loads((stage / 'stages.json').read_text())['vendor_boot_sha256'] == TEST17,
+                    'use the TEST17 gralloc trial with the diagnostic boot')
+            kernel, firmware = guest_inputs(diagnostic[0], bundle, pair, firmware, files, Path(tmp), diagnostic[1:])
+        text = guest.run(kernel, dtb, busybox, script, files, log, timeout=300,
+                         registers=fixture / 'sram.bin', firmware=firmware, request_enforcing=bool(diagnostic))
     expect = [f'SSPM_VALID:{valid}', f'SCMI:{valid}:{int(bool(model))}:{valid if model else 0}:'
               f'{valid if model else 0}:0']
     if merged:
@@ -497,4 +504,5 @@ if __name__ == '__main__':
                         help='also import the same DMA buffers into the G57 and RAM OVL fixtures')
     parser.add_argument('--egl', type=Path, nargs=4, metavar=('NDK', 'ROM', 'RUNTIME', 'VNDK31'))
     parser.add_argument('--gralloc', action='store_true', help='exercise V753 gralloc and composer with --egl')
+    parser.add_argument('--diagnostic', nargs=3, type=Path, metavar=('ORIGINAL_BOOT', 'BOOT_IMG', 'FIPTOOL'))
     execute(**vars(parser.parse_args()))
