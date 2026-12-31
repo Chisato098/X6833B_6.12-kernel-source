@@ -135,6 +135,29 @@ class AudioRemote(Remote):
         self.mem = stack.enter_context(mmap.mmap(fd, 0x201000, offset=0x3354a000))
         self.regions = []
         self.acks = 0
+        self.pending = None
+
+    def service(self):
+        super().service()
+        self.deliver()
+
+    def deliver(self):
+        ready = _load(self.ready, 2)
+        if ready not in (0, 1):
+            raise ValueError('RX interrupt delivery failed')
+        if ready or self.pending is None:
+            return
+        struct.pack_into('<4I', self.mailbox, 128, 9, 16, 0xffff0000, 0xdeadbeef)
+        self.mailbox[144:160] = self.pending
+        _store(self.clear, 1, 3)
+        _store(self.ready, 1, 3)
+        self.acks += 1
+        self.pending = None
+
+    def verify(self, full):
+        if self.pending is not None:
+            raise ValueError('undelivered RV reply')
+        return super().verify(full)
 
     def audio_message(self, chan, data):
         magic, scene, layers, kind, ack, msg, arg, arg2 = struct.unpack_from('<H4BH2I', data)
@@ -155,11 +178,9 @@ class AudioRemote(Remote):
             self.regions.append(tuple(struct.unpack_from('<II', self.mem, row + d) for d in (0, 384)))
         if ack != 1:
             return
-        if _load(self.ready, 2):
-            raise ValueError('previous reply still pending')
-        struct.pack_into('<4I', self.mailbox, 128, 9, 16, 0xffff0000, 0xdeadbeef)
-        struct.pack_into('<H4BH2I', self.mailbox, 144, 0x8888, scene, (layers & 15) * 16 + 2,
-                         0, 2, msg, 1, arg2)
-        _store(self.clear, 1, 3)
-        _store(self.ready, 1, 3)
-        self.acks += 1
+        # The IRQ can wake the next sender before virt-rv has returned
+        # from synchronize_irq(). Accept the independent TX, then publish
+        # one reply only after the guest releases RX. Never block INFRA.
+        if self.pending is not None:
+            raise ValueError('RV reply queue overflow')
+        self.pending = struct.pack('<H4BH2I', 0x8888, scene, (layers & 15) * 16 + 2, 0, 2, msg, 1, arg2)
