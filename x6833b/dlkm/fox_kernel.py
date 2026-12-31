@@ -10,7 +10,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 import diagnostic_boot
-from display_image import TEST19, TEST22, TEST24, merged_hash
+from display_image import TEST19, TEST22, TEST24, TEST25, merged_hash
 from drm_image import replace_record
 import guest
 from pair import KERNEL_ID, IMAGE_SHA, NOTE, REPACK, require, sha
@@ -134,14 +134,16 @@ def execute(boot, test9, test19, pair, bundle, fixture, busybox, log, candidate,
             'expected TEST19 and BSP kernel')
     image, merged = candidate / 'vendor_boot.img', candidate / 'merged.dtb'
     first = sha(image.read_bytes())
-    require(first in (TEST22, TEST24) and sha(merged.read_bytes()) == merged_hash(first),
+    require(first in (TEST22, TEST24, TEST25) and sha(merged.read_bytes()) == merged_hash(first),
             'expected a pinned OrangeFox trial')
     records = REPACK['unpack'](image.read_bytes())[0]
     expected = update(REPACK['unpack'](base)[0])
-    if first == TEST24:
+    if first in (TEST24, TEST25):
         for name in ('e3-stage.sha256', 'lib/modules/mt6358_battery.ko', 'lib/modules/mtk_battery_manager.ko',
-                     'lib/modules/mediatek-drm.ko', 'cek24'):
+                     'lib/modules/mediatek-drm.ko', 'cek25' if first == TEST25 else 'cek24'):
             expected[name] = records[name]
+    if first == TEST25:
+        expected['lib/modules/aw862xx_haptic.ko'] = records['lib/modules/aw862xx_haptic.ko']
     require(records == expected, 'unexpected recovery scripts')
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp)
