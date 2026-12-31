@@ -3,6 +3,7 @@
 """Isolated MT6789 VCU codec builds and checks against the shipped BSP."""
 from pathlib import Path
 import re
+import subprocess
 
 from build import HERE, REPORT, digest, module_export_records, module_versions
 from ports import functions
@@ -13,6 +14,53 @@ REFS = {'mtk-vcodec-dec.ko': '9ef991d8a7f7362cd0cf2d197b30d82e421c81812ba6a1b406
 PROVIDERS = ('mtk-vcodec-common iommu_gz system_heap mtk_sec_heap mtk-smi-dbg iommu_debug '
              'mtk_slbc thermal_interface mtk-icc-core cpudvfs vip_engine mtk-smi').split()
 PROBE_IMPORTS = {'of_find_node_opts_by_path', 'kstrtouint', 'of_machine_compatible_match'}
+BASE_COMMIT = 'c0304606b4e581f0ce8849281ff48befc9f38008'
+VCU = 'mtk-vcu.ko'
+VCU_REF = '55a80451ba16962496297ea7f2ad60c2116c435271a1791a8fdd61086c616681'
+OF_IMPORTS = {'of_machine_compatible_match', 'of_property_match_string', 'of_root'}
+IOMMU_IMPORTS = {'dma_set_coherent_mask', 'dma_set_mask', 'iommu_get_domain_for_dev'}
+IOMMU_FUNCTIONS = {'mtk_vcu_probe', 'mtk_vcu_io_probe', 'mtk_vcu_mmap',
+                   'mtk_vcu_unlocked_ioctl', 'mtk_vcu_unlocked_compat_ioctl'}
+
+
+def verify_transport(bundle, folder, mode):
+    """The test driver omits IOMMU setup; keep the real send and receive code."""
+    if mode not in ('base', 'target', 'guest-base', 'guest'):
+        raise ValueError('unexpected transport mode')
+    old, new = bundle / 'modules' / VCU, folder / VCU
+    if digest(old) != VCU_REF:
+        raise ValueError('expected the TEST2 VCU reference')
+    a, b = (REPORT['read_module'](path) for path in (old, new))
+    if (any(getattr(a, key) != getattr(b, key) for key in
+            ('vermagic', 'depends', 'aliases', 'softdeps', 'firmware')) or
+            module_export_records(old) != module_export_records(new)):
+        raise ValueError('transport metadata or exports changed')
+    orig, updated = (module_versions(path)[0] for path in (old, new))
+    extra = set() if mode.endswith('base') else OF_IMPORTS
+    missing = IOMMU_IMPORTS if mode.startswith('guest') else set()
+    if (updated.keys() - orig.keys() != extra or orig.keys() - updated.keys() != missing or
+            any(updated[k] != orig[k] for k in updated.keys() & orig.keys())):
+        raise ValueError('transport imports or CRCs changed')
+    ref, now = functions(old), functions(new)
+    changed = {n for n in ref.keys() | now.keys() if ref.get(n) != now.get(n)}
+    if mode.endswith('base') and changed != (IOMMU_FUNCTIONS if missing else set()):
+        raise ValueError('unexpected changes to the transport control build')
+    if not mode.endswith('base') and not {'vcu_compare_version', 'vcu_mapping_dm_addr'} <= changed:
+        raise ValueError('missing V753 protocol and mapping checks')
+    return {'reference': VCU_REF, 'functions': len(now), 'imports': len(updated), 'changed': sorted(changed)}
+
+
+def reference_sources(src, out, sources):
+    # Compile the original files, including __LINE__ in diagnostic calls.
+    # Preserve the independent guest probes and the current Kbuild flags.
+    for name in ('mtk_vcu.c', 'mtk_vcu.h', 'vdec/vdec_vcu_if.c', 'venc/venc_vcu_if.c',
+                 'vdec/vdec_common_if.c', 'venc/venc_common_if.c'):
+        if name in sources:
+            path = out / 'original' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            ref = BASE_COMMIT + ':' + str(sources[name].relative_to(src))
+            path.write_bytes(subprocess.check_output(['git', '-C', src, 'show', ref]))
+            sources[name] = path
 
 
 def prepare(src, out, mode):
@@ -28,6 +76,7 @@ def prepare(src, out, mode):
             raise ValueError('review VCU compilation units')
         files.update({n: base / n for n in units})
     files.update({str(f.relative_to(base)): f for f in sorted(base.rglob('*.h'))})
+    files['mtk_vcu.h'] = base.parent / 'mtk-vcu/mtk_vcu.h'
     if mode.startswith('guest'):
         files.update({side + '_probe.c': HERE / 'codec/probe.c' for side in ('dec', 'enc')})
     return files, PROVIDERS, {Path(n).stem for n in REFS}

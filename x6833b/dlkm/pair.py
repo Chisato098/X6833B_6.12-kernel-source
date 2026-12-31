@@ -238,7 +238,7 @@ def replace_vcu(bundle, build_dir, dest):
     meta = json.loads((build_dir / 'build.json').read_text())
     name = 'mtk-vcu.ko'
     old, new = bundle / 'modules' / name, build_dir / name
-    require(meta.get('vcu') == 'target' and meta['image'] == IMAGE_SHA and
+    require(meta.get('vcu') in ('base', 'target') and meta['image'] == IMAGE_SHA and
             sha(gzip.decompress((bundle / 'Image.gz').read_bytes())) == IMAGE_SHA and
             sha((bundle / 'vmlinux.symvers').read_bytes()) == meta['kernel_symvers'] == SYM_SHA and
             meta['reference'] == sha(old.read_bytes()) and

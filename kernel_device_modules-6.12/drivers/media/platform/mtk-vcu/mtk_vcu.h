@@ -7,6 +7,9 @@
 #ifndef MTK_VCU_H
 #define MTK_VCU_H
 
+/* Separate from the firmware revision checked on the first V4L2 open. */
+#define MTK_VCU_IPI_VERSION "vcodec-ipi-6.12"
+
 #include <aee.h>
 #include <linux/fdtable.h>
 #include <linux/platform_device.h>

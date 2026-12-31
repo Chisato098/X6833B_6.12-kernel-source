@@ -26,6 +26,9 @@
 #include <linux/semaphore.h>
 #include <linux/suspend.h>
 #include <linux/uaccess.h>
+#ifdef X6833B_VCU_IPI
+#include <linux/unaligned.h>
+#endif
 #include <linux/compat.h>
 #include <linux/freezer.h>
 #include <linux/pm_runtime.h>
@@ -117,6 +120,19 @@
 #define MAP_TYPE_SHMEM_MM_PA 3
 
 struct mtk_vcu *vcu_ptr;
+#ifdef X6833B_VCU_IPI
+/* Same lifetime and lock as the single registered vpud, including after
+ * unexpected exit. Never infer the protocol from the calling process ABI.
+ */
+static bool x6833b_ipi_510;
+static unsigned long x6833b_commit_len;
+
+static bool x6833b_codec_board(void)
+{
+	return of_machine_is_compatible("mediatek,MT6789") &&
+		of_property_match_string(of_root, "model-external-name", "Infinix X6833B") == 0;
+}
+#endif
 static char *vcodec_param_string = "";
 
 inline unsigned int ipi_id_to_inst_id(int id)
@@ -1857,6 +1873,14 @@ void *vcu_mapping_dm_addr(struct platform_device *pdev,
 	d_va_start = (uintptr_t)VCU_DMEM0_VIRT(vcu);
 	d_off = d_vma - VCU_DMEM0_VMA(vcu);
 
+#ifdef X6833B_VCU_IPI
+	/* The 32-bit service commits just the pages containing the codec
+	 * shared section. Never accept a table in the unused tail of d_va.
+	 */
+	if (vcu == vcu_ptr && READ_ONCE(x6833b_ipi_510) &&
+	    d_off >= READ_ONCE(x6833b_commit_len))
+		return NULL;
+#endif
 	if (dtcm_dmem_addr == 0UL || d_off >= VCU_DMEM0_LEN(vcu)) {
 		dev_info(&pdev->dev, "[VCU] %s: Invalid vma 0x%lx len %lx\n",
 			__func__, dtcm_dmem_addr, VCU_DMEM0_LEN(vcu));
@@ -1911,6 +1935,11 @@ EXPORT_SYMBOL_GPL(vcu_load_firmware);
 int vcu_compare_version(struct platform_device *pdev,
 			const char *expected_version)
 {
+#ifdef X6833B_VCU_IPI
+	if (expected_version && !strcmp(expected_version, MTK_VCU_IPI_VERSION) &&
+	    !IS_ERR_OR_NULL(pdev) && platform_get_drvdata(pdev) == vcu_ptr)
+		return READ_ONCE(x6833b_ipi_510) ? -1 : 0;
+#endif
 	return 0;
 }
 EXPORT_SYMBOL_GPL(vcu_compare_version);
@@ -1925,6 +1954,14 @@ void vcu_get_task(struct task_struct **task, int reset)
 		vcud_task = NULL;
 	else if (reset == 2 && current == vcud_task)
 		vcud_task = NULL;
+#ifdef X6833B_VCU_IPI
+	if (!vcud_task && reset) {
+		if (READ_ONCE(x6833b_ipi_510))
+			WRITE_ONCE(vcu_ptr->run.signaled, 0);
+		WRITE_ONCE(x6833b_ipi_510, false);
+		WRITE_ONCE(x6833b_commit_len, 0);
+	}
+#endif
 
 	if (task)
 		*task = vcud_task;
@@ -2000,6 +2037,24 @@ static int vcu_ipi_handler(struct mtk_vcu *vcu, unsigned long arg, size_t size)
 
 	if (share_buff_data.id < (int)IPI_MAX &&
 		ipi_desc[share_buff_data.id].handler != NULL) {
+#ifdef X6833B_VCU_IPI
+		/* V753 announces itself with the 28-byte run structure in a
+		 * SET_OBJECT80. Leave the native transport and VCP untouched.
+		 */
+		if (share_buff_data.id == IPI_VCU_INIT && vcu == vcu_ptr &&
+		    x6833b_codec_board()) {
+			bool legacy = size == sizeof(struct vcu_share_obj80);
+			u32 on = get_unaligned_le32(share_buff_data.share_buf);
+
+			if (legacy && (share_buff_data.len != offsetofend(struct vcu_run, enc_capability) ||
+				       on > 1))
+				return -EINVAL;
+			mutex_lock(&vpud_task_mutex);
+			if (on == 1 && vcud_task == current->group_leader)
+				WRITE_ONCE(x6833b_ipi_510, legacy);
+			mutex_unlock(&vpud_task_mutex);
+		}
+#endif
 		non_ack = ipi_desc[share_buff_data.id].handler(share_buff_data.share_buf,
 			share_buff_data.len,
 			ipi_desc[share_buff_data.id].priv);
@@ -2410,7 +2465,9 @@ static int mtk_vcu_mmap(struct file *file, struct vm_area_struct *vma)
 
 	if (pa_start >= MAP_SHMEM_COMMIT_BASE &&
 		pa_end <= MAP_SHMEM_COMMIT_END) {
+#ifndef X6833B_VCU_IPI
 		VCU_DMEM0_VMA(vcu_dev) = vma->vm_start;
+#endif
 		vcu_dbg_log("[VCU] map SHMEM_COMMIT, va_start=0x%lx\n", vma->vm_start);
 		goto valid_map;
 	}
@@ -2502,6 +2559,13 @@ valid_map:
 		pr_err("[VCU] Remapping vmalloc memory, error: %d\n", err);
 		return -EAGAIN;
 	}
+#ifdef X6833B_VCU_IPI
+	if (pa_start >= MAP_SHMEM_COMMIT_BASE && pa_end <= MAP_SHMEM_COMMIT_END) {
+		WRITE_ONCE(VCU_DMEM0_VMA(vcu_dev), vma->vm_start);
+		if (vcu_dev == vcu_ptr)
+			WRITE_ONCE(x6833b_commit_len, length);
+	}
+#endif
 	return 0;
 }
 

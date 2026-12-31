@@ -107,7 +107,7 @@ def build(args):
                   vcu / 'mtk_vcu.h', vcu / 'mtk_vcodec_mem.h']
         providers = VCU_PROVIDERS
         expected = {'mtk-vcu'}
-        if args.vcu == 'guest':
+        if args.vcu.startswith('guest'):
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
     if args.codec:
@@ -134,6 +134,9 @@ def build(args):
                 if rel in sources:
                     raise ValueError('duplicate board source: ' + rel)
                 sources[rel] = f
+    if (args.vcu or args.codec or '').endswith('base'):
+        import codec_lab
+        codec_lab.reference_sources(src, out, sources)
     for rel, f in sources.items():
         (out / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, out / rel)
@@ -151,7 +154,7 @@ def build(args):
     # External Kbuild leaves absolute paths in __FILE__, allocation tags
     # and DWARF. These also change the ELF build ID before --strip-debug.
     # Only remap compiler paths: keep the original filenames and module ABI.
-    if args.board or args.ports or args.leds or args.drm or args.gpu or args.codec:
+    if args.board or args.ports or args.leds or args.drm or args.gpu or args.codec or args.vcu:
         flags = [f'-fdebug-prefix-map={src}=/x6833b/kernel',
                  f'-fdebug-prefix-map={gki}=/x6833b/gki',
                  f'-ffile-prefix-map={out}=/x6833b/dlkm']
@@ -248,7 +251,8 @@ if __name__ == '__main__':
     parser.add_argument('--tools', type=Path, help='Android kernel tools with bin/ and lib64/')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
-    mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
+    mode.add_argument('--vcu', choices=('base', 'guest-base', 'target', 'guest'),
+                      help='build only VCU for the board or diskless virt')
     mode.add_argument('--codec', choices=('base', 'guest-base', 'target', 'guest'),
                       help='build the MT6789 video decoder and encoder')
     mode.add_argument('--leds', choices=('base', 'target'), help='build the MTK LED core for the X6833B PWM driver')

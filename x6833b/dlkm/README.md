@@ -289,7 +289,7 @@ python3 "$D/build.py" "$GKI" "$P/bundle" "$P/local" --llvm "$LLVM/bin" \
     --tools "$TOOLS" --gendwarfksyms "$DWARF" --board
 python3 "$D/pair.py" extend "$P" "$P/local" "$P/baseline"
 python3 "$D/build.py" "$GKI" "$P/baseline" "$P/board-vcu" --llvm "$LLVM/bin" \
-    --tools "$TOOLS" --gendwarfksyms "$DWARF" --vcu target
+    --tools "$TOOLS" --gendwarfksyms "$DWARF" --vcu base
 python3 "$D/pair.py" replace_vcu "$P/baseline" "$P/board-vcu" "$P/full"
 python3 "$D/../stage-android.py" "$P/full" "$P/normal" --strip "$LLVM/bin/llvm-strip"
 python3 "$D/test9_stage.py" "$TEST9" "$P/full" "$P/normal" "$P/stage"
