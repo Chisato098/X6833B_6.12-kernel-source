@@ -662,7 +662,7 @@ static void check_signal(int fence, int ready)
 
 #include "scanout.h"
 
-static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
+static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s, int startup)
 {
 	struct session session = { .type = 1 };
 	struct drm_prime_handle dma = { .handle = buffer.handle, .flags = DRM_CLOEXEC, .fd = -1 };
@@ -741,7 +741,12 @@ static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 			jm_events(s->gpu, 4, 1);
 		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
 		CHECK(get(&display, "ACTIVE") && get(&display, "COLOR_TRANSFORM") == blob.blob_id);
-		EXPECT(0x2c, 3);
+		EXPECT(0x2c, startup ? 0x103 : 3);
+		if (startup) {
+			EXPECT(0x102c, 0x100);
+			EXPECT(0x24, 0x07000001);
+			EXPECT(0x1024, 0x07000005);
+		}
 		EXPECT(0x50, 0x02803180 + i);
 		destroy.blob_id = blob.blob_id;
 		CHECK(!ioctl(fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &destroy));
@@ -823,10 +828,11 @@ int main(int argc, char **argv)
 	bg = framebuffer(DRM_FORMAT_XBGR8888, 0);
 	fg = framebuffer(DRM_FORMAT_ABGR8888, PREMULT);
 	linear = framebuffer(DRM_FORMAT_ABGR8888, 0);
-	if (argc == 2 && (!strcmp(argv[1], "timeline") || !strcmp(argv[1], "shared"))) {
+	if (argc == 2 && (!strcmp(argv[1], "timeline") || !strcmp(argv[1], "shared") ||
+			  !strcmp(argv[1], "routed"))) {
 		struct scanout shared = {};
 
-		frame_sync(bg, fg, !strcmp(argv[1], "shared") ? &shared : NULL);
+		frame_sync(bg, fg, !strcmp(argv[1], "timeline") ? NULL : &shared, !strcmp(argv[1], "routed"));
 		goto free_buffers;
 	}
 	bind_layer(&start, 0, bg);

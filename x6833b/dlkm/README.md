@@ -199,18 +199,24 @@ closure and baseline DMA-BUF totals. `FbCacheInfo::paramIsSame` rejected
 changes to size, stride, format or protection, but accepted a blend-only
 change. This tests the comparison and fresh framebuffer creation separately.
 
-The same guest also alternates two pairs of gralloc buffers over four
-`DrmDevice` commits. It requests wide AFBC explicitly for the background
-and uses a linear premultiplied foreground. The client constructs the
-overlay parameters from plane 0 of each allocation. For AFBC the ordinary
-stride and row fields are both zero; the allocated plane is 1088×2464.
-The first two commits use the vertical stride from `gralloc_extra_query`
-(zero), then two use the explicit plane height. The header offset must
-be identical in all four commits. Use the TEST17 target for this check.
+With TEST17 and a fresh replay build, `--gralloc` also runs the OVL connect,
+config and start callbacks on both RAM register banks. The client verifies
+the ROI and relay control, OVL0's background input from OVL0_2L and the
+per-layer compression and enable bits. It alternates two pairs of gralloc
+buffers over six `DrmDevice` commits. The first four combine a wide AFBC
+background with a linear premultiplied foreground. The last two keep only
+the opaque 1080×2460 AFBC layer, with plane alpha disabled.
+
+The ordinary AFBC stride and row fields are both zero. The allocated plane
+is 1088×2464. The first pair uses zero rows from `gralloc_extra_query`, the
+next uses 2464 and the last uses 2460 from V753 `HWCBuffer::setupPrivateHandle`.
+That last path substitutes the visible height for zero in this guest. The
+client supplies byte pitch from plane 0 and sets compression explicitly.
+The phone's framework and allocator may supply different metadata.
 The real composer queries HRT, prepares input and present fences, updates
 the overlays and triggers the atomic commit. The guest checks both Mali
 and display attachments, the 164 KiB header offset, tile pitch, clipping,
-four present signals, eight release signals and four Mali waits. Only the
+six present signals, ten release signals and six Mali waits. Only the
 QEMU driver exposes the RAM register reader. Physical rendering, the
 framework's choice of formats and actual panel output need a phone test.
 

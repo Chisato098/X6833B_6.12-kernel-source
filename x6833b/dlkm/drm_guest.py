@@ -231,7 +231,8 @@ def check_builds(pair, bundle, target, peer, replay, modeset, baseline=False):
                   ('mtk_drm_crtc.o', 'replay_crtc.o'): ['mtk_drm_crtc_set_property', 'mtk_drm_crtc_get_property',
                                                         'mtk_drm_crtc_duplicate_state']}
         if not baseline:
-            checks['mtk_disp_ovl.o', 'replay_ovl.o'].append('compr_l_config_AFBC_V1_2')
+            checks['mtk_disp_ovl.o', 'replay_ovl.o'] += ['compr_l_config_AFBC_V1_2', 'mtk_ovl_connect',
+                                                         'mtk_ovl_config', 'mtk_ovl_start']
             checks['mtk_drm_crtc.o', 'replay_crtc.o'] += ['mtk_drm_crtc_plane_update', 'mtk_drm_crtc_plane_disable',
                                                           'mtk_drm_crtc_mode_check', 'mtk_drm_crtc_getfence_ioctl',
                                                           'mtk_drm_crtc_get_sf_fence_ioctl', 'mtk_drm_crtc_release_fence']

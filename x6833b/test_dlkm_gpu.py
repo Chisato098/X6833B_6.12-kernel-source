@@ -41,16 +41,17 @@ class SharedDisplayTest(unittest.TestCase):
             lines.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
         lines.extend(lines[1:5])
         lines.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4',
-                      'GR_AFBC:zero=2 explicit=2 header=167936',
-                      'GR_FRAMES:hrt=4 afbc=4 linear=4 JS0=8 inputs=8 presents=4 waits=4',
-                      'GR_COUNTS:12 12 8 4 3 24 24 0'])
+                      'GR_AFBC:zero=2 explicit=2 hwc2460=2 header=167936',
+                      'GR_FRAMES:hrt=6 afbc=6 linear=4 JS0=12 inputs=10 presents=6 waits=6',
+                      'GR_COUNTS:14 14 8 4 3 26 26 0'])
         good = '\n'.join(lines) + '\n'
         gpu_guest.check_gralloc(good)
         for old, new in [('lib64/', 'lib/'), ('stride=1088', 'stride=1080'), ('ged=1', 'ged=0'),
                          ('GR_CLEAN:32', ''), ('case=1', 'case=3'), ('mismatch=20', 'mismatch=19'),
-                         ('removed=4', 'removed=3'), ('24 24 0', '24 24 1'), ('24 24', '24 23'),
-                         ('afbc=4', 'afbc=0'), ('JS0=8', 'JS0=7'), ('waits=4', 'waits=3'),
-                         ('zero=2', 'zero=0'), ('header=167936', 'header=0'), ('12 12 8', '12 8 8')]:
+                         ('removed=4', 'removed=3'), ('26 26 0', '26 26 1'), ('26 26', '26 25'),
+                         ('afbc=6', 'afbc=0'), ('JS0=12', 'JS0=7'), ('waits=6', 'waits=3'),
+                         ('hwc2460=2', 'hwc2460=1'), ('inputs=10', 'inputs=8'), ('presents=6', 'presents=4'),
+                         ('zero=2', 'zero=0'), ('header=167936', 'header=0'), ('14 14 8', '14 8 8')]:
             with self.assertRaises(ValueError):
                 gpu_guest.check_gralloc(good.replace(old, new, 1))
 

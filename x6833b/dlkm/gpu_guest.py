@@ -211,7 +211,7 @@ mount -t debugfs none /sys/kernel/debug
 buffers=/sys/kernel/debug/dma_buf/bufinfo
 grep '^Total .* objects,' "$buffers" >/tmp/before
 for bits in 32 64; do
-    timeout 45 /display$bits shared || { dmesg | tail -45; exit 1; }
+    timeout 45 /display$bits @DISPLAY_MODE@ || { dmesg | tail -45; exit 1; }
     if test -f /proc/mgq/job_status; then
         test "$(cat /sys/module/virt_gpu_mem/parameters/record)" = ok
         awk -v b="$bits" '/^ctx:/ {c=$2} /^job:/ {print "DISPLAY-QOS:" b ":" c ":" $2}' /proc/mgq/job_status
@@ -322,9 +322,9 @@ def check_gralloc(text):
         expected.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
     expected.extend(expected[:4])  # composer repeats the ARM64 allocation cases
     expected.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4',
-                     'GR_AFBC:zero=2 explicit=2 header=167936',
-                     'GR_FRAMES:hrt=4 afbc=4 linear=4 JS0=8 inputs=8 presents=4 waits=4',
-                     'GR_COUNTS:12 12 8 4 3 24 24 0'])
+                     'GR_AFBC:zero=2 explicit=2 hwc2460=2 header=167936',
+                     'GR_FRAMES:hrt=6 afbc=6 linear=4 JS0=12 inputs=10 presents=6 waits=6',
+                     'GR_COUNTS:14 14 8 4 3 26 26 0'])
     require(re.findall('^GR_.*', text, re.M) == expected and 'GR_FAIL' not in text,
             'incomplete gralloc, composer or DMA-BUF cleanup')
 
@@ -355,7 +355,10 @@ def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, m
         name = Path(f).name
         if name == CHECK:
             continue
-        script += 'insmod ' + name + (' modeset=1' if display and name == REPLAY else '') + '\n'
+        options = ''
+        if display and name == REPLAY:
+            options = ' modeset=1 startup=1' if gralloc else ' modeset=1'
+        script += 'insmod ' + name + options + '\n'
         if name in btf:
             script += 'btf ' + norm(name) + '\n'
         if name == SSPM:
@@ -424,7 +427,7 @@ test "$(cat /sys/module/tinysys_scmi/parameters/errors)" = 0
 cat /proc/mgq/job_status
 '''
             if display:
-                script += SHARED
+                script += SHARED.replace('@DISPLAY_MODE@', 'routed' if gralloc else 'shared')
             if egl:
                 script += egl_clients(work, files, *egl, gralloc=gralloc)
             script += '''
@@ -453,7 +456,7 @@ echo MALI_UNBOUND
         import hwc_guest
         hwc_guest.validate_session(text, btf[REPLAY], False, False)
         check_gralloc(text)
-        print('V753 gralloc and GED: 12 FB checks, four DrmDevice AFBC + linear frames and eight JS0 jobs')
+        print('V753 gralloc and GED: 12 FB checks, six AFBC frames including two single-layer, 12 JS0 jobs')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:

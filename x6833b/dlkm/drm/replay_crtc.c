@@ -167,7 +167,8 @@ static bool replay_address(struct drm_crtc *crtc, struct drm_plane_state *state,
 	 * 34 x 308 superblocks, each with 16 bytes of header and 1 KiB body.
 	 */
 	return !p->src_x && !p->src_y && p->width == 1080 && p->height == 2460 &&
-		p->pitch == 4352 && p->prop_val[PLANE_PROP_VPITCH] == 2464 &&
+		p->pitch == 4352 && (p->prop_val[PLANE_PROP_VPITCH] == 2460 ||
+				     p->prop_val[PLANE_PROP_VPITCH] == 2464) &&
 		mtk_fb_get_size(fb) == 10891264 && !replay_read_ovl(crtc->dev, &header, NULL) &&
 		header == start && body == start + 164 * SZ_1K;
 }
@@ -408,7 +409,7 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	output.conn.state->best_encoder = &output.encoder;
 	output.conn.state->crtc = crtc;
 	drm_connector_get(&output.conn);
-	return 0;
+	return replay_start_ovl(crtc);
 }
 
 void replay_kms_stop(struct drm_device *dev)

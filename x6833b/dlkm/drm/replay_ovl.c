@@ -7,6 +7,8 @@ struct cmdq_pkt replay_ovl_packet;
 /* OVL0_2L at 0, OVL0 at 0x1000, GCE backup slots at 0x2000. */
 static u32 registers[3 * SZ_4K / sizeof(u32)];
 static int packet_error;
+static bool startup;
+module_param(startup, bool, 0400);
 static struct mtk_disp_ovl overlay = {
 	.ddp_comp = {
 		.id = DDP_COMPONENT_OVL0_2L,
@@ -45,6 +47,43 @@ int replay_read_ovl(struct drm_device *dev, void *data, struct drm_file *file)
 		return -EINVAL;
 	*offset = registers[*offset / 4];
 	return packet_error;
+}
+
+/* Exercise the primary video path before the first PRIME import. Keep the
+ * actual relay bit and second engine's background input across layer changes.
+ * This is the RAM packet transport; no clocks, resets or IRQs are requested.
+ */
+int replay_start_ovl(struct drm_crtc *crtc)
+{
+	const struct drm_display_mode *mode = &crtc->state->adjusted_mode;
+	struct golden_setting_context gs = {
+		.is_vdo_mode = 1, .dst_width = mode->hdisplay, .dst_height = mode->vdisplay,
+		.vrefresh = drm_mode_vrefresh(mode),
+	};
+	struct mtk_ddp_config cfg = {
+		.w = gs.dst_width, .h = gs.dst_height, .vrefresh = gs.vrefresh,
+		.clock = mode->clock, .bpc = 8, .source_bpc = 10, .p_golden_setting_context = &gs,
+	};
+	struct cmdq_pkt *pkt = &replay_ovl_packet;
+
+	if (!startup)
+		return 0;
+	if (gs.dst_width != 1080 || gs.dst_height != 2460 || gs.vrefresh != 120)
+		return -EINVAL;
+	for (int i = 0; i < 2; i++) {
+		struct mtk_ddp_comp *comp = i ? &second.ddp_comp : &overlay.ddp_comp;
+		u32 *r = &registers[comp->regs_pa / 4];
+
+		comp->funcs->connect(comp, pkt, i ? DDP_COMPONENT_OVL0_2L : DDP_COMPONENT_ID_MAX,
+				     i ? DDP_COMPONENT_RDMA0 : DDP_COMPONENT_OVL0);
+		comp->funcs->config(comp, &cfg, pkt);
+		comp->funcs->start(comp, pkt);
+		if (packet_error || r[0xc / 4] != 1 || r[0x20 / 4] != ((2460 << 16) | 1080) ||
+		    r[0x24 / 4] != (0x07000001 | (i << 2)) || r[0x28 / 4] != 0xff000000 ||
+		    r[0x2c / 4] != BIT(8) || r[0x1f4 / 4] != BIT(28) || r[0x208 / 4] != ~0U)
+			return -EIO;
+	}
+	return 0;
 }
 
 void replay_bind_ovl(struct drm_crtc *crtc, struct mtk_ddp_comp *output)
