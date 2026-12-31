@@ -74,7 +74,7 @@ def validate_replay(text, btf):
             'invalid HRT replay identity, blob accounting or cleanup')
 
 
-def validate_picture(text, btf, led_btf=None):
+def validate_picture(text, btf, led_btf=None, relay=False):
     values = [2559, 0, 4095, 4095, 1400, 1329, 1400, 1723, 1100, 1723, 0, 0, 0, 1638]
     sequence = {32: [1638, 1638, 1, 0, 0, 1228, 1274], 64: [1228]}
     if led_btf:
@@ -84,6 +84,8 @@ def validate_picture(text, btf, led_btf=None):
         sequence[32][2] = 2
         sequence[32][:0] = [1638, 1638, 1638, 0, 0, 1638]
         values += [0, 0, 1638, 2123, 1638, 2123, 0, 0, 2, 0, 1638]
+        if relay:
+            values += [824, 3188, 1638, 3188, 0, 1638]
     expected = [(bits, level, level * 39385 // 4095) for bits in (32, 64)
                 for level in sequence[bits] + values]
     observed = re.findall(r'^PQ_PWM:bits=(\d+) level=(\d+) ns=(\d+)$', text, re.M)
@@ -289,6 +291,8 @@ echo HRT_UNLOADED
 done
 for bits in''')
         if picture:
+            import board_dt
+            enabled = int(digest(picture) not in board_dt.RELAY_TREES)
             script = script.replace(REPLAY + '\n', REPLAY + ' picture=1\n').replace(
                 'for bits in', '''insmod /lib/modules/pwm-mtk-disp.ko
 insmod /lib/modules/leds-mtk-pwm.ko
@@ -319,6 +323,8 @@ insmod /lib/modules/leds-mtk-pwm.ko
 test "$(cat "$led/connector_id")" = 47
 test "$(cat "$led/mt_brightness_hw_changed")" = 1638
 echo LED_REBOUND''').replace('/client$bits picture', '/client$bits picture-led')
+                if not enabled:
+                    script = script.replace('picture-led', 'picture-relay')
     else:
         files = {'lib/modules/' + PEER: peer / PEER}
         script = '''set -eu
@@ -362,11 +368,9 @@ echo DRM_UNLOADED
             print('KMS: ARM32/64, 256 levels, SKIP_CONFIG, nine formats, 24 HRT commits, both OVLs, AFBC, '
                   '16 input and 10 present fences, eight color blobs, two off/on cycles')
     elif picture:
-        import board_dt
-        enabled = int(digest(picture) not in board_dt.RELAY_TREES)
         require(re.findall(r'PQ_OPTION:use_pq=(\d) engines=5 restored=1', text) == [str(enabled)] * 2,
                 'wrong merged display policy or relay ownership')
-        count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)
+        count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf, not enabled)
         print(f'PQ: use_pq={enabled}, five engines, 21 ARM32/64 commands, synthetic EOF/SOF, '
               f'gamma SRAM, {count} measured virtual PWM states')
     elif replay:

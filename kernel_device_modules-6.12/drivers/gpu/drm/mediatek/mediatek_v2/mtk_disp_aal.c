@@ -623,8 +623,19 @@ int led_brightness_changed_event_to_aal(struct notifier_block *nb, unsigned long
 		if (led_conf->led_type == LED_TYPE_ATOMIC)
 			break;
 
-		led_conf->aal_enable = 1;
 		aal_data = comp_to_aal(comp);
+#ifdef X6833B_DRM_LEGACY
+		/* Permanent kernel relay has no PQ frames to drive the PWM.
+		 * Leave the HAL level and its thermal cap with the LED driver,
+		 * even when a legacy service still requests silky brightness.
+		 * A temporary userspace relay must retain the normal callbacks.
+		 */
+		if (READ_ONCE(aal_data->primary_data->relay_state) & BIT(PQ_FEATURE_KRN_OPT_USE_PQ)) {
+			led_conf->aal_enable = 0;
+			return NOTIFY_DONE;
+		}
+#endif
+		led_conf->aal_enable = 1;
 		if (pq_data->new_persist_property[DISP_PQ_GAMMA_SILKY_BRIGHTNESS] &&
 			((aal_data->primary_data->relay_state == 0))) {
 			disp_aal_notify_backlight_changed(comp, trans_level, -1,

@@ -523,7 +523,7 @@ static void collect(int fd, int expected)
 		CHECK(h[4 + i] == 520 + i && h[78 + i] == 901 + i && !h[37 + i] && !h[111 + i]);
 }
 
-static void picture_color(int fd, uint32_t *prop)
+static void picture_color(int fd, uint32_t *prop, int relay)
 {
 	uint32_t *data = guarded(8196);
 	uint32_t *param = guarded(288);
@@ -589,6 +589,27 @@ static void picture_color(int fd, uint32_t *prop)
 	edge(fd, 33);
 	printf("PQ_RECOVERED:bits=%d timeout=1 alloc=2 relay=3\n", BITS);
 	edge(fd, 41);
+	if (relay) {
+		/* The legacy service can still ask CCORR to own brightness after
+		 * the kernel put all five engines into permanent relay mode.
+		 */
+		prop[7] = 1;
+		CHECK(!ioctl(fd, 0xc080645f, prop));
+		set_brightness(824);
+		check_duty(824);
+		set_brightness(3188);
+		check_duty(3188);
+		edge(fd, 26);
+		check_duty(1638);
+		edge(fd, 27);
+		check_duty(3188);
+		set_brightness(0);
+		check_duty(0);
+		set_brightness(1638);
+		check_duty(1638);
+		prop[7] = 0;
+		CHECK(!ioctl(fd, 0xc080645f, prop));
+	}
 	for (int i = 0; i <= 4; i++)
 		prop[i] = 1;
 	CHECK(!ioctl(fd, 0xc080645f, prop));
@@ -655,7 +676,7 @@ static void panel_led(int fd)
 	edge(fd, 29);
 }
 
-static void picture(int fd, int led_test)
+static void picture(int fd, int led_test, int relay)
 {
 	uint32_t *prop = guarded(128), *init = guarded(292), *param = guarded(288);
 	uint32_t *coef = guarded(60), *size = guarded(12), caps[] = {13, 1, 1};
@@ -818,7 +839,7 @@ static void picture(int fd, int led_test)
 		collect(fd, 1638);
 		edge(fd, 29);
 	}
-	picture_color(fd, prop);
+	picture_color(fd, prop, relay);
 	CHECK(!ioctl(fd, 0xc0046473, &off) && !ioctl(fd, 0xc0046461, &off));
 	edge(fd, 18);
 	printf("PQ_PATH:bits=%d routes=21 hist=%d\n", BITS, led_test ? 6 : 5);
@@ -840,8 +861,9 @@ int main(int argc, char **argv)
 		CHECK(!close(fd));
 		return 0;
 	}
-	if (argc == 2 && (!strcmp(argv[1], "picture") || !strcmp(argv[1], "picture-led"))) {
-		picture(fd, !strcmp(argv[1], "picture-led"));
+	if (argc == 2 && (!strcmp(argv[1], "picture") || !strcmp(argv[1], "picture-led") ||
+			  !strcmp(argv[1], "picture-relay"))) {
+		picture(fd, strcmp(argv[1], "picture") != 0, !strcmp(argv[1], "picture-relay"));
 		CHECK(!close(fd));
 		return 0;
 	}
