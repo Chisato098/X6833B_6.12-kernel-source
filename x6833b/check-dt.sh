@@ -22,6 +22,11 @@ fdtoverlay -i "$out/mt6789.dtb" -o "$out/mt6789-x6833b-merged.dtb" "$out/x6833b.
 
 merged=$out/mt6789-x6833b-merged.dtb
 [[ $(fdtget "$merged" / model-external-name) == 'Infinix X6833B' ]]
+mmqos=$(fdtget "$merged" /__symbols__ mmqos)
+[[ $mmqos == /soc/interconnect ]]
+for prop in '#interconnect-cells' '#mtk-interconnect-cells'; do
+    [[ $(fdtget -tu "$merged" "$mmqos" "$prop") == 1 ]]
+done
 odm=$(fdtget "$merged" /__symbols__ odm)
 i2c=$(fdtget "$merged" /__symbols__ i2c9)
 gauge=$(fdtget "$merged" /__symbols__ mtk_gauge)

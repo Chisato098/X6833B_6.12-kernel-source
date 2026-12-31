@@ -21,6 +21,13 @@
 	regulator-always-on;
 };
 
+/* fw_devlink parses interconnects using the generic cell count. The
+ * MediaTek path driver still needs the existing #mtk-interconnect-cells.
+ */
+&mmqos {
+	#interconnect-cells = <1>;
+};
+
 /* LK can update the 5.10 cells in place. Leave both start addresses unset. */
 &sspm {
 	sspm_res_ram_start = <0>;
