@@ -104,6 +104,7 @@ def reports(work, records):
     files = {k: work / k for k in (CHECK, 'console', 'data.img')}
     files[CHECK].write_bytes(records[CHECK][1])
     files['console'].write_text('''[DISP] X6833B HRT: legacy bytes=168 primary=1 idx=12 weight=400
+[DISP] X6833B legacy AAL: received 5.10 backlight parameters
 [DISP] X6833B legacy cmd=0xc0a86445 status=-22
 [DISP] X6833B legacy cmd=0xc0886445 status=-95
 [DISP]mtk_drm_crtc_mode_check++ from 0 to 2
@@ -136,14 +137,17 @@ def check_pwm(text, node):
             'unexpected LED path, readback or PWM state')
 
 
-def check_report(text):
+def check_report(text, display=False):
     expected = ['ROM: vendor_root tidak terbaca', 'Konsol sebelumnya: kosong', '/data belum terpasang. Lewati.',
                 'ROM: mtk_leds=1 mtk-leds=0', 'console-ramoops-0: HRT=1 err=0 -22=1 -95=1',
                 'HWC=1 SF=1 BL-denied=1 panic=0', 'mode=0>2 disp-err=1 boot-tag=0',
                 'pmsg-ramoops-0: HRT=0 err=0 -22=0 -95=0', 'mode=? disp-err=0 boot-tag=1', 'REPORT-OK']
     lines = text.splitlines()
+    identity = 'TEST12 LED=TEST12' if display else 'TEST10'
+    if display:
+        expected += ['AAL=1', 'AAL=0']
     require(all(lines.count(line) == 1 for line in expected) and
-            lines.count('Recovery: mtk_leds BL=409 DRM=TEST10') == 2 and
+            lines.count('Recovery: mtk_leds BL=409 DRM=' + identity) == 2 and
             all(re.search('^' + key + r'=(?:\?|\d+)' + suffix + '$', text, re.M)
                 for key, suffix in [('BOOT', ''), ('HWC', ' signal=11'), ('SF', ' signal=11')]) and
             not any(s in text for s in ('dmesg-ramoops-0:', 'PRIVATE-MESSAGE', 'tombstone_0', 'SYSTEM_BOOT@')),

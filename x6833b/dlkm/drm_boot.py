@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Check TEST10/11's extracted early modules and OrangeFox tools in a diskless virt guest."""
+"""Check TEST10/11/12 extracted early modules and OrangeFox tools in a diskless virt guest."""
 import argparse
 import json
 from pathlib import Path
@@ -34,7 +34,7 @@ sha256sum /sys/kernel/btf/mediatek_drm /sys/module/mediatek_drm/notes/.note.gnu.
 '''
 
 
-def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None):
+def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None, display=None):
     meta = json.loads((build / 'build.json').read_text())
     report = json.loads((build / 'image.json').read_text())
     image = build / 'vendor_boot.img'
@@ -43,13 +43,20 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
             digest(bundle / 'vmlinux.symvers') == meta['kernel_symvers'] == SYM_SHA and
             meta['contract'] == verify_build(bundle, build, 'target') and
             meta['modules'] == {DRM: digest(build / DRM)} and sha(data) == report['image_sha256'],
-            'wrong TEST10 board inputs')
-    validate_image(test9.read_bytes(), data, (build / DRM).read_bytes())
-    if test11:
+            'wrong DRM board inputs')
+    if not display:
+        validate_image(test9.read_bytes(), data, (build / DRM).read_bytes())
+    if test11 or display:
         import backlight
         import backlight_guest as pwm
+    if test11:
         base, (image, overlay) = data, test11
         data = image.read_bytes()
+    if display:
+        import display_image
+        import led_lab
+        base, overlay = display
+        led_lab.verify(bundle, build, 'target')
     records = REPACK['unpack'](data)[0]
     paths = ['lib/modules/' + n for n in records['lib/modules/modules.load'][1].decode().splitlines()]
     manifest = json.loads((stage / 'stages.json').read_text())
@@ -62,14 +69,21 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         work = Path(tmp)
         # TEST9 tools, with the actual candidate image on the read-only loop.
         dtb, extra = fixture / 'lab.dtb', ''
-        if test11:
-            backlight.validate(base, data, overlay, work)
+        if test11 or display:
+            if display:
+                modules = {n: (build / n).read_bytes() for n in display_image.PROVIDERS}
+                require(display_image.validate(base.read_bytes(), data, modules, overlay, work) == report,
+                        'modified display manifest')
+            else:
+                backlight.validate(base, data, overlay, work)
             dtb = work / 'virt-pwm.dtb'
             pwm.pwm_tree(fixture / 'lab.dtb', work / 'mtk_leds-merged.dtb', dtb, 'mtk_leds')
             extra = pwm.PWM + pwm.REPORT
+            if display:
+                extra += 'sha256sum /sys/kernel/btf/leds_mtk /sys/module/leds_mtk/notes/.note.gnu.build-id\n'
         files, setup = phone_guest.recovery_files(boot, test9, stage, work, early=False)
         files['vendor_boot_a.img'] = image
-        if test11:
+        if test11 or display:
             files.update(pwm.reports(work, records))
         for name, (_, raw) in records.items():
             if name == SUMS or name.startswith('lib/modules/'):
@@ -84,7 +98,8 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
                 selected.append(stage / key)
         count, errors = check_versions([REPORT['read_module'](p) for p in selected],
                                        read_symvers(bundle / 'vmlinux.symvers'))
-        require(not errors and count == 19534 and len(selected) == 344, 'review symbol versions: ' + str(errors[:5]))
+        require(not errors and count == (19536 if display else 19534) and len(selected) == 344,
+                f'review {count} symbol versions: ' + str(errors[:5]))
         verify_signatures([files['lib/modules/zram.ko']], (bundle / 'module-cert.x509').read_bytes())
         text = guest.run(pair / 'Image', dtb, busybox, setup + load.HEADER + CHECK + extra + load.FOOTER,
                          files, log, timeout=480, registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
@@ -96,17 +111,25 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
             meta['split_btf'][DRM] + '  /sys/kernel/btf/mediatek_drm' in text and
             sha(note) + '  /sys/module/mediatek_drm/notes/.note.gnu.build-id' in text,
             'unconfirmed load, manifest, dependency resolution or module identity')
-    if test11:
+    if display:
+        led = report['modules'][led_lab.LED]
+        require(led['btf'] + '  /sys/kernel/btf/leds_mtk' in text and
+                led['note_sha256'] + '  /sys/module/leds_mtk/notes/.note.gnu.build-id' in text,
+                'wrong live LED driver')
+    if test11 or display:
         pwm.check_pwm(text, 'mtk_leds')
-        pwm.check_report(text)
-        print('TEST11: stock LED path, eight PWM states and optional OrangeFox report verified')
-    print('19,534 symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')
+        pwm.check_report(text, bool(display))
+        print('TEST12' if display else 'TEST11', 'stock LED path, eight PWM states and optional OrangeFox report verified')
+    print(f'{count:,} symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('boot', 'test9', 'build', 'pair', 'stage', 'bundle', 'fixture', 'busybox', 'log'):
         parser.add_argument(arg, type=Path)
-    parser.add_argument('--test11', type=Path, nargs=2, metavar=('IMAGE', 'OVERLAY'),
-                        help='verify TEST11 against the TEST10 build and raw stock overlay')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--test11', type=Path, nargs=2, metavar=('IMAGE', 'OVERLAY'),
+                       help='verify TEST11 against the TEST10 build and raw stock overlay')
+    group.add_argument('--display', type=Path, nargs=2, metavar=('TEST11', 'OVERLAY'),
+                       help='verify the rebuilt DRM and LED modules against TEST11 and the stock overlay')
     execute(**vars(parser.parse_args()))
