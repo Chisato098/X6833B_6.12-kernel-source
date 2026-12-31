@@ -1,5 +1,37 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST24: Android brightness with TEST19 display policy
+
+[TEST24 vendor_boot](https://gofile.io/d/Wz9Wgmgo), 67,108,864 bytes,
+SHA-256 `d53effba439b6687b2b0259109c6685237f514e3c2a6b690d6b10d28e006454a`.
+Use the **same** [TEST22 vendor_dlkm](https://gofile.io/d/z7llaKJd) as TEST23.
+The TEST18 boot, stock V753 DTBO and OrangeFox prerequisites below apply.
+This diagnostic build uses permissive SELinux and AVB `NONE`. Keep it off
+the charger. If brightness or display regresses, restore the saved pair.
+For comparison TEST23 has the previous DRM driver and identical gauge.
+
+With permanent PQ relay and a legacy silky-brightness request, ARM32
+reproduced PWM remaining at level 1638 when the LED HAL requested 824.
+TEST24 keeps the LED driver in charge while the kernel's PQ relay bit is
+set. Temporary PQ bypasses and atomic LEDs keep their existing behavior.
+QEMU passed 76 virtual PWM samples with relay and 64 with PQ active,
+including thermal limits, off/on, and ARM32/64 userspace. The KMS and
+V753 EGL/gralloc model tests also passed. Physical luminance is unverified.
+
+`relay_image.py TEST22 TEST23 "$BUNDLE" target24 "$LLVM/llvm-strip" "$TOOLS/bin/avbtool" TEST24`
+uses `build.py --drm target`. Build `--drm replay` separately for QEMU only.
+Three packages matched. Both Android loaders, both OrangeFox kernel
+identities, CEK24 and the 20,220-import audit passed. Stock gaps remain
+as listed under TEST22. The recovery scripts are unchanged from TEST22.
+
+Run `sh /cek24` in the first OrangeFox terminal after Android. In Android,
+use the same script (`TEST24/cek24.sh`) from a local shell or wireless ADB.
+Record the brightness readings at two slider positions with automatic
+brightness off. A `?` can mean a missing or unreadable attribute. Share
+only the summaries. The gauge label `TEST23` and late label `TEST22` are
+expected. The LED change attribute reports driver notifications; actual
+panel brightness must be observed independently.
+
 ## TEST23: V753 fuel gauge
 
 Use [TEST23 vendor_boot](https://gofile.io/d/V2zfH3cR) with the unchanged
