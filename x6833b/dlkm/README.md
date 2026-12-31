@@ -104,6 +104,33 @@ and `toolbox_ramdisk` loaded all 356 modules in the expected order, with
 356 matching build IDs and 39 matching live split BTF records. See the
 [current inventory](../ANDROID-BRINGUP.md#current-inventory) for the split.
 
+### V753 composer on the RAM display
+
+```sh
+python3 "$D/hwc_guest.py" "$P" "$BUNDLE" "$DRM" "$REPLAY" "$P/virt" \
+    "$OUT/fox/vendor_boot.img" "$MERGED" "$NDK" "$ROM" "$RUNTIME" "$VNDK31" \
+    "$BUSYBOX" "$OUT/hwc.log"
+```
+
+Use the production `--drm target` and test `--drm replay` build directories,
+the merged TEST15 DT and the Android inputs below. The 80 pinned files include
+the V753 `hwcomposer.mtk_common.so` and `libdrm.so`. The client uses the
+composer's own `DrmDevice` singleton. `checkProperty()` returned `-EINVAL`
+on the TEST14 control (missing `SKIP_CONFIG`) and zero on TEST15. For the
+`--baseline` control use TEST14's `vendor_boot` and target, replay that
+target with `replay_crtc.c` from `c37d8601a` and keep the updated RAM PQ
+capability callback. Both versions discovered 15 planes, 120/90/60 Hz,
+the dim framebuffer and a linear 13-bit CCORR with identity 2048.
+
+The client creates a primary session, calls `blankDisplay` off and on, and
+destroys the session. The supervisor then sends SIGTERM and unloads the
+test DRM module. The expected two disables include final cleanup. There
+must be no pending fences or remaining buffers. In a separate experiment,
+returning from `main` aborted in `HWCMediator::~HWCMediator` during process
+exit on **both** versions. The supervised run does not exercise that
+destructor. This guest lacks Android's service manager and `cust_pq.xml`;
+it tests the DRM interface, not a full SurfaceFlinger session.
+
 ### Mali userspace on the G57 model
 
 To run the V753 EGL libraries, append `--egl "$NDK" "$ROM" "$RUNTIME" "$VNDK31"`

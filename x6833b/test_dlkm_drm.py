@@ -12,11 +12,38 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import drm_guest
     import drm_image
     import drm_lab
+    import hwc_guest
     import libdrm_guest
     import pair
 
 
 class DrmTest(unittest.TestCase):
+    def test_v753_hwc_discovery_session_and_supervised_shutdown(self):
+        btf = 'a' * 64
+        for baseline in (False, True):
+            good = '\n'.join([
+                btf + '  /sys/kernel/btf/x6833b_hrt_test',
+                hwc_guest.HWC + '  /vendor/lib64/hwcomposer.mtk_common.so',
+                libdrm_guest.LIBDRM + '  /vendor/lib64/libdrm.so',
+                f'HWC_PRIMARY:master=1 props={-22 if baseline else 0} planes=15 modes=3',
+                'HWC_MODE:0 1080x2460 120', 'HWC_MODE:1 1080x2460 90', 'HWC_MODE:2 1080x2460 60',
+                'HWC_FB:dim=1 ccorr=13 linear=1 identity=2048',
+                'HWC_READY:session=1 off=1 on=1 destroyed=1', 'HWC_TERM:143',
+                'KMS_SYNC_STOP:sessions=1 timelines=34 pending=0 freed=0',
+                'KMS_SYNC:presented=0 matrices=0 blanks=2 resumes=1',
+                'KMS_HRT:applied=0 released=0 errors=0', 'KMS_STOP:buffers=0', 'HWC_UNLOADED', ''])
+            hwc_guest.validate(good, btf, baseline)
+            with self.assertRaises(ValueError):
+                hwc_guest.validate(good, btf, not baseline)
+            for old, new in [('pending=0', 'pending=1'), ('143', '134'), ('resumes=1', 'resumes=0'),
+                             ('planes=15', 'planes=30'), ('2048', '1024'), ('destroyed=1', 'destroyed=0'),
+                             ('buffers=0', 'buffers=1'), (hwc_guest.HWC, btf), ('HWC_UNLOADED', '')]:
+                with self.assertRaises(ValueError):
+                    hwc_guest.validate(good.replace(old, new), btf, baseline)
+            for crash in ('Fatal signal', 'Scudo ERROR', 'Pointer tag for', 'Call trace:'):
+                with self.assertRaises(ValueError):
+                    hwc_guest.validate(good + crash, btf, baseline)
+
     def test_four_separate_builds(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
