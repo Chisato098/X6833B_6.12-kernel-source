@@ -107,7 +107,8 @@ def layout(mods, base, rows):
     rc = [norm(n) for n in rows['vendor_dlkm.insmod'] if n not in REPEATED]
     optional = ANDROID['ordered'](mods, map(norm, rows['vendor_dlkm.optional'].values()),
                                   early + automatic + rc)
-    ANDROID['validate_rc'](mods, rc, early + automatic)
+    deferred = ANDROID['validate_rc'](mods, rc, early + automatic)
+    require(deferred == {'bt_drv_connac1x': ['wmt_drv']}, 'review vendor.connsys.driver.ready=no')
     result = {g: [mods[n].path.name for n in group]
               for g, group in zip(GROUPS, (early, automatic, rc, optional))}
     require(list(map(len, result.values())) == [186, 146, 10, 14] and

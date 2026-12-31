@@ -94,19 +94,29 @@ def ordered(mods, roots, previous=()):
 
 
 def validate_rc(mods, rc, automatic):
-    # Android's insmod bypasses modules.dep. Only wlan's own character device
-    # is inserted immediately beforehand; the other drivers use WMT's ready
-    # property. No other ordering between .rc files is assumed here.
+    """Check the boot/ready=yes path and report the separate ready=no race.
+
+    Android insmod bypasses modules.dep. init.wmt_drv.rc inserts WMT on boot;
+    init.bt_drv.rc also tries BT on ready=no, even in charger mode before
+    BTIF, connadp and WMT exist. Only ready=yes can rely on WMT. The vendor
+    WLAN action inserts its character device immediately before the driver.
+    """
     ready = set(automatic)
+    on_yes = {'bt_drv_connac1x', 'wmt_chrdev_wifi', 'wlan_drv_gen4m_6789',
+              'gps_drv_stp', 'gps_pwr', 'fmradio_drv_mt6631_6635'}
+    deferred = {}
     for key in rc:
         allowed = set(ready)
-        if key not in ('wmt_drv', 'connfem') and 'wmt_drv' in rc:
+        if key in on_yes and 'wmt_drv' in rc:
             allowed.add('wmt_drv')
         if key == 'wlan_drv_gen4m_6789' and 'wmt_chrdev_wifi' in rc:
             allowed.add('wmt_chrdev_wifi')
         missing = set(mods[key].depends) - allowed
         if missing or key in ready:
             raise ValueError(f'unsafe insmod order: {key}, unavailable {sorted(missing)}')
+        if key == 'bt_drv_connac1x' and set(mods[key].depends) - ready:
+            deferred[key] = sorted(set(mods[key].depends) - ready)
+    return deferred
 
 
 def plan(mods, report):

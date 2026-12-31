@@ -11,7 +11,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
-from build import digest
+from build import digest, module_versions
 from display_image import TARGETS, TEST13, identity
 import guest
 from package import expected_dependencies
@@ -20,7 +20,7 @@ import phone_guest
 from ports_guest import FPS_SYSFS
 from remote import Remote
 from scp_guest import PEER_BOOT, peer_files, tree_file, validate
-from stock_stage import DLKM, GROUPS, norm
+from stock_stage import DLKM, GPU, GROUPS, norm
 from wrap import CAPACITY
 
 SETUP = '''
@@ -74,10 +74,27 @@ echo MODULES-END
 '''
 
 
-def actions(manifest, resolver):
+RADIO_CONTROL = '''
+test ! -e /sys/module/wmt_drv
+test ! -e /sys/module/btif_drv
+test ! -e /sys/module/connadp
+echo 3 >/proc/sys/kernel/printk
+# Android's toybox makes a single attempt. This guest's BusyBox retries
+# failed finit_module with init_module, producing two sets of errors.
+if /system/bin/toybox insmod /vendor/lib/modules/bt_drv_connac1x.ko 2>/tmp/bt-error; then exit 11; fi
+test ! -e /sys/module/bt_drv_connac1x
+dmesg | grep 'bt_drv_connac1x: Unknown symbol ' | sed 's/^.*bt_drv_connac1x: /EARLY-BT:/'
+echo 6 >/proc/sys/kernel/printk
+echo READY-NO:deferred
+'''
+
+
+def actions(manifest, resolver, radio=False):
     early = 'modules.load.recovery' if resolver == 'toolbox' else 'modules.load'
     script = f'ln -sf {resolver} /system/bin/modprobe\nearly_list={early}\n' + SETUP
     script += f'ln -sf {resolver} /system/bin/modprobe\n'
+    if radio:
+        script += RADIO_CONTROL
     # Let the Android loader insert SCP in modules.load order. Only the QEMU
     # peripheral runs concurrently, once the real driver can take interrupts.
     script += '''insmod /virt-fmeter.ko
@@ -90,7 +107,8 @@ def actions(manifest, resolver):
     grep -q '^scp .* Live ' /proc/modules
 ''' + PEER_BOOT + ''') >/tmp/peer-checks &
 peer=$!
-/system/bin/modprobe -d . --all=modules.load
+# init.insmod.mt6789.cfg: modprobe|* expands to this invocation in init.insmod.sh.
+/system/bin/modprobe -a -d /vendor/lib/modules $(cat /vendor/lib/modules/modules.load)
 wait "$peer"
 cat /tmp/peer-checks
 snapshot vendor_dlkm
@@ -98,6 +116,14 @@ echo AUTO-OK
 '''
     for name in manifest['insmod']:
         script += 'insmod /vendor/lib/modules/' + name + '\n'
+        if name == 'wmt_drv.ko':
+            script += 'test -s /sys/class/wmtdetect/wmtdetect/dev\n'
+        if name == 'bt_drv_connac1x.ko':
+            script += '''test -s /sys/class/stpbt/stpbt/dev
+test -e /proc/driver/bt_dbg
+test -e /sys/module/wmt_drv/holders/bt_drv_connac1x
+echo READY-YES:bound
+'''
     script += '''for m in fpsgo tran_fre; do
     if insmod /vendor/lib/modules/$m.ko 2>/tmp/repeat; then exit 7; fi
     grep -q 'File exists$' /tmp/repeat
@@ -124,6 +150,13 @@ if /system/bin/modprobe -q -d . x6833b_no_such_driver; then exit 8; fi
     return script + FPS_SYSFS + pwm.PWM + CHECK
 
 
+def split_count(manifest):
+    expected = {name + '.ko' for name in GPU.values()}
+    included = expected.intersection(manifest['split_btf'])
+    require(not included or included == expected, 'incomplete GPU build pair')
+    return 37 + len(included)
+
+
 def identities(stage, manifest):
     """Match every resident .ko to the verified bytes of its particular stage."""
     notes, btf = {}, {}
@@ -145,8 +178,8 @@ def identities(stage, manifest):
             section = elf.get_section_by_name('.BTF')
             if section and not elf.get_section_by_name('.BTF.base'):
                 btf[key] = sha(section.data())
-    require(len(notes) == len(set(notes.values())) == 356 and len(btf) == 37,
-            'unexpected TEST13 build ID or BTF inventory')
+    require(len(notes) == len(set(notes.values())) == 356 and len(btf) == split_count(manifest),
+            'unexpected build ID or BTF inventory')
     return (''.join(f'{h}  /sys/module/{key}/notes/.note.gnu.build-id\n' for key, h in notes.items()) +
             ''.join(f'{h}  /sys/kernel/btf/{key}\n' for key, h in btf.items()))
 
@@ -176,8 +209,19 @@ def check_stages(text, manifest):
         require(seen[::-1] == expected, 'wrong insertion order after ' + phase)
 
 
+def radio_check(text, folder, radio):
+    before = re.findall(r'^EARLY-BT:Unknown symbol (\w+) \(err -2\)$', text, re.M)
+    require(text.count('READY-YES:bound\n') == 1 and text.count('READY-NO:deferred\n') == int(radio)
+            and len(before) == text.count('EARLY-BT:') == 18 * int(radio), 'unexpected BT readiness state')
+    imports = module_versions(folder / 'bt_drv_connac1x.ko')[0]
+    exports = module_versions(folder / 'wmt_drv.ko')[1]
+    common = imports.keys() & exports.keys()
+    require(len(common) == 18 and all(imports[n] == exports[n] for n in common) and
+            (not radio or set(before) == common), 'WMT providers differ from BT requests')
+
+
 def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, busybox, firmware,
-            probes, merged, log, resolver):
+            probes, merged, log, resolver, radio=False):
     manifest = json.loads((stage / 'stages.json').read_text())
     source = DLKM['validate_source'](stage)
     image = wrapped / 'vendor_dlkm.img'
@@ -212,18 +256,20 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         tree = work / 'combined.dtb'
         pwm.pwm_tree(scp_tree, merged, tree, 'mtk_leds')
         remote = Remote()
-        text = guest.run(pair / 'Image', tree, busybox, script + actions(manifest, resolver),
+        text = guest.run(pair / 'Image', tree, busybox, script + actions(manifest, resolver, radio),
                          files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote)
     validate(text, 'board')
     activity = remote.verify(True)
     pwm.check_pwm(text, 'mtk_leds', True)
     check_stages(text, manifest)
+    radio_check(text, stage / DLKM['PREFIX'], radio)
+    btf = split_count(manifest)
     require(text.count(indexes + '  /tmp/deps\n') == 2 and
             re.findall(r'^ALIAS:(\S+)$', text, re.M) == list(manifest['stock_aliases']) and
             set(re.findall(r'^name\s+: (lzo(?:-rle)?)$', text, re.M)) == {'lzo', 'lzo-rle'} and
             all(text.count(n + '\n') == 1 for n in ('EARLY-OK', 'AUTO-OK', 'RC-OK', 'OPTIONAL-OK',
                                                    'INDEX:toolbox', 'INDEX:toolbox_ramdisk', 'FPS-SYSFS:OK',
-                                                   'LIVE-IDENTITIES:393')),
+                                                   f'LIVE-IDENTITIES:{356 + btf}')),
             'incomplete Android checks')
     for name, h in manifest['split_btf'].items():
         require(h + '  /sys/kernel/btf/' + norm(name) + '\n' in text, 'wrong BTF: ' + name)
@@ -233,11 +279,12 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
                 info['note_sha256'] + f'  /sys/module/{key}/notes/.note.gnu.build-id\n' in text,
                 'wrong live display driver: ' + name)
     print(resolver, '186 early, 146 automatic, 10 explicit, two repeats, 14 optional, two built-in;',
-          len(manifest['stock_aliases']), 'aliases; 356 ordered build IDs, 37 live BTF and eight PWM states;', activity)
+          len(manifest['stock_aliases']), f'aliases; 356 ordered build IDs, {btf} live BTF and eight PWM states;', activity)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--radio', action='store_true', help='also reproduce the charger-mode BT failure before WMT')
     for arg in ('boot test9 vendor_boot pair stage wrapped bundle fixture busybox firmware '
                 'probes merged log').split():
         parser.add_argument(arg, type=Path)

@@ -86,6 +86,18 @@ class AndroidStageTest(unittest.TestCase):
         self.assertIn('read_ahead.ko', lists['vendor_dlkm.optional'])
         self.assertIn('dev_gc.ko', lists['vendor_dlkm.insmod'])
 
+    def test_wmt_is_only_guaranteed_on_ready_yes(self):
+        mods = {'bt_drv_connac1x': module('bt_drv_connac1x', ('wmt_drv',)),
+                'wmt_drv': module('wmt_drv', ('btif_drv', 'connadp'))}
+        ready = ['btif_drv', 'connadp']
+        self.assertEqual(STAGE['validate_rc'](mods, list(mods), ready),
+                         {'bt_drv_connac1x': ['wmt_drv']})
+        self.assertEqual(STAGE['validate_rc'](mods, ['bt_drv_connac1x'], ready + ['wmt_drv']), {})
+        for other in ('connfem', 'dev_gc', 'something_else'):
+            mods[other] = module(other, ('wmt_drv',))
+            with self.assertRaisesRegex(ValueError, 'unsafe insmod order'):
+                STAGE['validate_rc'](mods, ['wmt_drv', other], ready)
+
     def test_unvalidated_candidates_cannot_enter_automatic_staging(self):
         for name in ('mtk-scp-audio', 'shrink_slabd', 'mtk_chg_det', 'aw862xx_haptic',
                      'usb_meta', 'fs3xxx_haptic', 'spmi-mtk-pmif', 'tran_fastcharge_voltage',

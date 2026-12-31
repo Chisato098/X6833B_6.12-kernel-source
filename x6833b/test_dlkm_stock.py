@@ -30,12 +30,27 @@ class StockStageTest(unittest.TestCase):
             steps = [f'ln -sf {resolver} /system/bin/modprobe\nearly_list={name}\n',
                      'modprobe -d . --all="$early_list"', 'snapshot vendor_boot', 'mount -t erofs',
                      'done\nln -sf ' + resolver + ' /system/bin/modprobe', 'insmod /virt-fmeter.ko',
-                     'modprobe -d . --all=modules.load', 'wait "$peer"', 'snapshot vendor_dlkm',
+                     'modprobe -a -d /vendor/lib/modules $(cat /vendor/lib/modules/modules.load)',
+                     'wait "$peer"', 'snapshot vendor_dlkm',
                      'insmod /vendor/lib/modules/late.ko', 'snapshot insmod', 'modprobe -d . other.ko',
                      'sha256sum -c /identities', 'echo MODULES-BEGIN']
             offsets = [script.index(s) for s in steps]
             self.assertEqual(offsets, sorted(offsets))
             self.assertNotIn('insmod /vendor/lib/modules/scp.ko', script)
+
+    def test_bt_negative_control_is_separate_from_the_normal_boot(self):
+        manifest = dict(insmod=['wmt_drv.ko', 'bt_drv_connac1x.ko'], optional=[], stock_aliases={}, split_btf={})
+        normal = stock_guest.actions(manifest, 'toolbox')
+        self.assertNotIn('READY-NO', normal)
+        probe = stock_guest.actions(manifest, 'toolbox', radio=True)
+        self.assertLess(probe.index('READY-NO:'), probe.index('modprobe -a -d'))
+        self.assertLess(probe.index('insmod /vendor/lib/modules/wmt_drv.ko'), probe.index('READY-YES:'))
+        self.assertEqual(stock_guest.split_count(manifest), 37)
+        manifest['split_btf'][gpu_lab.SSPM + '.ko'] = 'hash'
+        with self.assertRaisesRegex(ValueError, 'incomplete GPU'):
+            stock_guest.split_count(manifest)
+        manifest['split_btf'][gpu_lab.MALI + '.ko'] = 'hash'
+        self.assertEqual(stock_guest.split_count(manifest), 39)
 
     def test_each_live_snapshot_has_the_exact_production_order(self):
         manifest = dict(vendor_boot=['leds-mtk.ko', 'mediatek-drm.ko'], vendor_dlkm=['scp.ko', 'audio_ipi.ko'],
