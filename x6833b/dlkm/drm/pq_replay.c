@@ -540,6 +540,8 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 	case 38:
 	case 39:
 		return resume_gamma(cmd == 37, cmd != 38);
+	case 40:
+		return setMaxBrightness(dsi.conn.base.id, 0, true);
 	default:
 		return -EINVAL;
 	}

@@ -117,7 +117,7 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
                 led['note_sha256'] + '  /sys/module/leds_mtk/notes/.note.gnu.build-id' in text,
                 'wrong live LED driver')
     if test11 or display:
-        pwm.check_pwm(text, 'mtk_leds')
+        pwm.check_pwm(text, 'mtk_leds', bool(display))
         pwm.check_report(text, bool(display))
         print('TEST12' if display else 'TEST11', 'stock LED path, eight PWM states and optional OrangeFox report verified')
     print(f'{count:,} symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')

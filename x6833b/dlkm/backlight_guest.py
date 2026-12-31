@@ -128,13 +128,29 @@ avc: denied { read write } name="brightness" scontext=u:r:mtk_hal_light:s0 PRIVA
     return files
 
 
-def check_pwm(text, node):
+def check_pwm(text, node, display=False):
     values = [1638, 409, 2047, 0, 1638, 4095, 1, 409]
+    physical = [2 if display and v == 1 else v for v in values]
     found = re.findall(r'pwm-0\s+\(lcd-backlight +\): requested (enabled )?period: (\d+) ns duty: (\d+) ns', text)
     require([int(v) for v in re.findall(r'^READBACK:(\d+)$', text, re.M)] == values and
             f'/sys/devices/platform/soc/soc:{node}/leds/lcd-backlight/brightness\n' in text and
-            found == [('enabled ' if v else '', '39385', str(v * 39385 // 4095)) for v in values],
+            found == [('enabled ' if v else '', '39385', str(v * 39385 // 4095)) for v in physical],
             'unexpected LED path, readback or PWM state')
+    if display:
+        check_pulses(text, [v for v in physical if v])
+
+
+def check_pulses(text, levels=None):
+    """Check the provider's quantized 65 MHz widths, beyond the PWM core's cached ns."""
+    writes = re.findall(r'mtk_disp_pwm_apply rate\[3dfd240\] clk_div\[0\] div\[3b9aca00\] '
+                        r'high_width\[(\d+)\] value\[(\d+)\] period\[2559\]', text)
+    widths = [int(w) for w, _ in writes]
+    require(len(writes) == text.count('mtk_disp_pwm_apply rate[') and 1 in widths and
+            all(0 < int(w) <= 2560 and int(v) == ((int(w) << 16) | 2559) for w, v in writes),
+            'missing or invalid 65 MHz PWM pulse')
+    if levels is not None:
+        require(widths == [v * 39385 // 4095 * 65 // 1000 for v in levels],
+                'unexpected MT6789 high widths')
 
 
 def check_report(text, display=False):

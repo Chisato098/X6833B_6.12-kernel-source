@@ -9,6 +9,7 @@ import tempfile
 
 from elftools.elf.elffile import ELFFile
 
+from backlight_guest import check_pulses
 from drm_lab import DRM, PEER, REPLAY, TEST9, digest, verify_build
 import guest
 from pair import HERE, IMAGE_SHA, VENDOR_SHA, require
@@ -74,10 +75,12 @@ def validate_picture(text, btf, led_btf=None):
     values = [2559, 0, 4095, 4095, 1400, 1329, 1400, 1723, 1100, 1723, 0, 0, 0, 1638]
     sequence = {32: [1638, 1638, 1, 0, 0, 1228, 1274], 64: [1228]}
     if led_btf:
+        check_pulses(text)
         require(led_btf + '  /sys/kernel/btf/leds_mtk' in text and text.count('LED_REBOUND') == 1,
                 'wrong LED core or missing PWM rebind')
+        sequence[32][2] = 2
         sequence[32][:0] = [1638, 1638, 1638, 0, 0, 1638]
-        values += [0, 0, 1638, 2123, 1638, 2123, 0, 1638]
+        values += [0, 0, 1638, 2123, 1638, 2123, 0, 0, 2, 0, 1638]
     expected = [(bits, level, level * 39385 // 4095) for bits in (32, 64)
                 for level in sequence[bits] + values]
     observed = re.findall(r'^PQ_PWM:bits=(\d+) level=(\d+) ns=(\d+)$', text, re.M)

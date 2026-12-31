@@ -433,8 +433,17 @@ static int mtk_set_hw_brightness(struct mt_led_data *led_dat, int brightness,
 	int ret = 0;
 
 	if (brightness != 0) {
+#ifdef X6833B_LCD_PWM
+		/* At 65 MHz the BSP PWM truncates level 1 (9 ns) to zero
+		 * ticks. Level 2 (19 ns) is the first representable pulse.
+		 * Apply the thermal cap last so a zero cap always wins.
+		 */
+		brightness = max3(brightness, led_dat->conf.min_hw_brightness, 2);
+		brightness = min(brightness, led_dat->conf.limit_hw_brightness);
+#else
 		brightness = min(brightness, led_dat->conf.limit_hw_brightness);
 		brightness = max(brightness, led_dat->conf.min_hw_brightness);
+#endif
 	}
 
 	if (params_flag == (1 << SET_BACKLIGHT_LEVEL) &&

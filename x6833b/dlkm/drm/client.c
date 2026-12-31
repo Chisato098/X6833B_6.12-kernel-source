@@ -678,7 +678,7 @@ static void picture(int fd, int led_test)
 		CHECK(!ioctl(fd, 0xc1206472, param));
 		check_duty(1638);
 		set_brightness(1);
-		check_duty(1);
+		check_duty(led_test ? 2 : 1);
 		set_brightness(0);
 		check_duty(0);
 		CHECK(!ioctl(fd, 0xc1206472, param));
@@ -804,6 +804,17 @@ static void picture(int fd, int led_test)
 		check_duty(1638);
 		edge(fd, 27);
 		check_duty(2123);
+		/* The HAL level stays nonzero. Even a new AAL frame must obey
+		 * a zero thermal cap until the cap is lifted.
+		 */
+		edge(fd, 40);
+		check_duty(0);
+		param[63] = 1;
+		CHECK(!ioctl(fd, 0xc1206472, param));
+		check_duty(0);
+		edge(fd, 27);
+		check_duty(2);
+		param[63] = 1638;
 		set_brightness(0);
 		check_duty(0);
 		edge(fd, 23);

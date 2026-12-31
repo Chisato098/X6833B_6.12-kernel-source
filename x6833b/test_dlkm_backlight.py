@@ -73,3 +73,13 @@ class BacklightTest(unittest.TestCase):
                               ('requested period', 'requested enabled period'), ('39385', '39386')):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 pwm.check_pwm(good.replace(before, after, 1), 'mtk_leds')
+
+        fixed = good.replace('duty: 9 ns', 'duty: 19 ns')
+        for width in (1024, 255, 1279, 1024, 2560, 1, 255):
+            fixed += ('mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] '
+                      f'high_width[{width}] value[{(width << 16) | 2559}] period[2559]\n')
+        pwm.check_pwm(fixed, 'mtk_leds', True)
+        for before, after in (('duty: 19 ns', 'duty: 9 ns'), ('READBACK:1\n', 'READBACK:2\n'),
+                              ('high_width[1]', 'high_width[0]'), ('68095', '2559'), ('3dfd240', '1')):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                pwm.check_pwm(fixed.replace(before, after, 1), 'mtk_leds', True)
