@@ -28,6 +28,7 @@
 
 #include "mtk_battery.h"
 #include "mtk_gauge.h"
+#include "x6833b_gauge.h"
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #include <mt-plat/aee.h>
 #endif
@@ -1946,14 +1947,12 @@ static int mtk_bm_probe(struct platform_device *pdev)
 	mtk_battery_external_power_changed(psy);
 
 	/*
-	 * In recovery the kernel gauge may publish its first UI SOC before
+	 * The kernel gauge may publish its first UI SOC before
 	 * the manager binds. Without a charger the callback above skips the
 	 * update. Replay it for an initialized single gauge only; the dual
 	 * gauge path also writes the RTC.
 	 */
-	if (bm->bootmode == 2 && bm->gm_no == 1 && IS_ERR_OR_NULL(bm->bs_data.chg_psy) &&
-	    bm->gm1->algo.active && bm->gm1->init_flag == 1 &&
-	    !bm->gm1->disableGM30 && !bm->gm1->bat_plug_out)
+	if (x6833b_replay_soc(bm))
 		battery_update(bm);
 
 	mtk_bm_create_netlink(pdev);

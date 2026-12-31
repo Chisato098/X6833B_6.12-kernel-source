@@ -30,6 +30,7 @@
 #include <linux/suspend.h>
 #include "mtk_battery.h"
 #include "mtk_battery_table.h"
+#include "x6833b_gauge.h"
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
 #include <mt-plat/aee.h>
 #endif
@@ -3436,7 +3437,7 @@ int battery_init(struct platform_device *pdev)
 	b_recovery_mode = is_recovery_mode(gm);
 	gm->is_probe_done = true;
 
-	if (ret == 0 && b_recovery_mode == 0)
+	if (ret == 0 && !b_recovery_mode && !x6833b_kernel_gauge(gm))
 		bm_err(gm, "[%s]: daemon mode DONE\n", __func__);
 	else {
 		gm->algo.active = true;

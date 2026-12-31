@@ -16,6 +16,7 @@
 #include <net/sock.h>		/* netlink */
 #include "mtk_battery.h"
 #include "mtk_battery_daemon.h"
+#include "x6833b_gauge.h"
 #if IS_ENABLED(CONFIG_PMIC_LBAT_SERVICE)
 #include <pmic_lbat_service.h>
 #endif
@@ -278,6 +279,12 @@ void fg_daemon_send_data(struct mtk_battery *gm,
 	case FG_DAEMON_CMD_SEND_VERSION_CONTROL:
 		{
 			char *ptr;
+
+			/* A late V753 handshake must not initialize the algorithm
+			 * twice. GET_VERSION_CONTROL already reports kernel mode.
+			 */
+			if (gm->algo.active && x6833b_kernel_gauge(gm))
+				break;
 
 			if (sizeof(struct VersionControl)
 				!= prcv->total_size) {

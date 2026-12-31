@@ -113,7 +113,23 @@ def build(args):
         elif args.vcu.startswith('guest'):
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
-    if args.codec:
+    if args.supply:
+        supply = src / 'kernel_device_modules-6.12/drivers/power/supply'
+        providers = ['pmic_lbat_service']
+        expected = {'mt6358_battery', 'mtk_battery_manager'}
+        names = ('mtk_battery mtk_battery_algo mtk_battery_coulomb_service mtk_battery_daemon '
+                 'mtk_battery_interface mt6358-gauge mtk-battery-manager').split()
+        sources = {n + '.c': supply / (n + '.c') for n in names}
+        if args.supply == 'guest':
+            del sources['mt6358-gauge.c'], sources['mtk-battery-manager.c']
+            sources['gauge_probe.c'] = HERE / 'supply/gauge_probe.c'
+            sources['gauge_probe.h'] = HERE / 'supply/gauge_probe.h'
+            expected = {'gauge_test'}
+        sources['Kbuild'] = HERE / 'supply/Kbuild'
+        for name in ('mtk_battery.h', 'mtk_gauge.h', 'mtk_battery_daemon.h', 'x6833b_gauge.h',
+                     'mtk_battery_table.h', 'rs4_battery_table.h'):
+            sources[name] = supply / name
+    elif args.codec:
         import codec_lab
         sources, providers, expected = codec_lab.prepare(src, out, args.codec)
     elif args.gpu:
@@ -157,7 +173,7 @@ def build(args):
     # External Kbuild leaves absolute paths in __FILE__, allocation tags
     # and DWARF. These also change the ELF build ID before --strip-debug.
     # Only remap compiler paths: keep the original filenames and module ABI.
-    if args.board or args.ports or args.leds or args.drm or args.gpu or args.codec or args.vcu:
+    if args.board or args.ports or args.leds or args.drm or args.gpu or args.codec or args.vcu or args.supply:
         flags = [f'-fdebug-prefix-map={src}=/x6833b/kernel',
                  f'-fdebug-prefix-map={gki}=/x6833b/gki',
                  f'-ffile-prefix-map={out}=/x6833b/dlkm']
@@ -187,6 +203,8 @@ def build(args):
         cmd.append('X6833B_PORTS=' + args.ports)
     if args.gpu:
         cmd.append('X6833B_GPU=' + args.gpu)
+    if args.supply:
+        cmd.append('X6833B_SUPPLY=' + args.supply)
     subprocess.run(cmd + ['modules'], env=env, check=True)
     modules = [out / (Path(l).stem + '.ko') for l in (out / 'modules.order').read_text().splitlines()]
     if {m.stem for m in modules} != expected or len(modules) != len(expected):
@@ -219,6 +237,8 @@ def build(args):
     if args.board:
         import ports
         report['tinysys'] = ports.verify_providers(bundle, out)
+    if args.supply:
+        report['supply'] = args.supply
     if args.vcu:
         report['vcu'] = args.vcu
         reference = bundle / 'modules/mtk-vcu.ko'
@@ -254,6 +274,7 @@ if __name__ == '__main__':
     parser.add_argument('--tools', type=Path, help='Android kernel tools with bin/ and lib64/')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
+    mode.add_argument('--supply', choices=('base', 'target', 'guest'), help='MT6358 gauge and battery manager')
     mode.add_argument('--vcu', choices=('base', 'guest-base', 'target', 'guest', 'guest-life'),
                       help='build only VCU for the board or diskless virt')
     mode.add_argument('--codec', choices=('base', 'guest-base', 'target', 'guest'),

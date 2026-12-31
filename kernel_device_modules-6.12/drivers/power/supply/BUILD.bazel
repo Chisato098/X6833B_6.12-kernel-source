@@ -80,6 +80,7 @@ define_mgk_ddk_ko(
         "mtk_battery.h",
         "mtk_battery_daemon.h",
         "mtk_gauge.h",
+        "x6833b_gauge.h",
     ],
     includes = ["."],
     ko_deps = [
@@ -460,6 +461,7 @@ define_mgk_ddk_ko(
         "mtk_battery_interface.c",
         "mtk_battery_table.h",
         "rs4_battery_table.h",
+        "x6833b_gauge.h",
         "{}-gauge.c".format(gauge),
     ],
     includes = ["."],
@@ -487,6 +489,7 @@ define_mgk_ddk_ko(
         "mtk_battery_interface.c",
         "mtk_battery_table.h",
         "rs4_battery_table.h",
+        "x6833b_gauge.h",
         "{}-gauge.c".format(gauge),
     ],
     includes = ["."],

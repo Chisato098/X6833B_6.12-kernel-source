@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+vendor := $(srctree)/kernel_device_modules-6.12
+mtk := $(vendor)/drivers/misc/mediatek
+supply := $(vendor)/drivers/power/supply
+ccflags-y += -I$(supply) -I$(mtk)/include -I$(mtk)/power_throttling \
+	-I$(mtk)/typec/tcpc/inc -I$(mtk)/usb/usb20 -I$(supply)/ufcs -I$(vendor)/include
+ccflags-y += -DCONFIG_PMIC_LBAT_SERVICE_MODULE=1
+ifneq ($(X6833B_SUPPLY),base)
+ccflags-y += -DX6833B_V753_GAUGE
+endif
+ifeq ($(X6833B_SUPPLY),guest)
+obj-m += gauge_test.o
+gauge_test-y := gauge_probe.o mtk_battery.o mtk_battery_algo.o mtk_battery_coulomb_service.o \
+	mtk_battery_daemon.o mtk_battery_interface.o
+CFLAGS_mtk_battery_algo.o += -Dbattery_set_property=probe_battery_set
+else
+obj-m += mt6358_battery.o mtk_battery_manager.o
+mt6358_battery-y := mtk_battery.o mtk_battery_algo.o mtk_battery_coulomb_service.o \
+	mtk_battery_daemon.o mtk_battery_interface.o mt6358-gauge.o
+mtk_battery_manager-y := mtk-battery-manager.o mtk_battery_interface.o
+endif
