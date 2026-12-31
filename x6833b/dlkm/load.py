@@ -10,14 +10,19 @@ import tempfile
 
 from guest import run
 
+# Deferred probe messages can split a shell line on the shared PL011 console.
+# Buffer the syscall results in the diskless guest, keeping the kernel log and
+# the exact START/PASS/FAIL ordering checks intact.
 HEADER = '''set -e
+: >/tmp/attempts
 load_module() {
-    echo START:${1##*/}
-    if insmod "$1"; then echo PASS:${1##*/}; else echo FAIL:${1##*/}; fi
+    echo START:${1##*/} >>/tmp/attempts
+    if insmod "$1"; then echo PASS:${1##*/} >>/tmp/attempts; else echo FAIL:${1##*/} >>/tmp/attempts; fi
 }
 '''
 
 FOOTER = '''
+cat /tmp/attempts
 for a in /sys/devices/system/cpu/cpu[0-7]/cpu_capacity; do echo "CAP:$a $(cat $a)"; done
 echo MODULES-BEGIN
 cat /proc/modules
