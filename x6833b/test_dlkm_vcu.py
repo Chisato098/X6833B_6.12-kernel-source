@@ -25,7 +25,11 @@ class VcuTest(unittest.TestCase):
                 if baseline:
                     text += fail + f'CODEC_CONTROL:bits={bits} msg=A100 timeout=1 signal=9\n'
                 for abi in ((0,) if baseline else (1, 0)):
+                    if abi:
+                        text += f'CODEC_RECOVERY:bits={bits} enc=0 malformed=9 contexts=4 extra=1\n'
                     text += f'CODEC_PASS:bits={bits} legacy={abi} enc=0 formats=128 sizes=128\n'
+                    if abi:
+                        text += f'CODEC_RECOVERY:bits={bits} enc=1 malformed=9 contexts=2 extra=1\n'
                     text += f'CODEC_PASS:bits={bits} legacy={abi} enc=1 formats=64 sizes=64\n'
             codec_guest.validate(text, split, baseline)
             with self.assertRaises(ValueError):

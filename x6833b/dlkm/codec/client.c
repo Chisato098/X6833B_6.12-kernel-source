@@ -3,7 +3,8 @@
 #include <nolibc.h>
 
 #define BITS ((int)sizeof(void *) * 8)
-#define SIZE 0x80000U
+/* Exercise an actual short commit inside the 512 KiB allocation. */
+#define SIZE (get == 0xc058760aU ? 0x40000U : 0x80000U)
 #define BASE ((uint8_t *)0x50000000UL)
 #define CHECK(expr) do { if (!(expr)) { \
 	printf("CODEC_FAIL:line=%d errno=%d\n", __LINE__, errno); return 1; } } while (0)
@@ -128,7 +129,8 @@ static struct message reply(int enc, int sizes, int legacy)
 	} else if (legacy) {
 		m.len = 48;
 		m.words[0] = 0xb006;
-		m.words[1] = m.words[4] = ctx;
+		/* V753 zeroes the context word and echoes the cookie. */
+		m.words[4] = ctx;
 		m.words[6] = 8 + sizes;
 		m.words[10] = (uintptr_t)base;
 	} else {
@@ -141,6 +143,34 @@ static struct message reply(int enc, int sizes, int legacy)
 	return m;
 }
 
+static const int rejected[] = { EMSGSIZE, EMSGSIZE, EPROTO, EIO, ERANGE, ERANGE,
+				ERANGE, ERANGE, ERANGE };
+
+static int malformed(int fd, int enc)
+{
+	for (int i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
+		struct message m;
+		uint32_t *addr;
+
+		CHECK(!request(fd, enc, i % 2, 1));
+		m = reply(enc, i % 2, 1);
+		addr = &m.words[enc ? 8 : 10];
+		switch (i) {
+		case 0: m.len--; break;
+		case 1: m.len++; break;
+		case 2: m.words[enc ? 4 : 6] ^= 1; break;
+		case 3: m.words[enc ? 1 : 2] = ~0U; break;
+		case 4: *addr = 0; break;
+		case 5: *addr = (uintptr_t)BASE - 4; break;
+		case 6: *addr += 4; break; /* last word crosses the mapping */
+		case 7: *addr = (uintptr_t)BASE + 1; break;
+		case 8: *addr = 0xfffffffcU; break;
+		}
+		CHECK(!ioctl(fd, set, &m));
+	}
+	return 0;
+}
+
 static int exchange(int enc, int legacy)
 {
 	int fd = open_vcu(), status;
@@ -151,14 +181,37 @@ static int exchange(int enc, int legacy)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (!pid) {
+		if (legacy) {
+			CHECK(!send_query(enc, 2, enc ? 0 : EOPNOTSUPP));
+			for (int i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
+				CHECK(!send_query(enc, i % 2, rejected[i]));
+		}
 		for (int i = 0; i < 2; i++)
 			CHECK(!send_query(enc, i, 0));
 		CHECK(!signal_vcu(fd, 0));
 		exit(0);
 	}
+	if (legacy)
+		CHECK(!malformed(fd, enc));
 	for (int i = 0; i < 2; i++) {
 		CHECK(!request(fd, enc, i, legacy));
 		m = reply(enc, i, legacy);
+		if (legacy) {
+			/* A different cookie cannot consume the waiter or change
+			 * its table. Test both halves of the 64-bit wire field.
+			 */
+			struct message wrong = m;
+
+			wrong.words[(enc ? 2 : 4) + i] ^= 1;
+			wrong.words[enc ? 4 : 6] = 99;
+			CHECK(!ioctl(fd, set, &wrong));
+			if (!enc) {
+				wrong = m;
+				wrong.words[1] = 15;
+				wrong.words[6] = 99;
+				CHECK(!ioctl(fd, set, &wrong));
+			}
+		}
 		CHECK(!ioctl(fd, set, &m));
 	}
 	for (int i = 0; i < 3; i++) {
@@ -167,6 +220,9 @@ static int exchange(int enc, int legacy)
 	}
 	CHECK(waitpid(pid, &status, 0) == pid && !status);
 	CHECK(!munmap(BASE, SIZE) && !close(fd));
+	if (legacy)
+		printf("CODEC_RECOVERY:bits=%d enc=%d malformed=9 contexts=%d extra=1\n",
+		       BITS, enc, enc ? 2 : 4);
 	printf("CODEC_PASS:bits=%d legacy=%d enc=%d formats=%d sizes=%d\n",
 	       BITS, legacy, enc, enc ? 64 : 128, enc ? 64 : 128);
 	return 0;

@@ -71,26 +71,92 @@ static int check_table(bool frame_sizes)
 	return 0;
 }
 
+/* The optional Android service supplies its own table, independent of
+ * the synthetic boundary patterns. Check both compressed and raw formats
+ * and a usable AVC frame-size range, without requiring a specific order.
+ */
+static int check_service(bool frame_sizes)
+{
+	unsigned int avc = 0, raw = 0, rows = 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(formats); i++) {
+		if (frame_sizes) {
+			const struct v4l2_frmsize_stepwise *s = &sizes[i].stepwise;
+
+			if (!sizes[i].fourcc)
+				continue;
+			if (sizes[i].reserved || s->min_width > s->max_width ||
+			    s->min_height > s->max_height)
+				return -EBADMSG;
+			if (sizes[i].fourcc == V4L2_PIX_FMT_H264 &&
+			    s->max_width >= 1280 && s->max_height >= 720)
+				avc++;
+		} else {
+			if (!formats[i].fourcc)
+				continue;
+			if (formats[i].reserved || formats[i].num_planes > VIDEO_MAX_PLANES)
+				return -EBADMSG;
+			if (formats[i].fourcc == V4L2_PIX_FMT_H264 && formats[i].type == FORMAT_TYPE)
+				avc++;
+			if (formats[i].type == MTK_FMT_FRAME)
+				raw++;
+		}
+		rows++;
+	}
+	pr_info("CODEC_SERVICE:enc=%u sizes=%u rows=%u avc=%u raw=%u\n",
+		FORMAT_TYPE == MTK_FMT_ENC, frame_sizes, rows, avc, raw);
+	return avc && (frame_sizes || raw) ? 0 : -EBADMSG;
+}
+
 static int request(const char *val, const struct kernel_param *kp)
 {
 	unsigned int id;
+	bool service;
 	int ret;
 
-	if (kstrtouint(val, 10, &id) || id > 1)
+	if (kstrtouint(val, 10, &id) || id > 4)
 		return -EINVAL;
+	service = id >= 3;
+	if (service)
+		id -= 3;
 	if (!codec.dev_ctx.drv_handle) {
 		ret = start();
 		if (ret)
 			return ret;
 	}
 	mutex_lock(&codec.dev_mutex);
+	if (id == 2) {
+#ifdef PROBE_DEC
+		struct mtk_video_frame_frameintervals intervals = {};
+
+		ret = get_param(&codec.dev_ctx, GET_PARAM_VDEC_CAP_FRAMEINTERVALS, &intervals);
+#else
+		struct mtk_codec_capability caps = { 37, 42, 9 };
+
+		ret = get_param(&codec.dev_ctx, GET_PARAM_VENC_CAP_COMMON, &caps);
+		if (!ret && (caps.max_b || caps.max_temporal_layer || caps.support_adab))
+			ret = -EBADMSG;
+#endif
+		goto done;
+	}
 	if (id)
 		memset(sizes, 0, sizeof(sizes));
 	else
 		memset(formats, 0, sizeof(formats));
 	ret = get_param(&codec.dev_ctx, id, id ? (void *)sizes : (void *)formats);
 	if (!ret)
-		ret = check_table(id);
+		ret = service ? check_service(id) : check_table(id);
+	else {
+		/* An error cannot publish even one partial row. */
+		const u8 *data = id ? (void *)sizes : (void *)formats;
+		unsigned int len = id ? sizeof(sizes) : sizeof(formats);
+
+		for (unsigned int i = 0; i < len; i++)
+			if (data[i])
+				ret = -EBADMSG;
+	}
+done:
 	mutex_unlock(&codec.dev_mutex);
 	return ret;
 }

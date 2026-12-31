@@ -23,6 +23,8 @@ def validate(text, split, baseline):
             expected.append(f'CODEC_CONTROL:bits={bits} msg=A100 timeout=1 signal=9')
         for legacy in ((0,) if baseline else (1, 0)):
             for enc, n in enumerate((128, 64)):
+                if legacy:
+                    expected.append(f'CODEC_RECOVERY:bits={bits} enc={enc} malformed=9 contexts={4-2*enc} extra=1')
                 expected.append(f'CODEC_PASS:bits={bits} legacy={legacy} enc={enc} formats={n} sizes={n}')
     require([row for row in text.splitlines() if row.startswith('CODEC_')] == expected,
             'missing, reordered or unexpected codec results')
@@ -36,18 +38,25 @@ def validate(text, split, baseline):
         require(text.count(btf + '  /sys/kernel/btf/' + norm(name) + '\n') == 1, 'wrong live BTF: ' + name)
 
 
-def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log, baseline=False):
+def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log, baseline=False,
+            transport_target=None):
     require(digest(pair / 'Image') == IMAGE_SHA, 'use the verified BSP kernel')
     files = dependencies(stage, codec=True)
     split = {}
     for folder, mode in [(target, 'base' if baseline else 'target'),
-                         (peer, 'guest-base' if baseline else 'guest'), (vcu, 'guest')]:
+                         (peer, 'guest-base' if baseline else 'guest'), (vcu, 'guest-base' if baseline else 'guest')]:
         meta = json.loads((folder / 'build.json').read_text())
         require(meta['image'] == IMAGE_SHA and all(digest(folder / n) == h for n, h in meta['modules'].items()),
                 'changed guest inputs')
         if folder == vcu:
             require(meta['vcu'] == mode and set(meta['modules']) == {'mtk-vcu.ko', 'vcu_peer.ko'},
                     'expected a VCU guest build')
+            codec_lab.verify_transport(bundle, vcu, mode)
+            if transport_target:
+                codec_lab.verify_transport(bundle, transport_target, 'base' if baseline else 'target')
+                before, after = (functions(f / codec_lab.VCU) for f in (transport_target, vcu))
+                require({n for n in before.keys() | after.keys() if before.get(n) != after.get(n)} ==
+                        codec_lab.IOMMU_FUNCTIONS, 'unexpected transport fixture differences')
             names = ['mtk-vcu.ko']
         else:
             require(meta['codec'] == mode and set(meta['modules']) == codec_lab.REFS.keys() and
@@ -88,4 +97,5 @@ if __name__ == '__main__':
     for key in 'pair stage bundle target peer vcu fixture llvm busybox log'.split():
         parser.add_argument(key, type=Path)
     parser.add_argument('--baseline', action='store_true', help='reproduce the original 0xa100 timeout')
+    parser.add_argument('--transport-target', type=Path, help='compare the matching IOMMU-enabled VCU build')
     execute(**vars(parser.parse_args()))

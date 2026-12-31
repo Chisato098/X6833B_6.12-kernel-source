@@ -21,6 +21,9 @@
 #include "vdec_ipi_msg.h"
 #include "vdec_vcu_if.h"
 #include "vdec_drv_if.h"
+#ifdef X6833B_VCU_IPI
+#include "x6833b_cap.h"
+#endif
 //#include "smi_public.h"
 #define VIDEO_USE_IOVA
 
@@ -188,6 +191,17 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 	BUILD_BUG_ON(
 		sizeof(struct vdec_vcu_ipi_query_cap_ack) > SHARE_BUF_SIZE);
 
+#ifdef X6833B_VCU_IPI
+	if (!dev || !data || len < sizeof(msg->msg_id))
+		return -EINVAL;
+	if (x6833b_legacy_ipi(dev->vcu_plat_dev)) {
+		if (msg->msg_id == 0xb006)
+			return x6833b_cap_reply(dev, data, len, ARRAY_SIZE(mtk_vdec_formats),
+						mtk_vdec_formats, mtk_vdec_framesizes);
+		if (msg->msg_id == VCU_IPIMSG_DEC_QUERY_CAP_DONE)
+			return -EINVAL;
+	}
+#endif
 	VCU_FPTR(vcu_get_task)(&task, 0);
 	if (msg == NULL || task == NULL ||
 	   task->tgid != current->tgid ||
@@ -679,6 +693,27 @@ int vcu_dec_query_cap(struct vdec_vcu_inst *vcu, unsigned int id, void *out)
 		return err;
 	}
 
+#ifdef X6833B_VCU_IPI
+	if (x6833b_legacy_ipi(vcu->dev)) {
+		struct x6833b_dec_query query = {
+			.command = 0xa006, .context = vcu->ctx->id,
+			.id = 8 + id, .cookie = vcu->ctx->id,
+		};
+
+		if (id > GET_PARAM_VDEC_CAP_FRAME_SIZES)
+			return -EOPNOTSUPP;
+		if (vcu->ctx != &vcu->ctx->dev->dev_ctx || !out ||
+		    vcu->dev != vcu->ctx->dev->vcu_plat_dev)
+			return -EINVAL;
+		mutex_lock(&x6833b_query_lock);
+		vcu_dec_set_pid(vcu);
+		x6833b_begin_query(vcu->ctx, vcu->daemon_pid, id);
+		err = vcodec_vcu_send_msg(vcu, &query, sizeof(query));
+		err = x6833b_end_query(err);
+		mutex_unlock(&x6833b_query_lock);
+		return err;
+	}
+#endif
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_id = AP_IPIMSG_DEC_QUERY_CAP;
 	msg.id = id;

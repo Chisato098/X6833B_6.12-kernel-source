@@ -408,8 +408,13 @@ static int venc_get_param(unsigned long handle,
 	switch (type) {
 	case GET_PARAM_VENC_CAP_FRAME_SIZES:
 	case GET_PARAM_VENC_CAP_SUPPORTED_FORMATS:
+#ifdef X6833B_VCU_IPI
+	case GET_PARAM_VENC_CAP_COMMON:
+		return vcu_enc_query_cap(&inst->vcu_inst, type, out);
+#else
 		vcu_enc_query_cap(&inst->vcu_inst, type, out);
 		break;
+#endif
 	case GET_PARAM_FREE_BUFFERS:
 		if (inst->vsi == NULL)
 			return -EINVAL;

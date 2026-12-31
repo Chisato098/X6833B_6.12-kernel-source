@@ -27,6 +27,9 @@ codec-modules := DEVICE_MODULES_VIDEO_MEDIATEK_VCODEC VIDEO_MEDIATEK_VCU \
 ccflags-y += $(foreach mod,$(codec-modules),-DCONFIG_$(mod)_MODULE=1) \
 	-DCONFIG_INTERCONNECT_MTK=1 -DCONFIG_MTK_MMDVFS_LEGACY=1
 
+ifneq ($(filter target guest,$(X6833B_CODEC)),)
+ccflags-y += -DX6833B_VCU_IPI
+endif
 ifneq ($(filter guest guest-base,$(X6833B_CODEC)),)
 mtk-vcodec-dec-y += dec_probe.o
 mtk-vcodec-enc-y += enc_probe.o

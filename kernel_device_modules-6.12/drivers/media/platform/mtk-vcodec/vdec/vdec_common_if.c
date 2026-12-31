@@ -422,14 +422,17 @@ get_fb:
 	list->count--;
 }
 
-static void get_supported_format(struct vdec_inst *inst,
+static int get_supported_format(struct vdec_inst *inst,
 	struct mtk_video_fmt *video_fmt)
 {
 	unsigned int i = 0;
 
+	int ret;
+
 	inst->vcu.ctx = inst->ctx;
-	vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_SUPPORTED_FORMATS,
-					  video_fmt);
+	ret = vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_SUPPORTED_FORMATS, video_fmt);
+	if (ret)
+		return ret;
 	for (i = 0; i < MTK_MAX_DEC_CODECS_SUPPORT; i++) {
 		if (video_fmt[i].fourcc != 0) {
 			mtk_vcodec_debug(inst, "video_formats[%d] fourcc %d type %d num_planes %d\n",
@@ -437,30 +440,38 @@ static void get_supported_format(struct vdec_inst *inst,
 				video_fmt[i].num_planes);
 		}
 	}
+	return 0;
 }
 
-static void get_supported_frame_intervals(struct vdec_inst *inst,
+static int get_supported_frame_intervals(struct vdec_inst *inst,
 	struct mtk_video_frame_frameintervals *f_ints)
 {
+	int ret;
+
 	inst->vcu.ctx = inst->ctx;
-	vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_FRAMEINTERVALS,
-					  f_ints);
+	ret = vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_FRAMEINTERVALS, f_ints);
+	if (ret)
+		return ret;
 
 	mtk_vcodec_debug(inst, "codec fourcc %d w %d h %d max %d/%d min %d/%d step %d/%d\n",
 			 f_ints->fourcc, f_ints->width, f_ints->height,
 			 f_ints->stepwise.max.numerator, f_ints->stepwise.max.denominator,
 			 f_ints->stepwise.min.numerator, f_ints->stepwise.min.denominator,
 			 f_ints->stepwise.step.numerator, f_ints->stepwise.step.denominator);
+	return 0;
 }
 
-static void get_frame_sizes(struct vdec_inst *inst,
+static int get_frame_sizes(struct vdec_inst *inst,
 	struct mtk_codec_framesizes *codec_framesizes)
 {
 	unsigned int i = 0;
 
+	int ret;
+
 	inst->vcu.ctx = inst->ctx;
-	vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_FRAME_SIZES,
-					  codec_framesizes);
+	ret = vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_FRAME_SIZES, codec_framesizes);
+	if (ret)
+		return ret;
 	for (i = 0; i < MTK_MAX_DEC_CODECS_SUPPORT; i++) {
 		if (codec_framesizes[i].fourcc != 0) {
 			mtk_vcodec_debug(inst,
@@ -476,7 +487,7 @@ static void get_frame_sizes(struct vdec_inst *inst,
 				codec_framesizes[i].level);
 		}
 	}
-
+	return 0;
 }
 
 static void get_color_desc(struct vdec_inst *inst, struct v4l2_mtk_color_desc *color_desc)
@@ -557,11 +568,11 @@ static void get_bandwidth_info(struct vdec_inst *inst,
 		memcpy(bandwidth_info, &inst->vsi->bandwidth_info, sizeof(struct v4l2_vdec_bandwidth_info));
 }
 
-static void get_max_buf_sizes(struct vdec_inst *inst,
+static int get_max_buf_sizes(struct vdec_inst *inst,
 	struct v4l2_vdec_max_buf_info *max_buf_info)
 {
 	inst->vcu.ctx = inst->ctx;
-	vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_MAX_BUF_INFO, max_buf_info);
+	return vcu_dec_query_cap(&inst->vcu, GET_PARAM_VDEC_CAP_MAX_BUF_INFO, max_buf_info);
 }
 
 static void get_trick_mode(struct vdec_inst *inst,
@@ -617,11 +628,11 @@ static int vdec_get_param(unsigned long h_vdec,
 		break;
 
 	case GET_PARAM_VDEC_CAP_SUPPORTED_FORMATS:
-		get_supported_format(inst, out);
+		ret = get_supported_format(inst, out);
 		break;
 
 	case GET_PARAM_VDEC_CAP_FRAME_SIZES:
-		get_frame_sizes(inst, out);
+		ret = get_frame_sizes(inst, out);
 		break;
 
 	case GET_PARAM_COLOR_DESC:
@@ -661,7 +672,7 @@ static int vdec_get_param(unsigned long h_vdec,
 		get_frame_interval(inst, out);
 		break;
 	case GET_PARAM_VDEC_CAP_FRAMEINTERVALS:
-		get_supported_frame_intervals(inst, out);
+		ret = get_supported_frame_intervals(inst, out);
 		break;
 	case GET_PARAM_VDEC_VCU_VPUD_LOG:
 		VCU_FPTR(vcu_get_log)(out, LOG_PROPERTY_SIZE);
@@ -674,7 +685,7 @@ static int vdec_get_param(unsigned long h_vdec,
 		get_bandwidth_info(inst, out);
 		break;
 	case GET_PARAM_VDEC_CAP_MAX_BUF_INFO:
-		get_max_buf_sizes(inst, out);
+		ret = get_max_buf_sizes(inst, out);
 		break;
 	case GET_PARAM_TRICK_MODE:
 		get_trick_mode(inst, out);
