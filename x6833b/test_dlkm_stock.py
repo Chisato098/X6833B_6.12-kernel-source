@@ -25,6 +25,13 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
 
 
 class StockStageTest(unittest.TestCase):
+    def test_test20_requires_its_own_manifest_and_test19_display(self):
+        stages = stock_guest.VIDEO_STAGES
+        new, old = stock_guest.fox_report.TEST20, stock_guest.fox_report.VIDEO_DLKM
+        self.assertNotEqual(stages[display_image.TEST19, new], stages[display_image.TEST19, old])
+        self.assertEqual({first for first, late in stages if late == new}, {display_image.TEST19})
+        self.assertEqual(len(stages), len(set(stages.values())))
+
     def test_insmod_results_are_buffered_in_order_and_checked_against_live_modules(self):
         groups = dict(vendor_boot=['aee_hangdet.ko'], vendor_dlkm=['late-driver.ko', 'failed.ko'])
         with tempfile.TemporaryDirectory() as tmp:

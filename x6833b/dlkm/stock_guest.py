@@ -25,9 +25,10 @@ from stock_stage import DLKM, GPU, GROUPS, VIDEO, norm
 from wrap import CAPACITY
 
 VIDEO_STAGES = {
-    TEST15: '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7',
-    TEST17: '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
-    TEST19: 'f3352d7c617a7113497eae7cb1e1972731639ac2bd1dda26ab3f4a70a3186393',
+    (TEST15, fox_report.VIDEO_DLKM): '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7',
+    (TEST17, fox_report.VIDEO_DLKM): '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
+    (TEST19, fox_report.VIDEO_DLKM): 'f3352d7c617a7113497eae7cb1e1972731639ac2bd1dda26ab3f4a70a3186393',
+    (TEST19, fox_report.TEST20): '3f04e23c788710d1f590f7f6c1a9bd6b56e12e2870e535b1a67ff08a2afc8fe0',
 }
 
 SETUP = '''
@@ -243,8 +244,8 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
             and first in RELEASES and digest(merged) == merged_hash(first),
             'wrong guest inputs')
     if split_count(manifest) == 41:
-        require(first in VIDEO_STAGES and report['sha256'] == fox_report.VIDEO_DLKM and
-                digest(stage / 'stages.json') == VIDEO_STAGES[first] and manifest['symbol_versions'] == 20214,
+        require(digest(stage / 'stages.json') == VIDEO_STAGES.get((first, report['sha256'])) and
+                manifest['symbol_versions'] == 20214,
                 'wrong V753 video trial')
     elif first != TEST13:
         require(report['sha256'] == fox_report.DLKM and split_count(manifest) == 39 and

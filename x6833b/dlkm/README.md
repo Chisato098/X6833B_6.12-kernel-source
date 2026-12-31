@@ -1,5 +1,37 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST20 VCU trial
+
+First collect the [TEST19 display result](#test19-display-overlay-trial)
+with TEST16 late modules. For a separate codec test, keep TEST19 and change
+only `vendor_dlkm_a` in fastbootd on a backed-up, unlocked X6833B with an
+existing 37,847,040-byte mapping on slot A. Preserve all other partitions.
+Stop if the slot, size, ROM or recovery path is uncertain.
+
+| Image | SHA-256 |
+| --- | --- |
+| [TEST20 vendor_dlkm](https://gofile.io/d/QFtFme6h) | `6c6988da3a54fe32f97442885d9a1fa5e745011c68da7d3a2c3a091e108b8f18` |
+| [TEST16 vendor_dlkm rollback](https://gofile.io/d/EnxmwL12) | `99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc` |
+
+Only `mtk-vcu.ko` changed. With TEST16, submitting a native `A100` request
+after a 5.10 INIT reproduced a five-second timeout and daemon termination
+on ARM32 and ARM64. TEST20 checks the negotiated ABI while publishing each
+capability query. Eight mismatches returned `EAGAIN` before queueing, then
+both clients completed their normal exchanges. V753 `v3avpud` passed two
+starts and the AVC control test. This does not establish which protocol or
+late image was on the phone. The original `/cek11` labels TEST20 as `lain`
+if a suitable mapping exists. `?` means it could not check the image.
+
+Repeat TEST19 staging with this revision's `--vcu target` and retain the
+same `--codec target`. The stage digest is
+`3f04e23c788710d1f590f7f6c1a9bd6b56e12e2870e535b1a67ff08a2afc8fe0`.
+For `codec_guest.py --stale-control`, supply VCU guest and target builds
+from `a69507619` with the new codec probe. Use current builds for the
+[normal tests](#v753-codec-capability-tests). Two image builds matched,
+including EROFS, local AVB `NONE`, verity and FEC. Parent vbmeta trust is
+unknown. Both Android resolvers on TEST18 checked 356 ordered build IDs,
+41 live BTF records, 46 aliases and eight PWM states. Keep TEST18 temporary.
+
 ## TEST19 display overlay trial
 
 For the existing unlocked X6833B slot `_a` trial with working fastboot and
