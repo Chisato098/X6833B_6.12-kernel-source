@@ -49,13 +49,14 @@ int replay_read_ovl(struct drm_device *dev, void *data, struct drm_file *file)
 
 void replay_bind_ovl(struct drm_crtc *crtc, struct mtk_ddp_comp *output)
 {
-	static struct mtk_ddp_comp *path[] = { &overlay.ddp_comp, &second.ddp_comp, NULL };
+	static struct mtk_ddp_comp *path[] = { &overlay.ddp_comp, &second.ddp_comp, NULL, NULL };
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	struct mtk_drm_crtc *screen = to_mtk_crtc(crtc);
 	struct mtk_crtc_ddp_ctx *ctx = &screen->ddp_ctx[DDP_MAJOR];
 
 	static_assert(DISP_SLOT_SIZE < SZ_4K);
-	path[2] = output;
+	path[2] = replay_ccorr_caps();
+	path[3] = output;
 	for (int i = 0; i < ARRAY_SIZE(path); i++) {
 		path[i]->mtk_crtc = screen;
 		path[i]->dev = crtc->dev->dev;

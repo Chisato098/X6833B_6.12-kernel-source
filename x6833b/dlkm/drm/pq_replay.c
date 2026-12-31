@@ -232,6 +232,19 @@ static int observe_led(struct notifier_block *nb, unsigned long event, void *dat
 
 static struct notifier_block observer = { .notifier_call = observe_led };
 
+/* The KMS and PQ fixtures are mutually exclusive. Both expose the same
+ * single linear CCORR0 as the MT6789 panel path to the BSP capability ioctl.
+ */
+struct mtk_ddp_comp *replay_ccorr_caps(void)
+{
+	cc.ddp_comp.id = DDP_COMPONENT_CCORR0;
+	correction.disp_ccorr_caps.ccorr_bit = 13;
+	correction.disp_ccorr_caps.ccorr_linear = 1;
+	correction.disp_ccorr_caps.ccorr_number = 1;
+	correction.disp_ccorr_number = 1;
+	return &cc.ddp_comp;
+}
+
 int replay_pq_start(struct drm_device *dev)
 {
 	static const int ids[] = {
@@ -283,10 +296,7 @@ int replay_pq_start(struct drm_device *dev)
 	mutex_init(&light.clk_lock);
 	init_waitqueue_head(&light.hist_wq);
 	init_waitqueue_head(&light.size_wq);
-	correction.disp_ccorr_caps.ccorr_bit = 13;
-	correction.disp_ccorr_caps.ccorr_linear = 1;
-	correction.disp_ccorr_caps.ccorr_number = 1;
-	correction.disp_ccorr_number = 1;
+	replay_ccorr_caps();
 	co.color_dst_w = 1080;
 	co.color_dst_h = 2460;
 	dither.pure_clr_param = &pure;

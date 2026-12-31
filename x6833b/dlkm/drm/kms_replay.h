@@ -21,6 +21,7 @@ int replay_dumb_create(struct drm_file *file, struct drm_device *dev,
 int replay_read_ovl(struct drm_device *dev, void *data, struct drm_file *file);
 int replay_ovl_write(dma_addr_t addr, u32 value, u32 mask);
 void replay_bind_ovl(struct drm_crtc *crtc, struct mtk_ddp_comp *output);
+struct mtk_ddp_comp *replay_ccorr_caps(void);
 extern struct cmdq_pkt replay_ovl_packet;
 
 #endif

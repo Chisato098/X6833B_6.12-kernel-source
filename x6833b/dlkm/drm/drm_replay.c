@@ -16,6 +16,7 @@
 #include "platform/mtk_drm_6789.h"
 #include "x6833b_drm.h"
 #include "mtk_disp_pq_helper.h"
+#include "mtk_disp_ccorr.h"
 #include "pq_replay.h"
 #include "kms_replay.h"
 
@@ -186,6 +187,7 @@ static const struct drm_ioctl_desc kms_requests[] = {
 	DRM_IOCTL_DEF_DRV(MTK_GET_DISPLAY_CAPS, mtk_drm_get_display_caps_ioctl, 0),
 	DRM_IOCTL_DEF_DRV(MTK_GET_SESSION_INFO, mtk_drm_get_info_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MTK_GET_MASTER_INFO, mtk_drm_get_master_info_ioctl, 0),
+	DRM_IOCTL_DEF_DRV(MTK_GET_PQ_CAPS, mtk_drm_ioctl_ccorr_get_pq_caps, 0),
 	DRM_IOCTL_DEF_DRV(MTK_DUMMY_CMD_ON, replay_read_ovl, DRM_MASTER),
 };
 
