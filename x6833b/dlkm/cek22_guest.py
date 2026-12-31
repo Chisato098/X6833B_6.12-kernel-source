@@ -8,10 +8,10 @@ import tempfile
 import cek20
 import cek22
 import diagnostic_boot
-from display_image import TEST22, merged_hash
+from display_image import TEST22, TEST24, merged_hash
 import fox_guest
 import guest
-from pair import require, sha
+from pair import REPACK, require, sha
 import phone_guest
 
 SETUP = r'''
@@ -96,20 +96,50 @@ X6833B VCU: stale query channel=3 bytes=24
 def execute(boot, test9, package, dlkm, dtbo, pair, bundle, fixture, busybox, log, diagnostic, fiptool):
     image = package / 'vendor_boot.img'
     tree = package / 'merged.dtb'
-    require(sha(tree.read_bytes()) == merged_hash(TEST22) and sha(dlkm.read_bytes()) == cek22.FULL,
-            'expected TEST22 images')
+    data = image.read_bytes()
+    first = sha(data)
+    require(first in (TEST22, TEST24) and sha(tree.read_bytes()) == merged_hash(first) and
+            sha(dlkm.read_bytes()) == cek22.FULL, 'expected a supported TEST22 vendor_dlkm pair')
+    report = 'cek24' if first == TEST24 else 'cek22.sh'
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp)
         files, script = phone_guest.recovery_files(boot, test9, None, work, early=False)
         files.update(cek20.fixtures(work, tree, dtbo))
         files.update({'vendor_boot_a.img': image, 'dlkm.img': dlkm})
-        for name, data in [('cek22.sh', cek22.build(image.read_bytes())), ('fox', LOG.encode()),
-                           ('kpoc', b'PRIVATE\n')]:
+        extra = verify = ''
+        if first == TEST24:
+            from io import BytesIO
+            from elftools.elf.elffile import ELFFile
+            records = REPACK['unpack'](data)[0]
+            source = records[report][1]
+            require(source == (package / 'cek24.sh').read_bytes(), 'standalone CEK24 differs')
+            for n in ('mt6358_battery', 'mtk_battery_manager', 'mediatek-drm'):
+                elf = ELFFile(BytesIO(records['lib/modules/' + n + '.ko'][1]))
+                files[n] = work / n
+                files[n].write_bytes(elf.get_section_by_name('.note.gnu.build-id').data())
+                path = '/tmp/notes/' + n.replace('-', '_') + '/notes'
+                extra += f'mkdir -p {path}\ncp /{n} {path}/.note.gnu.build-id\n'
+            extra += '''mount --bind /tmp/notes /sys/module
+g=/sys/class/power_supply/mtk-gauge
+mkdir -p "$g"
+echo 380 >$g/temp
+echo 573 >$g/battery_temperature_adc_get
+echo 2800 >$g/bif_voltage_get
+echo 408 >$led/mt_brightness_hw_changed
+echo 47 >$led/connector_id
+'''
+            verify = '''    grep -Fxq 'Gauge=TEST23 0.1C=380 ADC_mV=573 VBIF_mV=2800' /tmp/summary
+    grep -Fxq 'BL aktual=408 konektor=47' /tmp/summary
+    grep -q 'DRM=TEST24 LED=' /tmp/summary
+'''
+        else:
+            source = cek22.build(data)
+        for name, data in [(report, source), ('fox', LOG.encode()), ('kpoc', b'PRIVATE\n')]:
             files[name] = work / name
             files[name].write_bytes(data)
         key = '    cmp /tmp/mounts /proc/self/mountinfo'
         checks = fox_guest.CEK20.replace('runcheck lain', '').replace('cek20', 'cek22').replace(
-            'CEK20', 'CEK22').replace('TEST20', 'TEST22').replace(key, CHECK + key)
+            'CEK20', 'CEK22').replace('TEST20', 'TEST22').replace(key, CHECK + verify + key)
         setup = fox_guest.MAPPING.split('runcheck() {')[0]
         negative = fox_guest.MAPPING[fox_guest.MAPPING.index('echo 1 >$base/dm/suspended'):]
         negative = negative.replace("grep -Fxq 'LK saat ini: 5.10=? 6.12=?' /tmp/result", '')
@@ -121,12 +151,20 @@ def execute(boot, test9, package, dlkm, dtbo, pair, bundle, fixture, busybox, lo
 ''' + negative
         kernel, firmware = diagnostic_boot.guest_inputs(boot, bundle, pair, pair / 'tfa.bin', files, work,
                                                          (diagnostic, fiptool))
-        text = guest.run(kernel, fixture / 'lab.dtb', busybox, script + SETUP + setup + checks + ANDROID,
+        trial = script + SETUP + extra + setup + checks + ANDROID
+        if first == TEST24:
+            trial = trial.replace('/cek22.sh', '/cek24').replace('CEK22', 'CEK24')
+            trial = trial.replace('echo PRIVATE >$b/status', '''echo PRIVATE >$g/bif_voltage_get
+rm /tmp/notes/mt6358_battery/notes/.note.gnu.build-id
+echo PRIVATE >$b/status''').replace('touch /tmp/other', '''grep -Fxq 'Gauge=? 0.1C=380 ADC_mV=573 VBIF_mV=?' /tmp/summary
+touch /tmp/other''')
+        text = guest.run(kernel, fixture / 'lab.dtb', busybox, trial,
                          files, log, timeout=480, firmware=firmware, registers=fixture / 'sram.bin',
                          request_enforcing=True)
-    require(all(text.count(n + '\n') == 1 for n in ['CEK22-OK', 'MAPPING-REFUSALS:6', 'ANDROID-OK']),
+    label = 'CEK24' if first == TEST24 else 'CEK22'
+    require(all(text.count(n + '\n') == 1 for n in [label + '-OK', 'MAPPING-REFUSALS:6', 'ANDROID-OK']),
             'incomplete report tests')
-    print('TEST22: Android and OrangeFox summaries, privacy, mapping refusals and diagnostic kernel OK')
+    print(label, 'Android and OrangeFox summaries, privacy, mapping refusals and diagnostic kernel OK')
 
 
 if __name__ == '__main__':
