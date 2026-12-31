@@ -60,6 +60,44 @@ and `toolbox_ramdisk` loaded all 356 modules in the expected order, with
 356 matching build IDs and 39 matching live split BTF records. See the
 [current inventory](../ANDROID-BRINGUP.md#current-inventory) for the split.
 
+## V753 codec capability tests
+
+These builds are separate from the TEST15 display pair. The 5.10 V753
+daemon uses different capability messages and table strides. The unmodified
+6.12 driver sent `0xa100` and timed out in QEMU, matching the decoder error
+in the Android console. The control build uses the original files at
+`c0304606b4e581f0ce8849281ff48befc9f38008`; retain that commit locally.
+Use the full TEST2 bundle (including the 128-import VCU) for these commands.
+
+```sh
+for kind in vcu codec; do
+    for mode in base guest-base target guest; do
+        python3 "$D/build.py" "$GKI" "$BUNDLE" "$OUT/$kind-$mode" --llvm "$LLVM/bin" \
+            --tools "$TOOLS" --gendwarfksyms "$DWARF" "--$kind" "$mode"
+    done
+done
+run_codec() {
+    python3 "$D/codec_guest.py" "$P" "$OUT/stage" "$BUNDLE" "$OUT/codec-$1" \
+        "$OUT/codec-$2" "$OUT/vcu-$2" "$P/virt" "$LLVM/bin" "$BUSYBOX" "$OUT/$3.log" \
+        --transport-target "$OUT/vcu-$1" "${@:4}"
+}
+run_codec base guest-base control --baseline
+run_codec target guest ipi
+run_codec target guest service --service "$ROM" "$RUNTIME" "$VNDK31"
+```
+
+Run in Bash. `$ROM` is the extracted X6833B V908 dump with V753 vendor
+files, including `vendor/bin/mt6789/v3avpud.mt6789`, `vendor/lib` and
+`system/system/lib`. `$RUNTIME` and `$VNDK31` are the extracted filesystem
+roots of `com.android.runtime.apex` and `com.android.vndk.v31.apex` from
+that build. The test checks the complete 37-file set, runs the ARM32
+daemon twice and checks 28 decoder formats, 19 encoder formats, 8 and 2
+frame-size entries, raw formats and AVC. The separate 32/64-bit clients
+exercise bad lengths, incorrect contexts and short mappings. The QEMU
+probe uses the same device context callbacks as the production codecs.
+These tests cover capability discovery and daemon restart. They do not
+exercise actual bitstreams, codec IRQs or IOMMU mappings on the phone.
+
 ## Historical TEST11 display trial with vendor_dlkm TEST2
 
 Target: `6.12.121-android16-7-4k-x6833b-bsp`, build ID

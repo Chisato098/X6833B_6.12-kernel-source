@@ -38,8 +38,57 @@ def validate(text, split, baseline):
         require(text.count(btf + '  /sys/kernel/btf/' + norm(name) + '\n') == 1, 'wrong live BTF: ' + name)
 
 
+SERVICE = '''
+key=$(cat /sys/class/vcu-test/vcu-test/dev)
+mknod -m 660 /dev/vcu c ${key%:*} ${key#*:}
+chown 1013:1000 /dev/vcu
+sha256sum /sys/kernel/btf/mtk_vcu /sys/kernel/btf/mtk_vcodec_dec /sys/kernel/btf/mtk_vcodec_enc
+echo 7 >/proc/sys/kernel/printk
+for cycle in 1 2; do
+    /vendor/bin/v3avpud -f >/tmp/vpud.log 2>&1 &
+    pid=$!
+    trap 'cat /tmp/vpud.log; kill -KILL $pid 2>/dev/null || :' EXIT
+    for i in $(seq 1 150); do
+        kill -0 $pid || exit 1
+        if grep -q '88000000 .* /dev/vcu' /proc/$pid/maps; then break; fi
+        usleep 30000
+    done
+    grep -q '88000000 .* /dev/vcu' /proc/$pid/maps
+    echo DAEMON_START:$cycle
+    for dir in dec enc; do
+        for n in 3 4; do
+            echo $n > /sys/module/mtk_vcodec_$dir/parameters/query
+        done
+    done
+    echo 2 >/sys/module/mtk_vcodec_enc/parameters/query
+    kill -TERM $pid
+    wait $pid || :
+    trap - EXIT
+    echo DAEMON_STOP:$cycle
+done
+'''
+
+
+def validate_service(text, split):
+    expected = ['CODEC_SERVICE:enc=0 sizes=0 rows=28 avc=1 raw=19',
+                'CODEC_SERVICE:enc=0 sizes=1 rows=8 avc=1 raw=0',
+                'CODEC_SERVICE:enc=1 sizes=0 rows=19 avc=1 raw=14',
+                'CODEC_SERVICE:enc=1 sizes=1 rows=2 avc=1 raw=0']
+    rows = re.findall(r'(?:DAEMON_|CODEC_).*', text)
+    require(rows == [line for n in (1, 2) for line in [f'DAEMON_START:{n}', *expected, f'DAEMON_STOP:{n}']],
+            'V753 codec tables or restart mismatch')
+    opened = re.findall(r'mtk_vcu_open name: v3avpud pid (\d+) ', text)
+    closed = re.findall(r'mtk_vcu_release name: v3avpud pid (\d+) open_cnt 1', text)
+    require(opened == closed and len(set(opened)) == len(opened) == 2 and
+            not re.search('ack time out|vpud killed IPI fail|Call trace:|Unknown symbol|X6833B-LAB-FAIL|'
+                          'disagrees about version|module verification failed|CANNOT LINK EXECUTABLE', text),
+            'unexpected service or transport failure')
+    for name, btf in split.items():
+        require(text.count(btf + '  /sys/kernel/btf/' + norm(name) + '\n') == 1, 'wrong live BTF: ' + name)
+
+
 def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log, baseline=False,
-            transport_target=None):
+            transport_target=None, service=None):
     require(digest(pair / 'Image') == IMAGE_SHA, 'use the verified BSP kernel')
     files = dependencies(stage, codec=True)
     split = {}
@@ -70,7 +119,8 @@ def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log,
         before, after = functions(target / name), functions(peer / name)
         require(before.items() <= after.items() and 'request' in after.keys() - before.keys(),
                 'guest changed production instructions: ' + name)
-    script = 'set -eu\n' + ''.join('insmod /' + f + '\n' for f in files) + '''
+    script = 'set -eu\n' + ''.join('insmod /' + f + '\n' for f in files)
+    client = '''
 key=$(cat /sys/class/vcu-test/vcu-test/dev)
 mknod /dev/vcu-test c ${key%:*} ${key#*:}
 sha256sum /sys/kernel/btf/mtk_vcu /sys/kernel/btf/mtk_vcodec_dec /sys/kernel/btf/mtk_vcodec_enc
@@ -84,9 +134,19 @@ cat /tmp/results
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
         tree = device_tree(fixture, work)
-        files.update({p.name: p for p in clients(llvm, work, HERE / 'codec/client.c')})
+        if service:
+            import vendor_runtime
+            require(not baseline and transport_target, 'use both production targets with the V753 service')
+            script += vendor_runtime.install(work, files, vendor_runtime.DAEMON, *service) + SERVICE
+        else:
+            files.update({p.name: p for p in clients(llvm, work, HERE / 'codec/client.c')})
+            script += client
         text = guest.run(pair / 'Image', tree, busybox, script, files, log, registers=fixture / 'sram.bin',
                          firmware=pair / 'tfa.bin')
+    if service:
+        validate_service(text, split)
+        print('V753 v3avpud: two starts, 28 decoder and 19 encoder formats; 8/2 frame sizes, AVC and raw')
+        return
     validate(text, split, baseline)
     print('VCU: AArch32 and AArch64, native tables, ' +
           ('BSP timeout and daemon restart' if baseline else 'HiOS format and frame-size tables'))
@@ -98,4 +158,6 @@ if __name__ == '__main__':
         parser.add_argument(key, type=Path)
     parser.add_argument('--baseline', action='store_true', help='reproduce the original 0xa100 timeout')
     parser.add_argument('--transport-target', type=Path, help='compare the matching IOMMU-enabled VCU build')
+    parser.add_argument('--service', type=Path, nargs=3, metavar=('ROM', 'RUNTIME', 'VNDK31'),
+                        help='run the unmodified V753 daemon with extracted Android APEX roots')
     execute(**vars(parser.parse_args()))

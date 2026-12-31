@@ -15,6 +15,21 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
 
 
 class VcuTest(unittest.TestCase):
+    def test_v753_requires_real_tables_and_a_new_service(self):
+        rows = ('CODEC_SERVICE:enc=0 sizes=0 rows=28 avc=1 raw=19\n'
+                'CODEC_SERVICE:enc=0 sizes=1 rows=8 avc=1 raw=0\n'
+                'CODEC_SERVICE:enc=1 sizes=0 rows=19 avc=1 raw=14\n'
+                'CODEC_SERVICE:enc=1 sizes=1 rows=2 avc=1 raw=0\n')
+        good = ''.join(f'mtk_vcu_open name: v3avpud pid {n} tgid {n}\nDAEMON_START:{n}\n{rows}'
+                       f'mtk_vcu_release name: v3avpud pid {n} open_cnt 1\nDAEMON_STOP:{n}\n'
+                       for n in (1, 2))
+        codec_guest.validate_service(good, {})
+        for bad in (good.replace('pid 2', 'pid 1'), good.replace('rows=28', 'rows=0'),
+                    good.replace('raw=14', 'raw=0'), good.replace('avc=1', 'avc=0'),
+                    good.replace('DAEMON_STOP:1', ''), good + 'vcu ipi 1 ack time out !0'):
+            with self.assertRaises(ValueError):
+                codec_guest.validate_service(bad, {})
+
     def test_codec_control_is_distinct_from_success(self):
         split = {'mtk-vcodec-dec.ko': 'a' * 64}
         btf = 'a' * 64 + '  /sys/kernel/btf/mtk_vcodec_dec\n'
