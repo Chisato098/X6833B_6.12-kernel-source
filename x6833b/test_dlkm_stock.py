@@ -167,19 +167,19 @@ load_module /late/failed.ko
             drm.write_bytes(b'drm')
             paths = {p.name: p for p in (drm, led)}
             pins = {drm.name: pair.sha(b'drm'), led.name: pair.sha(b'led')}
-            with patch.object(ports_guest, 'TARGETS', pins):
+            with patch.object(ports_guest, 'RELEASES', {'test': pins}):
                 for contents in (None, b'old'):
                     if contents:
                         led.write_bytes(contents)
-                    with self.assertRaisesRegex(ValueError, 'both TEST13'):
+                    with self.assertRaisesRegex(ValueError, 'both display'):
                         ports_guest.display_providers(drm)
                 led.write_bytes(b'led')
                 self.assertEqual(ports_guest.display_providers(drm), paths)
-                with self.assertRaisesRegex(ValueError, 'both TEST13'):
+                with self.assertRaisesRegex(ValueError, 'both display'):
                     ports_guest.display_providers(led)
                 moved = led.rename(root / 'different.ko')
                 led.symlink_to(moved)
-                with self.assertRaisesRegex(ValueError, 'both TEST13'):
+                with self.assertRaisesRegex(ValueError, 'both display'):
                     ports_guest.display_providers(drm)
 
     def test_staging_recomputes_sources_and_provider_set(self):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise a selected vendor_dlkm port on the exact TEST13 provider closure."""
+"""Exercise a selected vendor_dlkm port with verified early display providers."""
 import argparse
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ import tempfile
 
 import baseline
 from build import digest
-from display_image import DRM, TARGETS
+from display_image import DRM, RELEASES, TARGETS
 import guest
 from pair import IMAGE_SHA, SYM_SHA, require
 import ports
@@ -115,8 +115,8 @@ def check_frames(text, btf):
 
 def display_providers(drm):
     paths = {n: drm.with_name(n) for n in TARGETS}
-    require(drm.name == DRM and all(not p.is_symlink() and p.is_file() and digest(p) == TARGETS[n]
-                                    for n, p in paths.items()), 'expected both TEST13 display providers')
+    require(drm.name == DRM and all(not p.is_symlink() and p.is_file() for p in paths.values()) and
+            {n: digest(p) for n, p in paths.items()} in RELEASES.values(), 'expected both display providers')
     return paths
 
 
