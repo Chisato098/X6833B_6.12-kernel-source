@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build TEST13 or TEST14 from TEST11, preserving the panel and first-stage module order."""
+"""Build TEST13–15 from TEST11, preserving the panel and first-stage module order."""
 import argparse
 from io import BytesIO
 import json
@@ -26,8 +26,11 @@ DRM_NOTE = 'f1a7bd10482f61735fc4f970642b6951bb5bc5a751d5aeda609fa1b709edd8f5'
 # providers. A new display build can be evaluated before revising these pins.
 TEST13 = 'ff3dec468eb58b775485f6bd546093b10d2d3829d3ef0eb844ed5efe7f90258f'
 TEST14 = 'c69d40720d9a680c8af3e147512da0e69643ad89bc54b389416bfd9e1a468814'
+TEST15 = '9f3867ff127d5f1a1418fb415c42d56ccadbe71b0346937d835e448392e487a8'
 TARGETS = {DRM: 'd9bbe4283efb1435fe44a98432d90cfc289f3c0a4aabf0951e75fc0fa986c421',
            LED: '94e325120d23ec17079ed2a60dbea39e64be55bc911fe36494d8b1ec32b24f58'}
+ATOMIC = TARGETS | {DRM: 'fdae1863312de863c3eb3f64bf67efd0840598d83342adb884bde7524c6134b8'}
+RELEASES = {TEST13: TARGETS, TEST14: TARGETS, TEST15: ATOMIC}
 
 
 def identity(module):
@@ -78,11 +81,13 @@ def update(records, modules, orangefox=False):
     if orangefox:
         import fox_report
         import fox_stage
-        require({n: sha(data) for n, data in modules.items()} == TARGETS,
-                'use the verified TEST13 providers for the recovery fix')
+        hashes = {n: sha(data) for n, data in modules.items()}
+        require(hashes in (TARGETS, ATOMIC), 'unverified OrangeFox display providers')
         header, stage = records['fox-stage']
         result['fox-stage'] = replace_record(header, fox_stage.update(stage))
-        script = fox_report.update(script)
+        script = fox_report.update(script, atomic=hashes == ATOMIC)
+    else:
+        require(sha(modules[DRM]) != ATOMIC[DRM], 'TEST15 requires --orangefox')
     result[CHECK] = replace_record(records[CHECK][0], script)
     return result
 

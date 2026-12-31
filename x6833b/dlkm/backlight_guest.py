@@ -153,13 +153,13 @@ def check_pulses(text, levels=None):
                 'unexpected MT6789 high widths')
 
 
-def check_report(text, display=False):
+def check_report(text, display=False, atomic=False):
     expected = ['ROM: vendor_root tidak terbaca', 'Konsol sebelumnya: kosong', '/data belum terpasang. Lewati.',
                 'ROM: mtk_leds=1 mtk-leds=0', 'console-ramoops-0: HRT=1 err=0 -22=1 -95=1',
                 'HWC=1 SF=1 BL-denied=1 panic=0', 'mode=0>2 disp-err=1 boot-tag=0',
                 'pmsg-ramoops-0: HRT=0 err=0 -22=0 -95=0', 'mode=? disp-err=0 boot-tag=1', 'REPORT-OK']
     lines = text.splitlines()
-    identity = 'TEST13 LED=TEST12' if display else 'TEST10'
+    identity = ('TEST15' if atomic else 'TEST13') + ' LED=TEST12' if display else 'TEST10'
     if display:
         expected += ['AAL=1', 'AAL=0']
     require(all(lines.count(line) == 1 for line in expected) and

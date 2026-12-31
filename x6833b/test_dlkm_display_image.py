@@ -61,6 +61,33 @@ mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] high_width[42] value[4
         for k in ['@MAPPING@', '@DLKM@', 'insmod ', 'mount ', 'setprop ', 'curl ', 'wget ', 'dd ',
                   'vendor_dlkm_sha256=', 'echo "$dlkm"', 'echo "$bytes"']:
             self.assertNotIn(k, text)
+
+    def test_atomic_scanout_samples_are_counts_only(self):
+        ids = {display.DRM: {'note_sha256': '0b2eb2c0c0c65080e31d5896ea4e5ceba2f46494ec1092c01240d59770d17ebd'},
+               display.LED: {'note_sha256': '61c75b46c30e4e80fd53e678b448f5964ece33e03ca31805048b04e50dd6b494'}}
+        base = display.diagnostic((DLKM / 'cek11').read_bytes(), ids)
+        with self.assertRaises(ValueError):
+            fox_report.update(base)
+        with self.assertRaises(ValueError):
+            fox_report.update(self.report(), atomic=True)
+        script = fox_report.update(base, atomic=True).decode()
+        self.assertIn('drm=TEST15', script)
+        program = script.split('awk -v src="${f##*/}" \'', 1)[1].split("'", 1)[0]
+        rows = '''[DISP] X6833B OVL: eof=4000 size=1080x2460 alpha=255 aen=1 afbc=1 dim=0
+[DISP] X6833B OVL: eof=4000 size=1080x2460 alpha=0 aen=0 afbc=0 dim=0
+[DISP] X6833B OVL: eof=4090 size=1080x2460 alpha=0 aen=1 afbc=0 dim=1
+[DISP] X6833B OVL: eof=1234 size=PRIVATE
+vcu ipi 1 ack time out !0
+init: starting service 'bootanim'...
+init: Service 'v3avpud' (pid 345) received signal 9
+'''
+        report = subprocess.check_output(['awk', '-v', 'src=test', program], text=True, input=rows)
+        self.assertIn('OVL=3 EOF-naik=1 alfa0=1 AFBC=1 dim=1', report.splitlines())
+        self.assertIn('anim-start=1 VCU-timeout=1 vpud-kill=1', report.splitlines())
+        self.assertNotRegex(report, 'PRIVATE|4090|4000|345|1080')
+
+    def test_mapping_and_lk_cell_shape(self):
+        text = fox_report.update(self.report()).decode()
         self.assertEqual(text.count('mapping vendor_dlkm_a'), 2)
         self.assertEqual(text.count(fox_report.DLKM), 1)
         self.assertIn('[ "$sectors" = 73920 ]', text)

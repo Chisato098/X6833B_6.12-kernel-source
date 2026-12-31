@@ -3,6 +3,7 @@
 from pair import HERE, require, sha
 
 REPORT = 'dec0cf5f820852c13bfa0a455edd7151ca82311b6bb37d3a5be3fbc7f528187e'
+ATOMIC_REPORT = 'e321a7812f38a44e0ef36b9d2f7cd423562af0098ffe2f622859cd9c5a034925'
 MAPPING = '90ad4e6f76acbd9db7f1a010fc822599834cdbeec78f9c583cd649a18869c9d8'
 DLKM = 'ebdbb08d5361d8a0550957ae35ff82f52b36f1c3b71f26333a6ecd959c1d616e'
 
@@ -53,8 +54,24 @@ SUMMARY = '''             origin=(fox>0)+(android>0)+(charger>0)>1 ? "campuran" 
              if (again) print "Reboot Recovery terdeteksi. Ambil pstore saat pertama masuk."'''
 
 
-def update(script):
-    require(sha(script) == REPORT, 'expected the original TEST13 diagnostic')
+FRAME = r'''        /X6833B OVL: eof=[0-9]+ size=[0-9]+x[0-9]+ alpha=[0-9]+ aen=[01] afbc=[01] dim=[01]$/ {
+            match($0,/eof=[0-9]+/); eof=substr($0,RSTART+4,RLENGTH-4)+0
+            if (samples && eof>prev) advanced++
+            samples++; prev=eof
+            if (/ alpha=0 aen=1 /) transparent++
+            if (/ afbc=1 /) compressed++
+            if (/ dim=1$/) dim++
+        }
+        /vcu ipi [13] ack time out/ {vcu++}
+        /init: starting service .bootanim./ {anim++}
+        /v3avpud.*received signal 9/ {killed++}'''
+
+FRAME_REPORT = '''             if (samples) print "OVL=" samples+0 " EOF-naik=" advanced+0 " alfa0=" transparent+0 " AFBC=" compressed+0 " dim=" dim+0
+             if (vcu || anim || killed) print "anim-start=" anim+0 " VCU-timeout=" vcu+0 " vpud-kill=" killed+0'''
+
+
+def update(script, atomic=False):
+    require(sha(script) == (ATOMIC_REPORT if atomic else REPORT), 'wrong diagnostic provider')
     # Reuse the exact read-only mapping check from LAYAR2. Exclude its mount
     # and ROM inspection modes, and never display arbitrary partition digests.
     screen = (HERE / 'screen/layar.sh').read_bytes()
@@ -62,10 +79,14 @@ def update(script):
     require(sha(mapping) == MAPPING, 'unexpected logical partition check')
     status = (HERE / 'fox-report.sh').read_text().replace('@MAPPING@', mapping.decode()).replace('@DLKM@', DLKM)
     text = script.decode()
-    for old, new in [('TEST13 / OrangeFox', 'TEST14 / OrangeFox'),
+    if atomic:
+        text = text.replace('drm=TEST13', 'drm=TEST15')
+    counters = COUNTERS + ('\n' + FRAME if atomic else '')
+    summary = SUMMARY + ('\n' + FRAME_REPORT if atomic else '')
+    for old, new in [('TEST13 / OrangeFox', ('TEST15' if atomic else 'TEST14') + ' / OrangeFox'),
                      ('# Only check an already mounted', status + '\n# Only check an already mounted'),
-                     ('        /X6833B legacy AAL:', COUNTERS + '\n        /X6833B legacy AAL:'),
-                     ('             print "HWC="', SUMMARY + '\n             print "HWC="')]:
+                     ('        /X6833B legacy AAL:', counters + '\n        /X6833B legacy AAL:'),
+                     ('             print "HWC="', summary + '\n             print "HWC="')]:
         require(text.count(old) == 1, 'missing diagnostic section: ' + old)
         text = text.replace(old, new)
     return text.encode()

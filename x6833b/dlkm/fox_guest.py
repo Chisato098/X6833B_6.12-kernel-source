@@ -182,7 +182,7 @@ echo MAPPING-REFUSALS:$refused
 '''
 
 
-def report_checks(work, test9, records, image):
+def report_checks(work, test9, records, image, atomic=False):
     require(sha(image.read_bytes()) == fox_report.DLKM, 'expected the TEST14 vendor_dlkm image')
     old = REPACK['unpack'](test9.read_bytes())[0]['fox-stage'][1]
     files, script = checks(work, old, records['fox-stage'][1])
@@ -208,15 +208,28 @@ mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] high_width[255] value[
 mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] high_width[42] value[1] period[2559]
 PRIVATE-MESSAGE
 ''')
-    return files, script + MAPPING
+    mapping = MAPPING
+    if atomic:
+        with files['fox'].open('a') as log:
+            log.write('''[DISP] X6833B OVL: eof=100 size=1080x2460 alpha=255 aen=0 afbc=1 dim=0
+[DISP] X6833B OVL: eof=100 size=1080x2460 alpha=0 aen=1 afbc=0 dim=1
+[DISP] X6833B OVL: eof=201 size=1080x2460 alpha=255 aen=1 afbc=0 dim=0
+vcu ipi 1 ack time out !0
+init: Service 'v3avpud' (pid 555) received signal 9
+''')
+        mapping = mapping.replace('echo MAPPING-OK', '''grep -Fxq 'OVL=3 EOF-naik=1 alfa0=1 AFBC=1 dim=1' /tmp/result
+grep -Fxq 'anim-start=0 VCU-timeout=1 vpud-kill=1' /tmp/result
+echo MAPPING-OK''')
+    return files, script + mapping
 
 
-def validate_reports(text):
+def validate_reports(text, atomic=False):
     validate(text)
+    release = 'TEST15' if atomic else 'TEST14'
     require(text.count('MAPPING-OK\n') == text.count('MAPPING-REFUSALS:6\n') == 1 and
             [s for s in text.splitlines() if s.startswith('MAPPING-REFUSED:')] ==
             [f'MAPPING-REFUSED:{n}' for n in range(1, 7)] and
-            text.count('vendor_dlkm_a=?\n') == text.count('TEST14 / OrangeFox / slot a\n') == 2 and
+            text.count('vendor_dlkm_a=?\n') == text.count(release + ' / OrangeFox / slot a\n') == 2 and
             text.count('FOX: tahap=? siap=? stop=-\n') == 2 and
             text.count('Asal=Android LED-log=? modul-err=0 fence=0 stuck=0\n') == 2 and
             'PRIVATE-MESSAGE' not in text, 'incorrect mapping or OrangeFox output')
