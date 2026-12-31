@@ -24,6 +24,13 @@ codec work. [TEST16](dlkm/README.md#test16-codec-trial) keeps TEST15's
 [TEST17](dlkm/README.md#test17-display-trial) keeps the TEST16 late image,
 handles a zero vertical stride on one verified AFBC layout and adds row
 counts and TEST16 recognition to the read-only OrangeFox report.
+The TEST18 log still shows a black screen with permissive SELinux, five
+samples of `rows=2464/2464` and RDMA0 EOF rising from 4708 to 5284. The
+previous Android log begins at 67.27 seconds. It includes three A100
+decoder timeouts. The DSI PCW message at 1120 Mbps comes from the driver's
+integer-MHz fallback. [TEST19](dlkm/README.md#test19-display-overlay-trial)
+isolates the active display's picture-quality bypass using a path overlay.
+
 QEMU exercises module loading, shared buffers and display state
 transitions. The real panel, Mali rendering, HiOS lock screen, Trustonic,
 SCP/ADSP firmware and camera still require device validation. Keep the offline

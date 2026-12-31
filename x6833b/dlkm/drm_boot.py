@@ -144,7 +144,8 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         kernel, firmware = pair / 'Image', pair / 'tfa.bin'
         if diagnostic:
             from diagnostic_boot import guest_inputs
-            require(orangefox and sha(data) == display_image.TEST17, 'use TEST17 with the diagnostic boot')
+            require(orangefox and sha(data) in (display_image.TEST17, display_image.TEST19),
+                    'use TEST17 or TEST19 with the diagnostic boot')
             kernel, firmware = guest_inputs(boot, bundle, pair, firmware, files, work, diagnostic)
             for name in ('fox-stage', 'fox-system', 'fox-vendor', 'e3-kernel.release'):
                 files[name] = work / name

@@ -1,5 +1,44 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST19 display overlay trial
+
+For the existing unlocked X6833B slot `_a` trial with working fastboot and
+backups, change **only `vendor_boot_a`**. Keep the original `dtbo_a`,
+`vbmeta`, slot, boot image and TEST16 late image. This is a diagnostic
+experiment. It may change color accuracy. The TEST18 kernel remains
+permissive; restore the original boot after temporary testing. The local
+AVB `NONE` footer verifies the payload; parent vbmeta trust is unknown.
+
+| Slot A image | SHA-256 |
+| --- | --- |
+| [TEST19 vendor_boot, 67,108,864 bytes](https://gofile.io/d/0scWt0wk) | `c1db6889af5ca6ab9d8f52edbe6d05398a84a47a668ee3ab3eed91db3e6bec92` |
+| [TEST17 vendor_boot rollback](https://gofile.io/d/ScwCvPiV) | `74c72b344f077bcbf914a0c04af1a454d6ccf69a482dc8b3c87362eaa9b852e5` |
+| [Keep TEST16 vendor_dlkm](https://gofile.io/d/EnxmwL12) | `99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc` |
+
+The supplied 8 MiB DTBO has a V753 fingerprint and one entry, index 0.
+Recovery reports `ro.boot.dtbo_idx=0`. The stock display fragment resolves
+to `/v908-legacy/legacy-dispsys_config` under a disabled parent. The active
+6.12 path is `/soc/dispsys_config@14000000`. TEST19 applies a path overlay
+at build time, switching `MTK_DRM_OPT_USE_PQ` from 1 to 0 in that node.
+Its 50-element array retains all other values. Exactly one payload byte
+differs from TEST17. The stock overlay preserves that change under both
+`fdtoverlay` and `ufdt_apply_overlay`. Both ramdisks, GPIOs, PWM, clocks,
+DSC, DSI timing, panel selection and module builds are unchanged. The
+recovery script still identifies the DRM binary as TEST17.
+
+Follow the [TEST16 procedure](#reproduce-test16) with `--orangefox --relay`
+on `display_image.py` and use the resulting tree after applying stock entry
+0 (SHA-256 `44837c5e8bc9fc757db9eeae36f36187b8a2fcdb8b92dbedf4a3b6da7f9ef3dd`).
+The stage hash is `f3352d7c617a7113497eae7cb1e1972731639ac2bd1dda26ab3f4a70a3186393`.
+Use this tree for `--picture`, `--display-options` and `--merged` in the
+respective guests. The picture test uses the real options parser and checks
+COLOR, CCORR, AAL, GAMMA and DITHER in RAM before and after the HAL releases
+its own bypass. Both settings passed on ARM32 and ARM64, with 64 virtual
+PWM measurements each. The V753 graphics guest presented six AFBC frames.
+Both Android resolvers loaded 356 modules. OrangeFox loaded 186, verified
+215 checksums and retained the three release guards. Physical scanout and
+the installed phone's DTBO and vendor_dlkm hashes remain unconfirmed.
+
 ## TEST18 diagnostic boot
 
 `6.12.121-android16-fontain-prjkt` keeps SELinux permissive on every boot
