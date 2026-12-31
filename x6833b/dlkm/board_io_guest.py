@@ -17,7 +17,7 @@ from stock_stage import read_symvers
 
 NFC = '/soc/i2c@11015000/nfc_nxp@28'
 BIAS = '/soc/pwrap@10026000/mt6366/mt6358regulator/ldo-vbif28'
-FIXED = '176360ac6aeb229f2d1cd493b5a62bc2cf990a473d4bc279d2269b2d4e1362a1'
+FIXED = board_dt.IO_MERGED
 DRIVER = '4bf5bdc289869953d4618ca504663af0f60d538960757692d5810ab221920dee'
 
 

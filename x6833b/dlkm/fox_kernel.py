@@ -2,11 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Pin OrangeFox to complete TEST9 or TEST18 release/build-ID pairs."""
 import argparse
+from io import BytesIO
 from pathlib import Path
+import subprocess
 import tempfile
 
+from elftools.elf.elffile import ELFFile
+
 import diagnostic_boot
-from display_image import TEST19
+from display_image import TEST19, TEST22, merged_hash
 from drm_image import replace_record
 import guest
 from pair import KERNEL_ID, IMAGE_SHA, NOTE, REPACK, require, sha
@@ -105,21 +109,44 @@ for side in system vendor; do
     mapper '' unexpected-recovery-or-slot
     rm /tmp/other
 done
+mkdir -p /tmp/mock/mtk_mmc/notes /tmp/tree/soc/mmc@11240000
+cp /sd-note /tmp/mock/mtk_mmc/notes/.note.gnu.build-id
+mount --bind /tmp/mock /sys/module
+mount --bind /tmp/tree /sys/firmware/devicetree/base
+cd_gpio=/tmp/tree/soc/mmc@11240000/cd-gpios
+for side in system vendor; do
+    printf '\000\000\000\110\000\000\000\007\000\000\000\001' >"$cd_gpio"
+    mapper '' unexpected-board-dt
+    cp /sd-gpio "$cd_gpio"
+    mapper '' "no-$side-mapping"
+done
+umount /sys/firmware/devicetree/base
+umount /sys/module
 test "$(cat /system/etc/twrp.fstab)" = sentinel
 cmp /tmp/before /proc/self/mountinfo
 echo FOX-PAIR-OK
 '''
 
 
-def execute(boot, test9, test19, pair, bundle, fixture, busybox, log, diagnostic=None):
+def execute(boot, test9, test19, pair, bundle, fixture, busybox, log, candidate, diagnostic=None):
     base = test19.read_bytes()
     require(sha(base) == TEST19 and sha((pair / 'Image').read_bytes()) == IMAGE_SHA,
             'expected TEST19 and BSP kernel')
-    records = update(REPACK['unpack'](base)[0])
+    image, merged = candidate / 'vendor_boot.img', candidate / 'merged.dtb'
+    require(sha(image.read_bytes()) == TEST22 and sha(merged.read_bytes()) == merged_hash(TEST22),
+            'expected TEST22 package')
+    records = REPACK['unpack'](image.read_bytes())[0]
+    require(records == update(REPACK['unpack'](base)[0]), 'wrong TEST22 scripts')
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp)
         files, setup = phone_guest.recovery_files(boot, test9, None, work, early=False)
-        files['vendor_boot_a.img'] = test19
+        files['vendor_boot_a.img'] = image
+        sd = ELFFile(BytesIO(records['lib/modules/mtk-mmc.ko'][1]))
+        files['sd-note'] = work / 'sd-note'
+        files['sd-note'].write_bytes(sd.get_section_by_name('.note.gnu.build-id').data())
+        files['sd-gpio'] = work / 'sd-gpio'
+        props = subprocess.check_output(['fdtget', '-tbx', merged, '/soc/mmc@11240000', 'cd-gpios'])
+        files['sd-gpio'].write_bytes(bytes(int(n, 16) for n in props.split()))
         kernel, firmware = pair / 'Image', pair / 'tfa.bin'
         if diagnostic:
             require(sha(diagnostic[0].read_bytes()) == DEBUG_BOOT, 'expected TEST18')
@@ -135,14 +162,14 @@ def execute(boot, test9, test19, pair, bundle, fixture, busybox, log, diagnostic
                                               (KERNEL_ID if diagnostic else DEBUG_ID).encode()))
         text = guest.run(kernel, fixture / 'lab.dtb', busybox, setup + TRIAL, files, log, timeout=480,
                          registers=fixture / 'sram.bin', firmware=firmware, request_enforcing=bool(diagnostic))
-    require(text.count('FOX-PAIR-OK\n') == 1 and text.count('STAGE:') == 4 and text.count('MAP:') == 6,
+    require(text.count('FOX-PAIR-OK\n') == 1 and text.count('STAGE:') == 4 and text.count('MAP:') == 10,
             'missing OrangeFox checks')
     print(DEBUG if diagnostic else BSP, 'live release and note passed; crossed IDs, bad module, slot and media refused')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in 'boot test9 test19 pair bundle fixture busybox log'.split():
+    for key in 'boot test9 test19 pair bundle fixture busybox log candidate'.split():
         parser.add_argument(key, type=Path)
     parser.add_argument('--diagnostic', nargs=2, type=Path, metavar=('TEST18', 'FIPTOOL'))
     execute(**vars(parser.parse_args()))
