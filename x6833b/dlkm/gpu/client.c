@@ -74,10 +74,10 @@ static int properties(int fd)
 	return 0;
 }
 
-static int jobs(int fd, int stride, int accept)
+static int jobs(int fd, int stride, uintptr_t chain)
 {
-	/* Each array ends at a page boundary. The optional tail is never needed
-	 * to complete a dependency atom, and no hardware job is submitted.
+	/* Each array ends at a page boundary. Only the dummy model may receive
+	 * the fragment requests; it models JS0 and IRQs without reading the chain.
 	 */
 	uint8_t *area = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	struct kbase_ioctl_job_submit submit = { .nr_atoms = 2, .stride = stride };
@@ -88,13 +88,13 @@ static int jobs(int fd, int stride, int accept)
 	CHECK(area != MAP_FAILED && munmap(area + 4096, 4096) == 0);
 	start = area + 4096 - 2 * stride;
 	submit.addr = (uintptr_t)start;
-	if (!accept) {
+	if (stride != 64 && stride != 72) {
 		CHECK(ioctl(fd, KBASE_IOCTL_JOB_SUBMIT, &submit) == -1 && errno == EINVAL);
 		CHECK(poll(&p, 1, 0) == 0 && munmap(area, 4096) == 0);
 		return 0;
 	}
 	for (int i = 0; i < 2; i++) {
-		int seq = stride == 56 || stride == 72;
+		int seq = stride == 72;
 		uint64_t *data = (uint64_t *)(start + i * stride);
 		struct atom *a = (struct atom *)(data + seq);
 
@@ -103,6 +103,10 @@ static int jobs(int fd, int stride, int accept)
 		a->id = 25 + i;
 		a->cookie[0] = 0x1122334455667788ULL + stride;
 		a->cookie[1] = 0x8877665544332211ULL + i;
+		if (chain) {
+			a->request = 1; /* BASE_JD_REQ_FS */
+			a->jc = chain + 64 * i;
+		}
 		if (i) {
 			a->dep[0] = 25;
 			a->dep[1] = 1;
@@ -119,7 +123,7 @@ static int jobs(int fd, int stride, int accept)
 	return 0;
 }
 
-static int session(int minor, int short_atoms)
+static int session(int minor)
 {
 	struct kbase_ioctl_version_check version = { .major = 11, .minor = minor };
 	struct kbase_ioctl_set_flags flags = { 0 };
@@ -156,13 +160,15 @@ static int session(int minor, int short_atoms)
 		CHECK(ioctl(fd, KBASE_IOCTL_MEM_QUERY, &q) == 0 && q.out.value == 2);
 	}
 	CHECK(mem[0] == 0x12345678 && mem[2047] == 0x87654321);
-	CHECK(munmap((void *)mem, 8192) == 0);
-	CHECK(!jobs(fd, 64, 1) && !jobs(fd, 72, 1));
-	CHECK(!jobs(fd, 48, short_atoms) && !jobs(fd, 56, short_atoms));
+	mem[0] = 0;
+	CHECK(!jobs(fd, 64, 0) && !jobs(fd, 72, 0));
+	CHECK(!jobs(fd, 72, (uintptr_t)mem));
+	CHECK(!jobs(fd, 48, 0) && !jobs(fd, 56, 0));
 	CHECK(!jobs(fd, 52, 0) && !jobs(fd, 80, 0));
+	CHECK(munmap((void *)mem, 8192) == 0);
 	CHECK(munmap(tracking, 4096) == 0 && close(fd) == 0);
-	printf("JM_PASS:%d UK=11.%d G57r0p1 ctx=%u short=%d\n",
-	       (int)sizeof(void *) * 8, minor, context.id, short_atoms);
+	printf("JM_PASS:%d UK=11.%d G57r0p1 ctx=%u JS0=2\n",
+	       (int)sizeof(void *) * 8, minor, context.id);
 	return 0;
 }
 
@@ -170,8 +176,10 @@ int main(int argc, char **argv)
 {
 	int probe = open("/proc/device-tree/x6833b,sspm-ram", O_RDONLY);
 
-	CHECK(argc == 2 && probe >= 0 && close(probe) == 0);
-	CHECK(!session(38, argv[1][0] == '1'));
-	CHECK(!session(46, 0));
+	CHECK(argc == 1 && probe >= 0 && close(probe) == 0);
+	probe = open("/sys/module/virt_gpu_mem/parameters/valid", O_RDONLY);
+	CHECK(probe >= 0 && close(probe) == 0);
+	CHECK(!session(38));
+	CHECK(!session(46));
 	return 0;
 }

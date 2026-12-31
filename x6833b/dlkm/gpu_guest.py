@@ -195,11 +195,20 @@ echo "SCMI:$(cat platform):$(cat qos):$(cat bind):$(cat gpu):$(cat errors)"
         tree(fixture / 'lab.dtb', case, dtb, model)
         if llvm:
             files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), HERE / 'gpu/client.c')})
-            script += '''for bits in 32 64; do timeout 45 /client$bits 0; done
+            script += '''dmesg | grep -q 'Using Dummy Model'
+for bits in 32 64; do timeout 45 /client$bits; done
+test "$(cat /sys/module/tinysys_scmi/parameters/errors)" = 0
+'''
+            if valid:
+                script += '''test "$(cat /sys/module/virt_gpu_mem/parameters/record)" = ok
+cat /proc/mgq/job_status
+'''
+            script += '''
 echo 7 >/proc/sys/kernel/printk
 echo 70180000.mali >/sys/bus/platform/drivers/mali/unbind
 test ! -e /sys/bus/platform/devices/70180000.mali/driver
 test ! -e /sys/class/misc/mali0
+if dmesg | grep -E 'WARNING: CPU:|BUG:|Call trace:|Internal error:'; then exit 1; fi
 echo MALI_UNBOUND
 '''
         text = guest.run(pair / 'Image', dtb, busybox, script, files, log, timeout=300,
@@ -210,9 +219,12 @@ echo MALI_UNBOUND
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:
             expect += ['MALI_UNBOUND']
-            sessions = re.findall(r'^JM_PASS:(32|64) UK=11[.](\d+) G57r0p1 ctx=(\d+) short=0$', text, re.M)
+            sessions = re.findall(r'^JM_PASS:(32|64) UK=11[.](\d+) G57r0p1 ctx=(\d+) JS0=2$', text, re.M)
             require([(b, m) for b, m, _ in sessions] == [(b, m) for b in ('32', '64') for m in ('38', '46')]
                     and len({c for _, _, c in sessions}) == 4 and 'JM_FAIL' not in text, 'JM ABI mismatch')
+            if valid:
+                require(re.findall(r'^ctx:\s+(\d+)$', text, re.M) == [sessions[-1][2]] and
+                        re.findall(r'^job:\s+(\d+)$', text, re.M) == ['6'], 'missing JS0 QoS update')
         if valid:
             expect += ['GPU_RECORD_OK']
         status = -1 if baseline else 0
@@ -226,7 +238,7 @@ echo MALI_UNBOUND
             ('[SSPM] Reserved Memory Failed' in text) == (not valid) and
             not re.search('Unknown symbol|BTF mismatch|disagrees about version|module verification failed', text),
             'incomplete guest checks: ' + str(log))
-    print(case, len(files), 'modules,', count, 'versions;', *expect)
+    print(case, sum(n.endswith('.ko') for n in files), 'modules,', count, 'versions;', *expect)
 
 
 if __name__ == '__main__':
