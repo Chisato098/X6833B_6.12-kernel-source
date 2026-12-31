@@ -566,15 +566,35 @@ static void picture_color(int fd, uint32_t *prop)
 		CHECK(!ioctl(fd, 0xe004645d, data));
 		edge(fd, seed);
 	}
-	CHECK(!ioctl(fd, 0xc004646a, &on) && !ioctl(fd, 0xc0046489, &on));
+	/* Simulate another frame still owning the explicit bank flip. */
+	edge(fd, 31);
+	CHECK(ioctl(fd, 0xe004645d, data) < 0 && errno == ETIMEDOUT);
+	edge(fd, 32);
+	edge(fd, 30);
+	CHECK(ioctl(fd, 0xc0086483, mode) < 0 && errno == ENOMEM);
+	edge(fd, 30);
+	CHECK(ioctl(fd, 0xc004646a, &on) < 0 && errno == ENOMEM);
+	edge(fd, 17);
+	CHECK(ioctl(fd, 0xc0046489, &on) < 0 && errno == EIO);
+	edge(fd, 33);
 	for (int i = 0; i <= 4; i++)
 		prop[i] = 1;
+	edge(fd, 17);
+	CHECK(ioctl(fd, 0xc080645f, prop) < 0 && errno == EIO);
+	edge(fd, 33);
+	CHECK(!ioctl(fd, 0xc004646a, &on) && !ioctl(fd, 0xc0046489, &on));
 	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 15);
 	CHECK(!ioctl(fd, 0xc004646a, &off) && !ioctl(fd, 0xc0046489, &off));
 	edge(fd, 15);
 	memset(prop, 0, 128);
+	edge(fd, 17);
+	CHECK(ioctl(fd, 0xc080645f, prop) < 0 && errno == EIO);
+	edge(fd, 15);
 	CHECK(!ioctl(fd, 0xc080645f, prop));
 	edge(fd, 16);
+	edge(fd, 33);
+	printf("PQ_RECOVERED:bits=%d timeout=1 alloc=2 relay=3\n", BITS);
 	prop[8] = prop[9] = 1;
 	CHECK(!ioctl(fd, 0xc080645f, prop));
 	edge(fd, 19);

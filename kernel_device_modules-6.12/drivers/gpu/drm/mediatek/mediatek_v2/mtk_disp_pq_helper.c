@@ -631,6 +631,7 @@ int disp_pq_proxy_virtual_hw_write(struct drm_crtc *crtc, void *data)
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
 	struct mtk_cmdq_cb_data *cb_data = NULL;
 	struct cmdq_pkt *cmdq_handle = NULL;
+	int ret = 0;
 
 	if (!disp_pq_tuning_pa_valid(crtc, pa)) {
 		PQ_ERR("reg write, addr invalid, pa:0x%x\n", pa);
@@ -638,9 +639,9 @@ int disp_pq_proxy_virtual_hw_write(struct drm_crtc *crtc, void *data)
 	}
 
 	cmdq_handle = cmdq_pkt_create(mtk_crtc->gce_obj.client[CLIENT_CFG]);
-	if (!cmdq_handle) {
+	if (IS_ERR_OR_NULL(cmdq_handle)) {
 		PQ_ERR("%s:%d NULL cmdq handle\n", __func__, __LINE__);
-		return -EFAULT;
+		return cmdq_handle ? PTR_ERR(cmdq_handle) : -ENOMEM;
 	}
 	mtk_vidle_user_power_keep_by_gce(DISP_VIDLE_USER_DISP_CMDQ, cmdq_handle,
 			mtk_get_gpr(mtk_crtc, cmdq_handle));
@@ -687,6 +688,8 @@ int disp_pq_proxy_virtual_hw_write(struct drm_crtc *crtc, void *data)
 
 	cb_data->crtc = crtc;
 	cb_data->cmdq_handle = cmdq_handle;
+	/* This packet never acquired the gamma/C3D frame slot. */
+	cb_data->misc = 0;
 
 	DDP_MUTEX_LOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
 	if (!(mtk_crtc->enabled)) {
@@ -700,12 +703,14 @@ int disp_pq_proxy_virtual_hw_write(struct drm_crtc *crtc, void *data)
 	mtk_vidle_user_power_keep(DISP_VIDLE_USER_CRTC);
 	if (cmdq_pkt_flush_threaded(cmdq_handle, frame_cmdq_cb, cb_data) < 0) {
 		PQ_ERR("failed to flush %s\n", __func__);
+		cmdq_pkt_destroy(cmdq_handle);
 		kfree(cb_data);
+		ret = -EIO;
 	}
 	mtk_vidle_user_power_release(DISP_VIDLE_USER_CRTC);
 	DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
 
-	return 0;
+	return ret;
 }
 
 static int disp_pq_proxy_virtual_wait_crtc_ready(struct drm_crtc *crtc, void *data)
@@ -1043,10 +1048,10 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 		pq_cmdq_handle = cmdq_handle;
 	else {
 		pq_cmdq_handle = cmdq_pkt_create(mtk_crtc->gce_obj.client[CLIENT_CFG]);
-		if (!pq_cmdq_handle) {
+		if (IS_ERR_OR_NULL(pq_cmdq_handle)) {
 			PQ_ERR("%s:%d NULL cmdq handle\n", __func__, __LINE__);
 			mtk_drm_trace_end();
-			return -1;
+			return pq_cmdq_handle ? PTR_ERR(pq_cmdq_handle) : -ENOMEM;
 		}
 		mtk_vidle_user_power_keep_by_gce(DISP_VIDLE_USER_DISP_CMDQ, pq_cmdq_handle,
 				mtk_get_gpr(mtk_crtc, pq_cmdq_handle));
@@ -1063,7 +1068,6 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 	if (is_pq_frame_cfg_need_wait_done(mtk_crtc, requests, cmds_len) && pq_data) {
 		int ret;
 
-		need_wait_done = true;
 		CRTC_MMP_MARK(index, pq_frame_config, (unsigned long)pq_cmdq_handle, atomic_read(&pq_data->cfg_done));
 		DDPINFO("%s wait cfg_done %d!\n", __func__, atomic_read(&pq_data->cfg_done));
 		ret = wait_event_interruptible_timeout(pq_data->cfg_done_wq,
@@ -1074,7 +1078,16 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 			DDPINFO("%s cfg_done wakeup %d %d\n", __func__, ret, atomic_read(&pq_data->cfg_done));
 		CRTC_MMP_MARK(index, pq_frame_config, (unsigned long)pq_cmdq_handle,
 				0xF0000000 | atomic_read(&pq_data->cfg_done));
-		atomic_set(&pq_data->cfg_done, 0);
+		/* Only cmpxchg grants ownership. A timeout or signal must not
+		 * overwrite the in-flight LUT or signal its completion.
+		 */
+		if (ret <= 0) {
+			if (!is_atomic_commit)
+				cmdq_pkt_destroy(pq_cmdq_handle);
+			mtk_drm_trace_end();
+			return ret ?: -ETIMEDOUT;
+		}
+		need_wait_done = true;
 	}
 
 	/* call comp frame config */
@@ -1219,10 +1232,8 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 			mtk_vidle_user_power_keep(DISP_VIDLE_USER_CRTC);
 		if (cmdq_pkt_flush_threaded(pq_cmdq_handle, frame_cmdq_cb, cb_data) < 0) {
 			PQ_ERR("failed to flush %s\n", __func__);
-			if (prepared) {
-				cmdq_pkt_destroy(pq_cmdq_handle);
-				status = -EIO;
-			}
+			cmdq_pkt_destroy(pq_cmdq_handle);
+			status = -EIO;
 			if (need_wait_done) {
 				need_wait_done = false;
 				atomic_set(&pq_data->cfg_done, 1);
@@ -1254,8 +1265,25 @@ int disp_pq_helper_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_han
 	return pq_frame_config(crtc, cmdq_handle, data, user_lock, NULL);
 }
 
+static int pq_relay_engines(struct drm_crtc *crtc, void *data, bool delta);
+
 #ifdef X6833B_DRM_LEGACY
 static DEFINE_MUTEX(x6833b_property_lock);
+
+static int x6833b_switch(struct drm_crtc *crtc, struct mtk_pq_relay_enable *relay)
+{
+	struct pq_common_data *pq = to_mtk_crtc(crtc)->pq_data;
+	u32 *mask = &pq->new_persist_property[DISP_PQ_PERSIST_PROPERTY_MAX + 1];
+	int ret;
+
+	guard(mutex)(&x6833b_property_lock);
+	if (!!(*mask & relay->relay_engines) == !!relay->enable)
+		return 0;
+	ret = pq_relay_engines(crtc, relay, true);
+	if (!ret)
+		*mask ^= relay->relay_engines;
+	return ret > 0 ? -EAGAIN : ret;
+}
 
 static int x6833b_properties(struct drm_crtc *crtc, const u32 *old)
 {
@@ -1289,7 +1317,7 @@ static int x6833b_properties(struct drm_crtc *crtc, const u32 *old)
 		relay.relay_engines = change & (i ? next : ~next);
 		if (!relay.relay_engines)
 			continue;
-		ret = disp_pq_proxy_virtual_relay_engines(crtc, &relay);
+		ret = pq_relay_engines(crtc, &relay, true);
 		if (ret) {
 			ret = ret < 0 ? ret : -EAGAIN;
 			goto out;
@@ -1336,7 +1364,7 @@ int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
 		case PQ_VIRTUAL_SET_PROPERTY:
 			return x6833b_properties(crtc, request->data);
 		case PQ_VIRTUAL_RELAY_ENGINES:
-			return disp_pq_proxy_virtual_relay_engines(crtc, request->data);
+			return x6833b_switch(crtc, request->data);
 		case PQ_VIRTUAL_GET_IRQ:
 			comp = mtk_ddp_comp_sel_in_cur_crtc_path(mtk_crtc, MTK_DISP_CCORR, 0);
 			if (IS_ERR_OR_NULL(comp))
@@ -1597,7 +1625,20 @@ static void disp_pq_relay_cmdq_cb(struct cmdq_cb_data data)
 	kfree(cb_data);
 }
 
-int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data)
+static void pq_set_bypass(struct mtk_drm_crtc *crtc, struct cmdq_pkt *pkt,
+			  u32 engines, int relay, u32 caller)
+{
+	struct mtk_ddp_comp *comp;
+	int i, j;
+
+	for_each_comp_in_cur_crtc_path(comp, crtc, i, j) {
+		if (comp && comp->funcs && comp->funcs->bypass &&
+		    disp_pq_is_relay_engines(comp, engines))
+			mtk_ddp_comp_bypass(comp, relay, caller, pkt);
+	}
+}
+
+static int pq_relay_engines(struct drm_crtc *crtc, void *data, bool delta)
 {
 	int relay = 0;
 	bool wait_config_done = false;
@@ -1609,10 +1650,8 @@ int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data)
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
 	struct mtk_cmdq_cb_data *cb_data = NULL;
 	struct cmdq_pkt *cmdq_handle = NULL;
-	struct mtk_ddp_comp *comp = NULL;
 	int index = drm_crtc_index(crtc);
 	int ret = 0;
-	int i, j;
 
 	relay = relayCtlSet->enable ? 1 : 0;
 	wait_config_done = relayCtlSet->wait_hw_config_done;
@@ -1623,9 +1662,23 @@ int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data)
 		__func__, index, relay, wait_config_done, relay_engines);
 
 	cmdq_handle = cmdq_pkt_create(mtk_crtc->gce_obj.client[CLIENT_CFG]);
-	if (!cmdq_handle) {
+	if (IS_ERR_OR_NULL(cmdq_handle)) {
 		PQ_ERR("%s:%d NULL cmdq handle\n", __func__, __LINE__);
-		return -EFAULT;
+		return cmdq_handle ? PTR_ERR(cmdq_handle) : -ENOMEM;
+	}
+	cb_data = kmalloc(sizeof(*cb_data), GFP_KERNEL);
+	if (!cb_data) {
+		cmdq_pkt_destroy(cmdq_handle);
+		return -ENOMEM;
+	}
+	cb_data->crtc = crtc;
+	cb_data->cmdq_handle = cmdq_handle;
+	DDP_MUTEX_LOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
+	if (!mtk_crtc->enabled) {
+		cmdq_pkt_destroy(cmdq_handle);
+		kfree(cb_data);
+		DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
+		return 1;
 	}
 	mtk_vidle_user_power_keep_by_gce(DISP_VIDLE_USER_DISP_CMDQ, cmdq_handle,
 			mtk_get_gpr(mtk_crtc, cmdq_handle));
@@ -1634,43 +1687,28 @@ int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data)
 	else
 		mtk_crtc_wait_frame_done(mtk_crtc, cmdq_handle, DDP_FIRST_PATH, 0);
 
-	for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j) {
-		if (comp && comp->funcs && comp->funcs->bypass
-			&& disp_pq_is_relay_engines(comp, relay_engines))
-			mtk_ddp_comp_bypass(comp, relay, caller, cmdq_handle);
-	}
+	pq_set_bypass(mtk_crtc, cmdq_handle, relay_engines, relay, caller);
 
 	mtk_vidle_user_power_release_by_gce(DISP_VIDLE_USER_DISP_CMDQ, cmdq_handle);
-
-	cb_data = kmalloc(sizeof(*cb_data), GFP_KERNEL);
-	if (!cb_data) {
-		PQ_ERR("cb data creation failed\n");
-		cmdq_pkt_destroy(cmdq_handle);
-		return -1;
-	}
-
-	cb_data->crtc = crtc;
-	cb_data->cmdq_handle = cmdq_handle;
-
-	DDP_MUTEX_LOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
-
-	if (!(mtk_crtc->enabled)) {
-		DDPINFO("%s:%d, slepted\n", __func__, __LINE__);
-		cmdq_pkt_destroy(cmdq_handle);
-		kfree(cb_data);
-		DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
-		return 1;
-	}
 	mtk_drm_idlemgr_kick(__func__, crtc, 0);
 	mtk_vidle_user_power_keep(DISP_VIDLE_USER_CRTC);
 	if (cmdq_pkt_flush_threaded(cmdq_handle, disp_pq_relay_cmdq_cb, cb_data) < 0) {
 		PQ_ERR("failed to flush %s\n", __func__);
+		/* On a board delta every requested bit changed. Undo the caller
+		 * votes on the discarded packet so the retry emits real writes.
+		 */
+		if (delta)
+			pq_set_bypass(mtk_crtc, cmdq_handle, relay_engines, !relay, caller);
+		cmdq_pkt_destroy(cmdq_handle);
 		kfree(cb_data);
+		ret = -EIO;
 	} else
 		mtk_crtc_check_trigger(mtk_crtc, true, false);
 	mtk_vidle_user_power_release(DISP_VIDLE_USER_CRTC);
 	DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
 
+	if (ret)
+		return ret;
 	while (wait_config_done) {
 		if (atomic_read(&pq_data->pq_hw_relay_cfg_done) == 0) {
 			DDPDBG("%s: wait_event_interruptible ++\n", __func__);
@@ -1692,6 +1730,11 @@ int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data)
 	}
 
 	return 0;
+}
+
+int disp_pq_proxy_virtual_relay_engines(struct drm_crtc *crtc, void *data)
+{
+	return pq_relay_engines(crtc, data, false);
 }
 
 int disp_pq_proxy_virtual_set_hw_relay(struct drm_crtc *crtc, void *data, int size)
@@ -1720,9 +1763,9 @@ int disp_pq_proxy_virtual_set_hw_relay(struct drm_crtc *crtc, void *data, int si
 		__func__, index, relay, wait_config_done, pq_types);
 
 	cmdq_handle = cmdq_pkt_create(mtk_crtc->gce_obj.client[CLIENT_CFG]);
-	if (!cmdq_handle) {
+	if (IS_ERR_OR_NULL(cmdq_handle)) {
 		PQ_ERR("%s:%d NULL cmdq handle\n", __func__, __LINE__);
-		return -EFAULT;
+		return cmdq_handle ? PTR_ERR(cmdq_handle) : -ENOMEM;
 	}
 	mtk_vidle_user_power_keep_by_gce(DISP_VIDLE_USER_DISP_CMDQ, cmdq_handle,
 			mtk_get_gpr(mtk_crtc, cmdq_handle));
@@ -1762,12 +1805,16 @@ int disp_pq_proxy_virtual_set_hw_relay(struct drm_crtc *crtc, void *data, int si
 	mtk_vidle_user_power_keep(DISP_VIDLE_USER_CRTC);
 	if (cmdq_pkt_flush_threaded(cmdq_handle, disp_pq_relay_cmdq_cb, cb_data) < 0) {
 		PQ_ERR("failed to flush %s\n", __func__);
+		cmdq_pkt_destroy(cmdq_handle);
 		kfree(cb_data);
+		ret = -EIO;
 	} else
 		mtk_crtc_check_trigger(mtk_crtc, true, false);
 	mtk_vidle_user_power_release(DISP_VIDLE_USER_CRTC);
 	DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
 
+	if (ret)
+		return ret;
 	while (wait_config_done) {
 		if (atomic_read(&pq_data->pq_hw_relay_cfg_done) == 0) {
 			DDPDBG("%s: wait_event_interruptible ++\n", __func__);

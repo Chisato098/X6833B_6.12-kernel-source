@@ -90,7 +90,8 @@ def validate_picture(text, btf, led_btf=None):
                           'module verification failed|disagrees about version|can not find leds by', text, re.I),
             'PQ callback, module or removal error')
     stop = re.findall(r'PQ_STOP:packets=0 completions=(\d+) waits=(\d+) lut=4 reused=10270 error=0', text)
-    require(len(stop) == 1 and int(stop[0][0]) >= 40 and int(stop[0][1]) == int(stop[0][0]) + 4,
+    require(re.findall(r'^PQ_RECOVERED:bits=(\d+) timeout=1 alloc=2 relay=3$', text, re.M) == ['32', '64'] and
+            len(stop) == 1 and int(stop[0][0]) >= 40 and int(stop[0][1]) == int(stop[0][0]) + 12,
             'missing gamma bank flips, completion, failure recovery or packet cleanup')
     return len(expected)
 

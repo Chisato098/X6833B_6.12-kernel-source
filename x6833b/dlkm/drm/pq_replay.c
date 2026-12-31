@@ -44,7 +44,7 @@ static u32 regs[ARRAY_SIZE(path)][4096];
 static u32 sram[2][2][1024];
 static unsigned int packets, completions, wait_eof, sram_loads, updates;
 static int error;
-static bool fail_flush, fail_upload;
+static bool fail_flush, fail_upload, fail_create;
 static struct led_classdev *backlight;
 
 #define REG(engine, off) regs[engine][(off) / 4]
@@ -73,6 +73,10 @@ struct cmdq_pkt *replay_pkt_create(struct cmdq_client *client)
 
 	if (client != &channel)
 		return NULL;
+	if (fail_create) {
+		fail_create = false;
+		return ERR_PTR(-ENOMEM);
+	}
 	p = kvzalloc(sizeof(*p), GFP_KERNEL);
 	if (!p)
 		return NULL;
@@ -449,6 +453,23 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 		return setMaxBrightness(-1, 50, true);
 	case 29:
 		backlight = NULL;
+		break;
+	case 30:
+		fail_create = true;
+		break;
+	case 31:
+		if (atomic_cmpxchg(&pq.cfg_done, 1, 0) != 1)
+			return -EBUSY;
+		break;
+	case 32:
+		if (atomic_cmpxchg(&pq.cfg_done, 0, 1))
+			return -EPROTO;
+		return check_lut(14);
+	case 33:
+		if (fail_create || fail_flush || pq.new_persist_property[3] ||
+		    pq.new_persist_property[4] || color.relay_state || correction.relay_state ||
+		    gamma_state.relay_state || light.relay_state || dither.relay_state)
+			return -EPROTO;
 		break;
 	default:
 		return -EINVAL;
