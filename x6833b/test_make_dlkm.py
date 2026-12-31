@@ -37,6 +37,24 @@ class DlkmImageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'file missing or changed'):
             DLKM['validate_source'](self.root)
 
+    def test_resident_provider_is_identical_and_never_automatic(self):
+        self.report.update(resident=['early.ko'], vendor_boot=['early.ko'],
+                           stock={'old.ko': {'stage': 'vendor_boot', 'provider': 'early.ko'}})
+        early = self.root / 'vendor_boot/lib/modules/early.ko'
+        early.parent.mkdir(parents=True)
+        for path in (early, self.prefix / 'early.ko'):
+            path.write_bytes(b'early')
+            self.report['sha256'][str(path.relative_to(self.root))] = DLKM['digest'](path)
+        self.write_manifest()
+        self.assertIn('early.ko', DLKM['validate_source'](self.root))
+        early.write_bytes(b'different')
+        with self.assertRaisesRegex(ValueError, 'differs from first stage'):
+            DLKM['validate_source'](self.root)
+        self.report['vendor_dlkm'].append('early.ko')
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, 'invalid module inventory'):
+            DLKM['validate_source'](self.root)
+
     def test_never_follow_file_symlinks(self):
         target = self.root / 'host-file'
         original = self.prefix / 'test.ko'

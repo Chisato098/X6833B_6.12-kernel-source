@@ -28,7 +28,8 @@ def digest(path):
 def validate_source(stage):
     """Only package files produced by stage-android.py and covered by its manifest."""
     report = json.loads((stage / 'stages.json').read_text())
-    modules = report['vendor_dlkm'] + report['insmod'] + report['optional']
+    resident = report.get('resident', [])
+    modules = report['vendor_dlkm'] + report['insmod'] + report['optional'] + resident
     if (not modules or len(set(modules)) != len(modules) or
             not all(re.fullmatch(r'[a-zA-Z0-9_+.-]+\.ko', n) for n in modules)):
         raise ValueError('invalid module inventory')
@@ -36,6 +37,17 @@ def validate_source(stage):
     expected = {k: v for k, v in report['sha256'].items() if k.startswith('vendor_dlkm/')}
     if set(expected) != files:
         raise ValueError('manifest and stage inventory disagree')
+    if resident:
+        requested = {row['provider'] for row in report['stock'].values() if row['stage'] == 'vendor_boot'}
+        if set(resident) != requested or resident != [n for n in report['vendor_boot'] if n in requested]:
+            raise ValueError('wrong set or order of resident providers')
+        for name in resident:
+            key = 'vendor_boot/lib/modules/' + name
+            path = stage / key
+            if (report['sha256'].get(key) != expected[PREFIX + name] or path.is_symlink() or
+                    not path.is_file() or any(parent.is_symlink() for parent in path.parents[:3]) or
+                    digest(path) != expected[PREFIX + name]):
+                raise ValueError('resident provider differs from first stage: ' + name)
     # Do not follow links to a host directory or include any local firmware.
     for folder, names in [('vendor_dlkm', {'lib'}), ('vendor_dlkm/lib', {'modules'}),
                           (PREFIX, set(modules) | METADATA)]:
