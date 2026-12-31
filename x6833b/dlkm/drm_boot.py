@@ -64,8 +64,9 @@ done
 
 
 def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None,
-            display=None, orangefox=None, diagnostic=None):
+            display=None, orangefox=None, diagnostic=None, cek20=None):
     require(not orangefox or display, 'use --display with --orangefox')
+    require(not cek20 or orangefox, 'use --orangefox with TEST20')
     meta = json.loads((build / 'build.json').read_text())
     report = json.loads((build / 'image.json').read_text())
     image = build / 'vendor_boot.img'
@@ -120,7 +121,9 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
             import fox_guest
             afbc = sha(modules[DRM]) == display_image.AFBC[DRM]
             atomic = afbc or sha(modules[DRM]) == display_image.ATOMIC[DRM]
-            inputs, script = fox_guest.report_checks(work, test9, records, orangefox, atomic, afbc)
+            require(not cek20 or sha(data) in (display_image.TEST19, display_image.TEST21),
+                    'CEK20 requires TEST19 or TEST21')
+            inputs, script = fox_guest.report_checks(work, test9, records, orangefox, atomic, afbc, cek20)
             files.update(inputs)
             extra += script
         for name, (_, raw) in records.items():
@@ -144,8 +147,8 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         kernel, firmware = pair / 'Image', pair / 'tfa.bin'
         if diagnostic:
             from diagnostic_boot import guest_inputs
-            require(orangefox and sha(data) in (display_image.TEST17, display_image.TEST19),
-                    'use TEST17 or TEST19 with the diagnostic boot')
+            require(orangefox and sha(data) in display_image.AFBC_RELEASES,
+                    'use a verified AFBC release with the diagnostic boot')
             kernel, firmware = guest_inputs(boot, bundle, pair, firmware, files, work, diagnostic)
             for name in ('fox-stage', 'fox-system', 'fox-vendor', 'e3-kernel.release'):
                 files[name] = work / name
@@ -176,6 +179,9 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         pwm.check_report(text, bool(display), bool(orangefox) and atomic, bool(orangefox) and afbc)
         if orangefox:
             fox_guest.validate_reports(text, atomic, afbc)
+            if cek20:
+                require(text.count('CEK20-OK\n') == 1, 'missing standalone report result')
+                print('CEK20: DTBO, active PQ table, VCU events and late image checked')
             print('OrangeFox: listeners, previous boot classification, DLKM mapping and six refusals')
         print('Verified stock LED path, eight PWM states and optional OrangeFox report')
     print(f'{count:,} symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')
@@ -191,5 +197,6 @@ if __name__ == '__main__':
     group.add_argument('--display', type=Path, nargs=2, metavar=('TEST11', 'OVERLAY'),
                        help='verify the rebuilt DRM and LED modules against TEST11 and the stock overlay')
     parser.add_argument('--orangefox', type=Path, metavar='DLKM', help='also verify the TEST14 changes')
+    parser.add_argument('--cek20', type=Path, metavar='DTBO', help='exercise the standalone TEST20 report')
     parser.add_argument('--diagnostic', nargs=2, type=Path, metavar=('BOOT_IMG', 'FIPTOOL'))
     execute(**vars(parser.parse_args()))

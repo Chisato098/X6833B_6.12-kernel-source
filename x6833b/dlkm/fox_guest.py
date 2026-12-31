@@ -182,8 +182,62 @@ echo MAPPING-REFUSALS:$refused
 '''
 
 
-def report_checks(work, test9, records, image, atomic=False, afbc=False):
-    require(sha(image.read_bytes()) == (fox_report.VIDEO_DLKM if afbc else fox_report.DLKM),
+CEK20 = r'''
+runcheck lain
+dt=/tmp/fdt/soc/dispsys_config@14000000
+icc=/tmp/fdt/soc/interconnect
+mkdir -p "$dt" "$icc" /tmp/class/sdc25
+printf '\000\000\000\001' >"$icc/#mtk-interconnect-cells"
+cp "$icc/#mtk-interconnect-cells" "$icc/#interconnect-cells"
+cp /helper-name /helper-value "$dt/"
+losetup -r /dev/block/loop2 /dtbo.img
+dtnum=$(cat /sys/block/loop2/dev)
+mknod /dev/block/sdc25 b 7 "${dtnum#*:}"
+echo "$dtnum" >/tmp/class/sdc25/dev
+echo PARTNAME=dtbo_a >/tmp/class/sdc25/uevent
+echo 16384 >/tmp/class/sdc25/size
+ln -s /dev/block/sdc25 /dev/block/by-name/dtbo_a
+check20() {
+    /system/bin/sh /cek20.sh >/tmp/summary
+    grep -Fxq "MMQoS Linux/MTK=$4" /tmp/summary || { cat /tmp/summary; exit 1; }
+    grep -Fxq 'CEK20 / OrangeFox / slot a' /tmp/summary
+    grep -Fxq "DT recovery: PQ=$1" /tmp/summary
+    grep -Fxq "dtbo_a=$2" /tmp/summary
+    grep -Fxq "vendor_dlkm_a=$3" /tmp/summary
+    grep -Fxq 'VCU lama/baru/ditolak=1/1/2' /tmp/summary
+    if grep -E 'PRIVATE|[a-f0-9]{32}|/data|Riwayat' /tmp/summary; then exit 1; fi
+    cmp /tmp/mounts /proc/self/mountinfo
+    cmp /fox /tmp/probe2/pstore/pmsg-ramoops-0
+    cut -d' ' -f1 /proc/modules >/tmp/after
+    cmp /tmp/modules /tmp/after
+    test "$(cat "$led/brightness")" = 409
+}
+check20 relay-TEST19 V753 TEST20 1/1
+rm "$icc/#interconnect-cells"
+cp /helper-value-pq "$dt/helper-value"
+echo 16383 >/tmp/class/sdc25/size
+echo 1 >$base/dm/suspended
+check20 aktif '?' '?' '?/1'
+echo PRIVATE >>"$icc/#mtk-interconnect-cells"
+echo 0 >$base/dm/suspended
+echo 16384 >/tmp/class/sdc25/size
+echo PARTNAME=dtbo_b >/tmp/class/sdc25/uevent
+echo PRIVATE >>"$dt/helper-name"
+check20 '?' '?' TEST20 '?/?'
+echo PARTNAME=dtbo_a >/tmp/class/sdc25/uevent
+echo 7:99 >/tmp/class/sdc25/dev
+cp /helper-name "$dt/"
+echo PRIVATE >>"$dt/helper-value"
+check20 '?' '?' TEST20 '?/?'
+rm /dev/block/by-name/dtbo_a
+losetup -d /dev/block/loop2
+echo CEK20-OK
+'''
+
+
+def report_checks(work, test9, records, image, atomic=False, afbc=False, dtbo=None):
+    expected = fox_report.VIDEO_DLKM if afbc else fox_report.DLKM
+    require(sha(image.read_bytes()) == (fox_report.TEST20 if dtbo else expected),
             'wrong vendor_dlkm for this OrangeFox trial')
     old = REPACK['unpack'](test9.read_bytes())[0]['fox-stage'][1]
     files, script = checks(work, old, records['fox-stage'][1])
@@ -229,6 +283,20 @@ echo MAPPING-OK''')
         mapping = mapping.replace('runcheck TEST14', 'runcheck TEST16').replace(
             'OVL=3 EOF-naik=1 alfa0=1 AFBC=1 dim=1', 'OVL=5 EOF-naik=3 alfa0=1 AFBC=3 dim=1').replace(
             'echo MAPPING-OK', "grep -Fxq 'VPITCH nol/pulih/valid=1/1/1' /tmp/result\necho MAPPING-OK")
+    if dtbo:
+        import cek20
+        require(afbc and atomic, 'expected the AFBC report')
+        files.update(cek20.fixtures(work, work / 'mtk_leds-merged.dtb', dtbo))
+        files['cek20.sh'] = work / 'cek20.sh'
+        files['cek20.sh'].write_bytes(cek20.build(records['cek11'][1]))
+        with files['fox'].open('a') as log:
+            log.write('''X6833B VCU: INIT bytes=28 legacy=1
+X6833B VCU: INIT bytes=28 legacy=0
+X6833B VCU: stale query channel=1 bytes=40
+X6833B VCU: stale query channel=3 bytes=24
+X6833B VCU: stale query channel=3 bytes=40 PRIVATE
+''')
+        mapping = mapping.replace('runcheck TEST16', CEK20)
     return files, script + mapping
 
 
