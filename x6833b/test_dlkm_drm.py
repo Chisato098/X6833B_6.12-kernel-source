@@ -124,6 +124,7 @@ class DrmTest(unittest.TestCase):
             good += (f'KMS_PANEL:bits={bits} modes=3 planes=15 caps=0x9047\n'
                      f'KMS_REJECT:bits={bits} ranges=2 modifiers=5 protected=2\n'
                      f'KMS_FADE:bits={bits} levels=256 readbacks=16 layers=2 retained=1\n'
+                     f'KMS_REPEAT:bits={bits} range=32 test_only=1 fence=1 rollback=5 restored=1\n'
                      f'KMS_COLORS:bits={bits} formats=9 dim=1 native=1\n'
                      f'KMS_ROUTE:bits={bits} frames=8 afbc=4 ext=2 fences=24 modes=3\n')
         drm_guest.validate_kms(good, btf)
@@ -131,7 +132,8 @@ class DrmTest(unittest.TestCase):
                     'modes=3', 'planes=15', 'caps=0x9047', 'applied=24', 'released=24', 'errors=0',
                     'inputs=8', 'presents=4', 'queued=1', 'sf=0', 'matrices=4', 'cycle=1', 'blanks=2',
                     'resumes=2', 'presented=8', 'matrices=8', 'sessions=1', 'timelines=34', 'pending=0', 'freed=4',
-                    'frames=8', 'afbc=4', 'ext=2', 'fences=24',
+                    'frames=8', 'afbc=4', 'ext=2', 'fences=24', 'range=32', 'test_only=1',
+                    'fence=1', 'rollback=5', 'restored=1',
                     'retained=1', 'readbacks=16', 'native=1', 'formats=9', 'dim=1', 'buffers=0', btf):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 drm_guest.validate_kms(good.replace(key, 'wrong', 1), btf)
@@ -146,13 +148,19 @@ class DrmTest(unittest.TestCase):
         btf = 'f' * 64
         good = (btf + '  /sys/kernel/btf/x6833b_hrt_test\n' +
                 libdrm_guest.LIBDRM + '  /system/lib64/libdrm.so\n'
-                'LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc=22/23 missing=SKIP_CONFIG planes=15x19\n'
+                'LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc=23/23 SKIP_CONFIG=0 planes=15x19\n'
                 'LIBDRM_MODESET:rgb332=8 pitch=1080 dim=4096x4096 session=16 um=69170x157560\n'
                 'LIBDRM_PRIMARY:dim=3 rgba=2 retained=1 blank=1 resume=1 buffers=0\n'
                 'KMS_SYNC_STOP:sessions=1 timelines=34 pending=0 freed=0\n'
                 'KMS_SYNC:presented=0 matrices=0 blanks=1 resumes=1\n'
                 'KMS_HRT:applied=0 released=0 errors=0\nKMS_STOP:buffers=0\nLIBDRM_UNLOADED\n')
         libdrm_guest.validate(good, btf)
+        old = good.replace('23/23 SKIP_CONFIG=0', '22/23 missing=SKIP_CONFIG')
+        libdrm_guest.validate(old, btf, baseline=True)
+        with self.assertRaises(ValueError):
+            libdrm_guest.validate(old, btf)
+        with self.assertRaises(ValueError):
+            libdrm_guest.validate(good, btf, baseline=True)
         for key in (btf, libdrm_guest.LIBDRM, 'master=1', 'peer=0', '120,90,60', 'SKIP_CONFIG', '15x19',
                     '4096x4096', 'session=16', '69170x157560', 'rgb332=8', 'retained=1', 'buffers=0',
                     'pending=0', 'timelines=34', 'resumes=1', 'errors=0', 'KMS_STOP', 'LIBDRM_UNLOADED'):

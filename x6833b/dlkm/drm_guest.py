@@ -108,6 +108,7 @@ def validate_kms(text, btf, baseline=False):
         ('PANEL', 'modes=3 planes=15 caps=0x9047'),
         ('REJECT', 'ranges=2 modifiers=5 protected=2'),
         ('FADE', 'levels=256 readbacks=16 layers=2 retained=1'),
+        ('REPEAT', 'range=32 test_only=1 fence=1 rollback=5 restored=1'),
         ('COLORS', 'formats=9 dim=1 native=1'),
         ('ROUTE', 'frames=8 afbc=4 ext=2 fences=24 modes=3')]
     if not baseline:
@@ -352,7 +353,7 @@ echo DRM_UNLOADED
         if baseline:
             print('KMS baseline: both ABIs accept linear and reject the V898 modifier')
         else:
-            print('KMS: ARM32/64, 256 levels, nine formats, 24 HRT commits, both OVLs, AFBC, '
+            print('KMS: ARM32/64, 256 levels, SKIP_CONFIG, nine formats, 24 HRT commits, both OVLs, AFBC, '
                   '16 input and 10 present fences, eight color blobs, two off/on cycles')
     elif picture:
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)

@@ -41,7 +41,7 @@ struct object {
 	uint64_t value[COUNT(crtc_names)];
 };
 static struct object screen, planes[15], conn;
-static int fd;
+static int fd, baseline;
 
 static unsigned int query(struct object *obj, uint32_t id, uint32_t type,
 			  const char *const *names, unsigned int count)
@@ -59,6 +59,10 @@ static unsigned int query(struct object *obj, uint32_t id, uint32_t type,
 			if (strcmp(p->name, names[j]))
 				continue;
 			CHECK(!obj->prop[j]);
+			if (type == DRM_MODE_OBJECT_CRTC && !strcmp(p->name, "SKIP_CONFIG")) {
+				CHECK(p->flags == (DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE));
+				CHECK(p->count_values == 2 && !p->values[0] && p->values[1] == UINT32_MAX);
+			}
 			obj->prop[j] = p->prop_id;
 			obj->value[j] = list->prop_values[i];
 			found++;
@@ -71,8 +75,9 @@ static unsigned int query(struct object *obj, uint32_t id, uint32_t type,
 
 static void crtc_props(void)
 {
-	CHECK(query(&screen, screen.id, DRM_MODE_OBJECT_CRTC, crtc_names, COUNT(crtc_names)) == 22);
-	CHECK(!screen.prop[22] && screen.value[1]);
+	CHECK(query(&screen, screen.id, DRM_MODE_OBJECT_CRTC, crtc_names, COUNT(crtc_names)) ==
+	      COUNT(crtc_names) - baseline);
+	CHECK((screen.prop[22] == 0) == baseline && screen.value[1]);
 }
 
 static void discover(drmModeModeInfo *mode)
@@ -101,7 +106,7 @@ static void discover(drmModeModeInfo *mode)
 	CHECK(crtc && crtc->mode_valid && crtc->width == WIDTH && crtc->height == HEIGHT);
 	screen.id = crtc->crtc_id;
 	crtc_props();
-	CHECK(screen.value[0]);
+	CHECK(screen.value[0] && !screen.value[22]);
 	drmModeFreeCrtc(crtc);
 	enc = drmModeGetEncoder(fd, res->encoders[0]);
 	CHECK(enc && enc->possible_crtcs == 1 && enc->crtc_id == screen.id);
@@ -136,7 +141,8 @@ static void discover(drmModeModeInfo *mode)
 	}
 	drmModeFreePlaneResources(list);
 	drmModeFreeResources(res);
-	puts("LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc=22/23 missing=SKIP_CONFIG planes=15x19");
+	printf("LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc=%s planes=15x19\n",
+	       baseline ? "22/23 missing=SKIP_CONFIG" : "23/23 SKIP_CONFIG=0");
 }
 
 static uint32_t add_fb(uint32_t w, uint32_t h, uint32_t format, uint32_t handle,
@@ -189,7 +195,23 @@ static void draw(uint32_t base, uint32_t top, int dim, unsigned int alpha)
 	if (dim)
 		CHECK(reg(0x260) == 0xff102030);
 	crtc_props();
-	CHECK(screen.value[0] && screen.value[21] == 42);
+	CHECK(screen.value[0] && screen.value[21] == 42 && !screen.value[22]);
+}
+
+static void repeat(void)
+{
+	drmModeAtomicReq *req = drmModeAtomicAlloc();
+
+	CHECK(req);
+	add(req, &screen, 22, 1);
+	add(req, &planes[1], 14, 17);
+	CHECK(!drmModeAtomicCommit(fd, req, DRM_MODE_ATOMIC_TEST_ONLY, NULL));
+	crtc_props();
+	CHECK(!screen.value[22] && reg(0x50) == 0x100011ff);
+	CHECK(!drmModeAtomicCommit(fd, req, 0, NULL));
+	drmModeAtomicFree(req);
+	crtc_props();
+	CHECK(screen.value[22] == 1 && reg(0x50) == 0x100011ff);
 }
 
 static void power(int active)
@@ -205,7 +227,7 @@ static void power(int active)
 	CHECK(screen.value[0] == (unsigned int)active && !screen.value[6]);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	struct drm_mode_create_dumb dumb = { .width = WIDTH, .height = HEIGHT, .bpp = 8 };
 	struct drm_mode_create_dumb rgba = { .width = WIDTH, .height = HEIGHT, .bpp = 32 };
@@ -215,6 +237,8 @@ int main(void)
 	drmModeRes *res;
 	uint32_t dim, first, base, fg;
 
+	baseline = argc == 2 && !strcmp(argv[1], "baseline");
+	CHECK(argc == 1 || baseline);
 	fd = open("/dev/dri/card0", O_RDWR);
 	CHECK(fd >= 0);
 	discover(&mode);
@@ -234,6 +258,8 @@ int main(void)
 	base = add_fb(WIDTH, HEIGHT, DRM_FORMAT_XBGR8888, rgba.handle, rgba.pitch, 0);
 	fg = add_fb(WIDTH, HEIGHT, DRM_FORMAT_ABGR8888, rgba.handle, rgba.pitch, PREMULT);
 	draw(base, dim, 1, 255);
+	if (!baseline)
+		repeat();
 	draw(base, dim, 1, 33);
 	draw(base, fg, 0, 199);
 	power(0);

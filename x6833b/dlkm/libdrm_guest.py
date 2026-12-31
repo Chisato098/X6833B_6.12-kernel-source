@@ -39,7 +39,7 @@ echo LIBDRM_UNLOADED
 '''
 
 
-def providers(records, work, bundle, target, replay):
+def providers(records, work, bundle, target, replay, baseline):
     """Use the actual first-stage modules in the published order, except for the RAM CRTC."""
     order = records['lib/modules/modules.load'][1].decode('ascii').splitlines()
     require(len(order) == len(set(order)) == 186, 'unexpected early load plan')
@@ -55,8 +55,12 @@ def providers(records, work, bundle, target, replay):
     require(len(keys) == 33 and keys[-1] == norm(DRM) and ANDROID['ordered'](modules, keys) == keys,
             'unexpected early display closure')
     original, virtual = work / DRM, replay / REPLAY
-    require(digest(original) == TARGETS[DRM] and drm_guest.code(original) == drm_guest.code(target / DRM) and
-            module_export_records(original) == module_export_records(virtual) and
+    # For development, keep the published dependencies fixed and compare all
+    # board callbacks against the candidate. Only the negative control runs
+    # with the pre-SKIP_CONFIG production .text.
+    require(digest(original) == TARGETS[DRM] and
+            (drm_guest.code(original) == drm_guest.code(target / DRM)) == baseline and
+            module_export_records(original) == module_export_records(target / DRM) == module_export_records(virtual) and
             drm_guest.mode_bytes(work / 'panel-x6833b.ko', 'nt36672e_modes') ==
             drm_guest.mode_bytes(virtual, 'hx_modes'), 'display code, exports or timings differ')
     deps = [modules[key] for key in keys[:-1]]
@@ -83,9 +87,10 @@ def android_files(records, work, libdrm, ndk, headers):
     return files
 
 
-def validate(text, btf):
+def validate(text, btf, baseline=False):
+    discovery = '22/23 missing=SKIP_CONFIG' if baseline else '23/23 SKIP_CONFIG=0'
     expected = [
-        'LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc=22/23 missing=SKIP_CONFIG planes=15x19',
+        f'LIBDRM_DISCOVERY:master=1 peer=0 caps=2,3,5 modes=120,90,60 crtc={discovery} planes=15x19',
         'LIBDRM_MODESET:rgb332=8 pitch=1080 dim=4096x4096 session=16 um=69170x157560',
         'LIBDRM_PRIMARY:dim=3 rgba=2 retained=1 blank=1 resume=1 buffers=0',
         'LIBDRM_UNLOADED',
@@ -101,7 +106,8 @@ def validate(text, btf):
             'Android display replay, identities or teardown failed')
 
 
-def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, libdrm, ndk, headers, busybox, log):
+def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, libdrm, ndk, headers, busybox, log,
+            baseline=False):
     image = vendor_boot.read_bytes()
     require(sha(image) == TEST14 and digest(merged) == board_dt.MERGED and
             digest(bundle / 'vmlinux.symvers') == SYM_SHA, 'need the TEST14 image, merged DT and matching symbols')
@@ -109,15 +115,17 @@ def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, libdrm, 
     virtual = drm_guest.check_builds(pair, bundle, target, replay, True, True)
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
-        files = providers(records, work, bundle, target, replay)
+        files = providers(records, work, bundle, target, replay, baseline)
         script = SCRIPT + ''.join('insmod /' + name + (' modeset=1' if name.endswith('/' + REPLAY) else '') + '\n'
                                   for name in files) + RUN
+        if baseline:
+            script = script.replace('/libdrm-client >', '/libdrm-client baseline >')
         files.update(android_files(records, work, libdrm, ndk, headers))
         dtb = work / 'kms.dtb'
         drm_guest.kms_tree(fixture / 'lab.dtb', merged, dtb)
         text = guest.run(pair / 'Image', dtb, busybox, script, files, log,
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
-    validate(text, virtual['split_btf'][REPLAY])
+    validate(text, virtual['split_btf'][REPLAY], baseline)
     print('Android libdrm: master, three modes, 15 planes, RGB332, premultiplied dim layer, blank/resume')
 
 
@@ -126,4 +134,5 @@ if __name__ == '__main__':
     for arg in ('pair', 'bundle', 'target', 'replay', 'fixture', 'vendor_boot', 'merged', 'libdrm',
                 'ndk', 'headers', 'busybox', 'log'):
         parser.add_argument(arg, type=Path)
+    parser.add_argument('--baseline', action='store_true', help='expect missing SKIP_CONFIG on TEST14')
     execute(**vars(parser.parse_args()))

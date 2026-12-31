@@ -1918,6 +1918,32 @@ static void mtk_set_first_config(struct drm_device *dev,
 	}
 }
 
+#ifdef X6833B_DRM_LEGACY
+/* The 5.10 repeat path only commits planes (for the fence slots). Restrict
+ * it to a single active CRTC with unchanged scanout buffers. In particular,
+ * never release an old framebuffer while the hardware still reads it.
+ */
+static bool x6833b_valid_repeat(struct drm_atomic_state *state, struct drm_crtc *crtc,
+				const struct drm_crtc_state *new)
+{
+	const struct mtk_crtc_state *prev = to_mtk_crtc_state(crtc->state);
+	const struct mtk_crtc_state *next = to_mtk_crtc_state(new);
+	struct drm_plane_state *before, *after;
+	struct drm_plane *plane;
+	int i;
+
+	if (!new->active || drm_atomic_crtc_needs_modeset(new) ||
+	    mtk_atomic_crtc_mask(crtc->dev, state) != drm_crtc_mask(crtc) ||
+	    next->prop_val[CRTC_PROP_DOZE_ACTIVE] != prev->prop_val[CRTC_PROP_DOZE_ACTIVE] ||
+	    next->prop_val[CRTC_PROP_DISP_MODE_IDX] != prev->prop_val[CRTC_PROP_DISP_MODE_IDX])
+		return false;
+	for_each_oldnew_plane_in_state(state, plane, before, after, i)
+		if (before->fb != after->fb || before->crtc != after->crtc)
+			return false;
+	return true;
+}
+#endif
+
 static void mtk_atomic_complete(struct mtk_drm_private *private,
 				struct drm_atomic_state *state)
 {
@@ -1925,6 +1951,21 @@ static void mtk_atomic_complete(struct mtk_drm_private *private,
 	struct drm_crtc *crtc0 = private->crtc[0];
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc0);
 	bool cust_skip_frame = mtk_crtc->cust_skip_frame;
+#ifdef X6833B_DRM_LEGACY
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *new;
+	int i;
+
+	for_each_new_crtc_in_state(state, crtc, new, i) {
+		if (x6833b_skip_config(crtc, new)) {
+			drm_atomic_helper_commit_planes(drm, state, DRM_PLANE_COMMIT_ACTIVE_ONLY);
+			/* Keep the 6.12 prepare/swap and state references balanced. */
+			drm_atomic_helper_cleanup_planes(drm, state);
+			drm_atomic_state_put(state);
+			return;
+		}
+	}
+#endif
 
 	mtk_atomic_wait_for_fences(state);
 
@@ -2009,6 +2050,11 @@ static int mtk_atomic_check(struct drm_device *dev,
 		old_state = to_mtk_crtc_state(crtc->state);
 		new_state = to_mtk_crtc_state(crtc_state);
 
+#ifdef X6833B_DRM_LEGACY
+		if (x6833b_skip_config(crtc, crtc_state) &&
+		    !x6833b_valid_repeat(state, crtc, crtc_state))
+			return -EINVAL;
+#endif
 		if (drm_crtc_index(crtc) == 0)
 			mtk_drm_crtc_mode_check(crtc, crtc->state, crtc_state);
 

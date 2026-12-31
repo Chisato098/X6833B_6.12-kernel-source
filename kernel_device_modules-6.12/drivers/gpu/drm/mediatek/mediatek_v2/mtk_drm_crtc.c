@@ -39,6 +39,9 @@
 #include "mtk_drm_arr.h"
 #include "mtk_drm_drv.h"
 #include "mtk_drm_crtc.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 #include "mtk_drm_ddp.h"
 #include "mtk_drm_ddp_comp.h"
 #include "mtk_drm_gem.h"
@@ -431,6 +434,69 @@ static void mtk_drm_crtc_destroy(struct drm_crtc *crtc)
 	drm_crtc_cleanup(crtc);
 }
 
+#ifdef X6833B_DRM_LEGACY
+/* HiOS checks SKIP_CONFIG on every CRTC at discovery. It is a per-commit
+ * hint, so keep it out of the BSP's inherited prop_val[] and avoid changing
+ * either mtk_crtc_state or mtk_drm_private in exported interfaces.
+ */
+#define X6833B_SKIP_CONFIG "SKIP_CONFIG"
+struct x6833b_crtc_state {
+	struct mtk_crtc_state mtk;
+	u32 skip_config;
+};
+
+static_assert(sizeof(struct mtk_crtc_state) == 912);
+static_assert(offsetof(struct mtk_crtc_state, prop_val) == 616);
+
+static bool x6833b_legacy_crtc(struct drm_crtc *crtc)
+{
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+
+	return priv->data->mmsys_id == MMSYS_MT6789;
+}
+
+static struct x6833b_crtc_state *x6833b_state(const struct drm_crtc_state *state)
+{
+	return container_of(to_mtk_crtc_state(state), struct x6833b_crtc_state, mtk);
+}
+
+bool x6833b_skip_config(struct drm_crtc *crtc, const struct drm_crtc_state *state)
+{
+	return x6833b_legacy_crtc(crtc) && x6833b_state(state)->skip_config;
+}
+
+static int x6833b_attach_skip_config(struct drm_crtc *crtc)
+{
+	struct drm_device *dev = crtc->dev;
+	struct drm_property *prop;
+
+	if (!x6833b_legacy_crtc(crtc))
+		return 0;
+	/* Share the ID within this device only, as in the stock driver. */
+	list_for_each_entry(prop, &dev->mode_config.property_list, head) {
+		if (!strcmp(prop->name, X6833B_SKIP_CONFIG)) {
+			drm_object_attach_property(&crtc->base, prop, 0);
+			return 0;
+		}
+	}
+	prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,
+					 X6833B_SKIP_CONFIG, 0, U32_MAX);
+	if (!prop)
+		return -ENOMEM;
+	drm_object_attach_property(&crtc->base, prop, 0);
+	return 0;
+}
+#endif
+
+static size_t mtk_crtc_state_size(struct drm_crtc *crtc)
+{
+#ifdef X6833B_DRM_LEGACY
+	if (x6833b_legacy_crtc(crtc))
+		return sizeof(struct x6833b_crtc_state);
+#endif
+	return sizeof(struct mtk_crtc_state);
+}
+
 static void mtk_drm_crtc_reset(struct drm_crtc *crtc)
 {
 	struct mtk_crtc_state *state;
@@ -439,9 +505,9 @@ static void mtk_drm_crtc_reset(struct drm_crtc *crtc)
 		__drm_atomic_helper_crtc_destroy_state(crtc->state);
 
 		state = to_mtk_crtc_state(crtc->state);
-		memset(state, 0, sizeof(*state));
+		memset(state, 0, mtk_crtc_state_size(crtc));
 	} else {
-		state = kzalloc(sizeof(*state), GFP_KERNEL);
+		state = kzalloc(mtk_crtc_state_size(crtc), GFP_KERNEL);
 		if (!state)
 			return;
 		crtc->state = &state->base;
@@ -2976,7 +3042,7 @@ mtk_drm_crtc_duplicate_state(struct drm_crtc *crtc)
 	struct mtk_crtc_state *state, *old_state;
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 
-	state = kzalloc(sizeof(*state), GFP_KERNEL);
+	state = kzalloc(mtk_crtc_state_size(crtc), GFP_KERNEL);
 	if (!state)
 		return NULL;
 
@@ -3102,6 +3168,12 @@ static int mtk_drm_crtc_set_property(struct drm_crtc *crtc,
 		}
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	if (x6833b_legacy_crtc(crtc) && !strcmp(property->name, X6833B_SKIP_CONFIG)) {
+		x6833b_state(state)->skip_config = val;
+		return 0;
+	}
+#endif
 	DDPPR_ERR("fail to set property:%s %llu\n", property->name, val);
 	return -EINVAL;
 }
@@ -3130,6 +3202,12 @@ static int mtk_drm_crtc_get_property(struct drm_crtc *crtc,
 		}
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	if (x6833b_legacy_crtc(crtc) && !strcmp(property->name, X6833B_SKIP_CONFIG)) {
+		*val = x6833b_state(state)->skip_config;
+		return 0;
+	}
+#endif
 	DDPPR_ERR("fail to get property:%s %p\n", property->name, val);
 	return -EINVAL;
 }
@@ -9312,6 +9390,13 @@ static void mtk_crtc_update_ddp_state(struct drm_crtc *crtc,
 				old_mtk_state->pending_usage_update = false;
 			}
 
+#ifdef X6833B_DRM_LEGACY
+			/* A virtual-display repeat retires previous layer blobs but
+			 * must not disconnect the currently routed OVL components.
+			 */
+			if (index == 2 && x6833b_skip_config(crtc, &crtc_state->base))
+				break;
+#endif
 			mtk_crtc_get_plane_comp_state(crtc,old_mtk_state,crtc_state, cmdq_handle);
 
 			if (lyeblob_ids->ddp_blob_id)
@@ -20367,6 +20452,12 @@ void mtk_drm_crtc_plane_update(struct drm_crtc *crtc, struct drm_plane *plane,
 		sub = 0;
 #endif
 	struct cmdq_pkt *cmdq_handle = state->cmdq_handle;
+	bool skip = false;
+
+#ifdef X6833B_DRM_LEGACY
+	/* A repeat still advances the GCE fence slots below. */
+	skip = x6833b_skip_config(crtc, crtc->state);
+#endif
 
 	if (comp)
 		DDPINFO("%s plane:%d %p first:%s plane:%s enable %d dual %d blank %d\n",
@@ -20382,7 +20473,7 @@ void mtk_drm_crtc_plane_update(struct drm_crtc *crtc, struct drm_plane *plane,
 	mtk_drm_plane_for_se(crtc, plane, plane_state);
 #endif
 
-	if (plane_state->pending.enable) {
+	if (plane_state->pending.enable && !skip) {
 		u32 tgt_comp = 0;
 		u8 tgt_layer = 0;
 		u8 cur_layer = plane_state->comp_state.lye_id;
@@ -20428,8 +20519,7 @@ void mtk_drm_crtc_plane_update(struct drm_crtc *crtc, struct drm_plane *plane,
 #else
 		mtk_wb_atomic_commit(mtk_crtc);
 #endif
-	} else if (state->prop_val[CRTC_PROP_USER_SCEN] &
-		USER_SCEN_BLANK) {
+	} else if (!skip && (state->prop_val[CRTC_PROP_USER_SCEN] & USER_SCEN_BLANK)) {
 	/* plane disable at mtk_crtc_get_plane_comp_state() actually */
 	/* following statement is for disable all layers during suspend */
 
@@ -21229,14 +21319,23 @@ int mtk_crtc_gce_flush(struct drm_crtc *crtc, void *gce_cb,
 		if (!mtk_crtc->wb_error) {
 			int gce_event =
 				get_path_wait_event(mtk_crtc, mtk_crtc->ddp_mode);
+			bool repeat = false;
+
+#ifdef X6833B_DRM_LEGACY
+			/* Wait for the outstanding writeback without rearming its
+			 * mutex or clearing its completion. Leave DAL packets alone.
+			 */
+			repeat = !is_from_dal && state->cmdq_handle == cmdq_handle &&
+				x6833b_skip_config(crtc, crtc->state);
+#endif
 
 			mtk_crtc_wb_comp_config(crtc, cmdq_handle);
 
-			if (mtk_crtc_is_dc_mode(crtc))
+			if (!repeat && mtk_crtc_is_dc_mode(crtc))
 				/* Decouple and Decouple mirror mode */
 				mtk_disp_mutex_enable_cmdq(mtk_crtc->mutex[1],
 						cmdq_handle, mtk_crtc->gce_obj.base);
-			else {
+			else if (!repeat) {
 				/* For virtual display write-back path */
 				cmdq_pkt_clear_event(cmdq_handle, gce_event);
 				mtk_disp_mutex_enable_cmdq(mtk_crtc->mutex[0],
@@ -23145,6 +23244,11 @@ static int mtk_drm_crtc_init(struct drm_device *drm,
 	drm_crtc_helper_add(&mtk_crtc->base, &mtk_crtc_helper_funcs);
 
 	mtk_drm_crtc_attach_property(&mtk_crtc->base);
+#ifdef X6833B_DRM_LEGACY
+	ret = x6833b_attach_skip_config(&mtk_crtc->base);
+	if (ret)
+		goto err_cleanup_crtc;
+#endif
 	DDPINFO("%s-\n", __func__);
 
 	return 0;

@@ -79,7 +79,7 @@ static uint64_t get(const struct object *o, const char *name)
 	return o->value[i];
 }
 
-static void check_range(const struct object *o, const char *name, uint32_t max)
+static void check_range(const struct object *o, const char *name, uint32_t max, uint32_t initial)
 {
 	uint64_t values[2];
 	struct drm_mode_get_property p = {
@@ -89,7 +89,7 @@ static void check_range(const struct object *o, const char *name, uint32_t max)
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p));
 	CHECK(p.flags == (DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE));
 	CHECK(p.count_values == 2 && !values[0] && values[1] == max);
-	CHECK(get(o, name) == max);
+	CHECK(get(o, name) == initial);
 }
 
 static void check_formats(const struct object *o)
@@ -358,6 +358,50 @@ static void fade(uint32_t bg, uint32_t fg)
 	read_props(top, top->id, DRM_MODE_OBJECT_PLANE);
 	CHECK(!get(top, ENABLE) && get(top, ALPHA) == 255);
 	printf("KMS_FADE:bits=%d levels=256 readbacks=16 layers=2 retained=1\n", BITS);
+}
+
+/* Stock still advances the input fence slot on a repeat, even though the
+ * overlay is left alone. The next ordinary commit must program it again.
+ */
+static void repeat_frame(uint32_t other)
+{
+	struct object *top = &layers[1];
+	struct request repeat = {}, normal = {};
+	uint32_t last = reg(0x2004);
+	uint32_t before = reg(0x50);
+
+	CHECK(last < ~0U - 1 && before == 0x028030ff);
+	add(&repeat, &display, "SKIP_CONFIG", ~0U);
+	add(&repeat, top, "NEXT_BUFF_IDX", last + 1);
+	add(&repeat, top, ALPHA, 33);
+	CHECK(!commit(&repeat, DRM_MODE_ATOMIC_TEST_ONLY));
+	read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+	CHECK(!get(&display, "SKIP_CONFIG") && reg(0x2004) == last && reg(0x50) == before);
+	CHECK(!commit(&repeat, 0));
+	read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+	read_props(top, top->id, DRM_MODE_OBJECT_PLANE);
+	CHECK(get(&display, "SKIP_CONFIG") == ~0U && get(top, ALPHA) == 33);
+	CHECK(reg(0x2004) == last + 1 && reg(0x50) == before && reg(0x2c) == 3);
+	for (int i = 0; i < 5; i++) {
+		struct request invalid = {};
+
+		add(&invalid, &display, "SKIP_CONFIG", !i ? 1ULL << 32 : 1);
+		switch (i) {
+		case 1: add(&invalid, &display, "DOZE_ACTIVE", 1); break;
+		case 2: add(&invalid, &display, "ACTIVE", 0); break;
+		case 3: add(&invalid, &display, "DISP_MODE_IDX", 1); break;
+		case 4: bind_layer(&invalid, 1, other); break;
+		}
+		CHECK(commit(&invalid, DRM_MODE_ATOMIC_ALLOW_MODESET) == -1 && errno == EINVAL);
+		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+		CHECK(get(&display, "SKIP_CONFIG") == ~0U && get(&display, "ACTIVE"));
+		CHECK(reg(0x2004) == last + 1 && reg(0x50) == before);
+	}
+	add(&normal, top, "CRTC_X", 0);
+	CHECK(!commit(&normal, 0));
+	read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+	CHECK(!get(&display, "SKIP_CONFIG") && reg(0x50) == 0x02803021);
+	printf("KMS_REPEAT:bits=%d range=32 test_only=1 fence=1 rollback=5 restored=1\n", BITS);
 }
 
 static void channels(uint32_t linear)
@@ -735,9 +779,10 @@ int main(int argc, char **argv)
 	CHECK(fd >= 0);
 	discover(before);
 	if (!before) {
+		check_range(&display, "SKIP_CONFIG", ~0U, 0);
 		for (int i = 0; i < ARRAY_SIZE(layers); i++) {
-			check_range(&layers[i], ALPHA, 255);
-			check_range(&layers[i], ENABLE, 1);
+			check_range(&layers[i], ALPHA, 255, 255);
+			check_range(&layers[i], ENABLE, 1, 1);
 			check_formats(&layers[i]);
 		}
 		CHECK(property(&layers[0], ALPHA) == property(&layers[1], ALPHA));
@@ -766,6 +811,7 @@ int main(int argc, char **argv)
 	} else {
 		negative(fg);
 		fade(bg, fg);
+		repeat_frame(linear);
 		channels(linear);
 		route(bg, fg);
 		add(&stop, &display, "LAYERING_IDX", 0);

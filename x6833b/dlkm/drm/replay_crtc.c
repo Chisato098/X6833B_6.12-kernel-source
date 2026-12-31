@@ -355,6 +355,9 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	replay_bind_ovl(crtc, &output.ddp_comp);
 	drm_crtc_helper_add(crtc, &replay_helpers);
 	mtk_drm_crtc_attach_property(crtc);
+	ret = x6833b_attach_skip_config(crtc);
+	if (ret)
+		return ret;
 	ret = drm_simple_encoder_init(dev, &output.encoder, DRM_MODE_ENCODER_DSI);
 	if (ret)
 		return ret;
