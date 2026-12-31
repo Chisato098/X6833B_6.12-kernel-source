@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* The stock overlay supplies GPIOs but leaves the base status in place. */
+&{/soc/i2c@11015000/nfc_nxp@28} {
+	status = "okay";
+};
+
+/* MT6358 BAT_TEMP needs the thermistor bias after unused regulator cleanup. */
+&{/soc/pwrap@10026000/mt6366/mt6358regulator/ldo-vbif28} {
+	regulator-always-on;
+};
