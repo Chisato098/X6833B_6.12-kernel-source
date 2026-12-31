@@ -9,7 +9,7 @@ import tempfile
 
 import board_dt
 from build import HERE, digest
-from display_image import TEST14, TEST15
+from display_image import TEST14, TEST15, TEST17
 import drm_guest
 from drm_lab import REPLAY
 import guest
@@ -77,7 +77,7 @@ def validate(text, btf, baseline):
 def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, ndk, rom, runtime, vndk,
             busybox, log, baseline=False):
     image = vendor_boot.read_bytes()
-    require(sha(image) == (TEST14 if baseline else TEST15) and digest(merged) == board_dt.MERGED and
+    require(sha(image) in ((TEST14,) if baseline else (TEST15, TEST17)) and digest(merged) == board_dt.MERGED and
             digest(bundle / 'vmlinux.symvers') == SYM_SHA, 'wrong display trial')
     virtual = drm_guest.check_builds(pair, bundle, target, replay, True, True)
     name = 'mtk_drm_ioctl_ccorr_get_pq_caps'
@@ -85,7 +85,7 @@ def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, ndk, rom
             drm_guest.callback(replay / 'replay_ccorr.o', name), 'wrong PQ capability callback')
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
-        files = providers(REPACK['unpack'](image)[0], work, bundle, target, replay, baseline)
+        files = providers(REPACK['unpack'](image)[0], work, bundle, target, replay, sha(image))
         script = 'set -eu\n' + ''.join('insmod /' + n + (' modeset=1' if n.endswith('/' + REPLAY) else '') + '\n'
                                        for n in files)
         script += vendor_runtime.install(work, files, vendor_runtime.HWC, rom, runtime, vndk)

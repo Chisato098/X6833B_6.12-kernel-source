@@ -175,13 +175,14 @@ def attach_display(pair, bundle, stage, files, btf, target, replay):
             list(files.values()).count(production) == 1 and replacement not in files and
             REPLAY not in btf and DRM not in btf, 'expected a single staged DRM provider')
     virtual = drm.check_builds(pair, bundle, target, replay, True, True)
-    require(manifest['vendor_boot_sha256'] == display_image.TEST15 and
-            digest(production) == manifest['sha256']['vendor_boot/' + key] == display_image.ATOMIC[DRM] and
+    release = manifest['vendor_boot_sha256']
+    require(release in (display_image.TEST15, display_image.TEST17) and
+            digest(production) == manifest['sha256']['vendor_boot/' + key] == display_image.RELEASES[release][DRM] and
             not panel.is_symlink() and digest(panel) == manifest['sha256'][panel_key] and
             drm.code(production) == drm.code(target / DRM) and
             drm.mode_bytes(panel, 'nt36672e_modes') == drm.mode_bytes(replay / REPLAY, 'hx_modes') and
             module_export_records(production) == module_export_records(replay / REPLAY),
-            'need the TEST15 DRM, panel timings and exports')
+            'need the matching TEST15/17 DRM, panel timings and exports')
     result = dict((replacement, replay / REPLAY) if k == key else (k, p) for k, p in files.items())
     mods = [REPORT['read_module'](p) for p in result.values()]
     require(all(mods) and len({norm(m.path.name) for m in mods}) == len(mods) and
@@ -321,6 +322,7 @@ def check_gralloc(text):
         expected.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
     expected.extend(expected[:4])  # composer repeats the ARM64 allocation cases
     expected.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4',
+                     'GR_AFBC:zero=2 explicit=2 header=167936',
                      'GR_FRAMES:hrt=4 afbc=4 linear=4 JS0=8 inputs=8 presents=4 waits=4',
                      'GR_COUNTS:12 12 8 4 3 24 24 0'])
     require(re.findall('^GR_.*', text, re.M) == expected and 'GR_FAIL' not in text,

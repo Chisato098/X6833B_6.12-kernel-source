@@ -1,5 +1,45 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST17 display trial
+
+On a matching unlocked X6833B with confirmed slot `_a`, working recovery
+and backups, replace **only `vendor_boot_a`** if TEST16 is already installed.
+Keep `boot_a`, the active slot, vbmeta, partition sizes and data unchanged.
+Check SHA-256 before flashing. The AVB `NONE` footer was verified locally;
+the ROM's parent vbmeta has not authorized these trial images.
+
+| Partition | Raw image | SHA-256 |
+| --- | --- | --- |
+| `vendor_boot_a` | [TEST17](https://gofile.io/d/ScwCvPiV), 67,108,864 bytes | `74c72b344f077bcbf914a0c04af1a454d6ccf69a482dc8b3c87362eaa9b852e5` |
+| `vendor_dlkm_a` | [keep TEST16](https://gofile.io/d/EnxmwL12), 37,847,040 bytes | `99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc` |
+| `boot_a` | keep existing kernel | `6dd012c5bab2d720396d93278cb63ffef2a9d050fe3e0b297245ba23ba66065b` |
+
+The previous phone log shows boot completion with six compressed OVL
+samples and increasing RDMA0 EOF counts. The screen stayed black throughout.
+The log did not record vertical stride. In QEMU, forwarding a zero stride
+from gralloc to `DrmDevice` placed the AFBC body at the header in all four
+frames. TEST17 reconstructs missing rows for the exact 10,891,264-byte
+nonsecure full-screen RGBA/RGBX import. A supplied height is preserved.
+The composer can also substitute the visible height itself, so this test
+does not establish that the phone needs the correction.
+
+On the first return to OrangeFox, run `sh /cek11` in Terminal and photograph
+the report. `VPITCH nol/pulih/valid` counts sampled compressed layers with
+zero input, corrected zero input and supplied heights of 2460 or 2464.
+`vendor_dlkm_a=TEST16` confirms the matched partition; `?` means the
+existing mapping could not be checked. The report reads locally without
+mounting partitions. The [TEST15 notes](#test15-display-trial) include the
+last pair that showed an animation. Restoring [TEST15](https://gofile.io/d/BBwJIjrz)
+alone reverts this trial and retains the previously reported black screen.
+
+Reproduce using the [TEST16 procedure](#reproduce-test16) with the TEST17
+DRM target. Two builds matched byte for byte. Only `mediatek-drm.ko`,
+`e3-stage.sha256` and `cek11` changed relative to TEST15. The DRM build ID
+is `cecb709145b9044d953c126b8097c92df3722ae6` and `stages.json` SHA-256 is
+`708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987`.
+Both Android resolvers loaded all 356 modules with matching build IDs and
+41 live split BTF records. The QEMU tests cannot verify panel output.
+
 ## TEST16 codec trial
 
 Use the matching X6833B ROM and the existing verified `boot_a` on an
@@ -164,6 +204,9 @@ The same guest also alternates two pairs of gralloc buffers over four
 and uses a linear premultiplied foreground. The client constructs the
 overlay parameters from plane 0 of each allocation. For AFBC the ordinary
 stride and row fields are both zero; the allocated plane is 1088×2464.
+The first two commits use the vertical stride from `gralloc_extra_query`
+(zero), then two use the explicit plane height. The header offset must
+be identical in all four commits. Use the TEST17 target for this check.
 The real composer queries HRT, prepares input and present fences, updates
 the overlays and triggers the atomic commit. The guest checks both Mali
 and display attachments, the 164 KiB header offset, tile pitch, clipping,

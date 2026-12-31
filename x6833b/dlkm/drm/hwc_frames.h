@@ -32,6 +32,7 @@ static void hwc_frames(void *lib, void *dev, int (*alloc)(struct descriptor *, s
 		       int (*release)(struct handle *), int fd)
 {
 	int (*query)(void *, void *) = dlsym(lib, "_ZN9DrmDevice15queryValidLayerEPv");
+	int (*extra)(const struct handle *, int, void *) = dlsym(lib, "gralloc_extra_query");
 	void (*input)(void *, uint64_t, struct prepare *) =
 		dlsym(lib, "_ZN9DrmDevice19prepareOverlayInputEmP19OverlayPrepareParam");
 	void (*present)(void *, uint64_t, struct prepare *) =
@@ -50,7 +51,7 @@ static void hwc_frames(void *lib, void *dev, int (*alloc)(struct descriptor *, s
 	unsigned zero = 0;
 	const unsigned sizes[] = { 10891264, 10706944 };
 
-	CHECK(query && input && present && update && trigger);
+	CHECK(query && extra && input && present && update && trigger);
 	jm_start(&s);
 	for (int k = 0; k < 4; k++) {
 		struct descriptor desc = {
@@ -115,7 +116,12 @@ static void hwc_frames(void *lib, void *dev, int (*alloc)(struct descriptor *, s
 			check_signal(in[j].fence, 0);
 			a[0] = 1;
 			a[0x18 / 4] = h[k]->opaque[29] / 4;
-			a[0x1c / 4] = j ? h[k]->rows : h[k]->opaque[31];
+			/* Exercise both sources of VPITCH with the same FBs. The old
+			 * vertical stride query (13) returns zero for wide AFBC.
+			 */
+			uint32_t rows = UINT32_MAX;
+			CHECK(!extra(h[k], 13, &rows) && rows == (j ? 2460U : 0U));
+			a[0x1c / 4] = j || i < 2 ? rows : h[k]->opaque[31];
 			a[0x20 / 4] = 1;
 			a[0x30 / 4] = a[0x40 / 4] = a[0x13c / 4] = h[k]->width;
 			a[0x34 / 4] = a[0x44 / 4] = a[0x140 / 4] = h[k]->height;
@@ -139,6 +145,7 @@ static void hwc_frames(void *lib, void *dev, int (*alloc)(struct descriptor *, s
 		CHECK(ovl(fd, 0x30) == 0x010020ff && ovl(fd, 0x50) == 0x02803180U + i);
 		CHECK(ovl(fd, 0x38) == ((2460 << 16) | 1088) && ovl(fd, 0x4c) == 0x800);
 		CHECK(ovl(fd, 0x44) == 4352 * 8 && ovl(fd, 0xf48) == 34 * 16);
+		CHECK(ovl(fd, 0xf40) - ovl(fd, 0xf44) == 164 * 1024);
 		if (i)
 			jm_events(s.gpu, 4, 1);
 		for (int j = 0; j < 2; j++) {
@@ -160,5 +167,6 @@ static void hwc_frames(void *lib, void *dev, int (*alloc)(struct descriptor *, s
 		free(h[k]);
 	}
 	jm_stop(&s);
+	puts("GR_AFBC:zero=2 explicit=2 header=167936");
 	puts("GR_FRAMES:hrt=4 afbc=4 linear=4 JS0=8 inputs=8 presents=4 waits=4");
 }

@@ -86,6 +86,32 @@ init: Service 'v3avpud' (pid 345) received signal 9
         self.assertIn('anim-start=1 VCU-timeout=1 vpud-kill=1', report.splitlines())
         self.assertNotRegex(report, 'PRIVATE|4090|4000|345|1080')
 
+    def test_afbc_report_distinguishes_missing_and_explicit_rows(self):
+        ids = {display.DRM: {'note_sha256': 'aef0c3ffbb5c7a2006866bee7545e02780d987a3772459911ee3d87cc0ebcd78'},
+               display.LED: {'note_sha256': '61c75b46c30e4e80fd53e678b448f5964ece33e03ca31805048b04e50dd6b494'}}
+        base = display.diagnostic((DLKM / 'cek11').read_bytes(), ids)
+        for atomic, afbc in [(False, False), (True, False), (False, True)]:
+            with self.assertRaises(ValueError):
+                fox_report.update(base, atomic, afbc)
+        script = fox_report.update(base, True, True).decode()
+        self.assertIn('drm=TEST17', script)
+        self.assertIn(fox_report.VIDEO_DLKM + ') match=TEST16', script)
+        self.assertIn(fox_report.DLKM + ') match=TEST14', script)
+        program = script.split('awk -v src="${f##*/}" \'', 1)[1].split("'", 1)[0]
+        line = ('[DISP] X6833B OVL: eof=2123 size=1080x2460 alpha=255 aen=0 afbc=1 dim=0 '
+                'pitch=4352 rows={} rgba=1 ovl2l=1')
+        data = '\n'.join(line.format(n) for n in ['0/0', '0/2464', '2460/2460', '2464/2464', 'PRIVATE'])
+        data += '''
+init: Service 'bootanim' (pid 1234) received signal 9 oneshot service took 19.8 seconds in background
+init: processing action (sys.boot_completed=1) from (/system/etc/init/hw/init.rc:900)
+vcodec_vcu_send_msg() send fail vcu_id=1 msg_id=A100 status=-5
+'''
+        report = subprocess.check_output(['awk', '-v', 'src=test', program], text=True, input=data)
+        self.assertIn('OVL=4 EOF-naik=0 alfa0=0 AFBC=4 dim=0', report.splitlines())
+        self.assertIn('VPITCH nol/pulih/valid=2/1/2', report.splitlines())
+        self.assertIn('anim-akhir=1 boot-selesai=1 A100=1', report.splitlines())
+        self.assertNotRegex(report, 'PRIVATE|2123|1234|2464|4352')
+
     def test_mapping_and_lk_cell_shape(self):
         text = fox_report.update(self.report()).decode()
         self.assertEqual(text.count('mapping vendor_dlkm_a'), 2)

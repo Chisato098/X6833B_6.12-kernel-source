@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build TEST13–15 from TEST11, preserving the panel and first-stage module order."""
+"""Build display trials from TEST11, preserving the panel and first-stage module order."""
 import argparse
 from io import BytesIO
 import json
@@ -27,10 +27,12 @@ DRM_NOTE = 'f1a7bd10482f61735fc4f970642b6951bb5bc5a751d5aeda609fa1b709edd8f5'
 TEST13 = 'ff3dec468eb58b775485f6bd546093b10d2d3829d3ef0eb844ed5efe7f90258f'
 TEST14 = 'c69d40720d9a680c8af3e147512da0e69643ad89bc54b389416bfd9e1a468814'
 TEST15 = '9f3867ff127d5f1a1418fb415c42d56ccadbe71b0346937d835e448392e487a8'
+TEST17 = '74c72b344f077bcbf914a0c04af1a454d6ccf69a482dc8b3c87362eaa9b852e5'
 TARGETS = {DRM: 'd9bbe4283efb1435fe44a98432d90cfc289f3c0a4aabf0951e75fc0fa986c421',
            LED: '94e325120d23ec17079ed2a60dbea39e64be55bc911fe36494d8b1ec32b24f58'}
 ATOMIC = TARGETS | {DRM: 'fdae1863312de863c3eb3f64bf67efd0840598d83342adb884bde7524c6134b8'}
-RELEASES = {TEST13: TARGETS, TEST14: TARGETS, TEST15: ATOMIC}
+AFBC = TARGETS | {DRM: '588e5c0e095ce4074390f53d643db8af2d34cfe05e829a40b52970dc0ce46a37'}
+RELEASES = {TEST13: TARGETS, TEST14: TARGETS, TEST15: ATOMIC, TEST17: AFBC}
 
 
 def identity(module):
@@ -82,12 +84,12 @@ def update(records, modules, orangefox=False):
         import fox_report
         import fox_stage
         hashes = {n: sha(data) for n, data in modules.items()}
-        require(hashes in (TARGETS, ATOMIC), 'unverified OrangeFox display providers')
+        require(hashes in (TARGETS, ATOMIC, AFBC), 'unverified OrangeFox display providers')
         header, stage = records['fox-stage']
         result['fox-stage'] = replace_record(header, fox_stage.update(stage))
-        script = fox_report.update(script, atomic=hashes == ATOMIC)
+        script = fox_report.update(script, atomic=hashes in (ATOMIC, AFBC), afbc=hashes == AFBC)
     else:
-        require(sha(modules[DRM]) != ATOMIC[DRM], 'TEST15 requires --orangefox')
+        require(sha(modules[DRM]) not in (ATOMIC[DRM], AFBC[DRM]), 'TEST15/17 require --orangefox')
     result[CHECK] = replace_record(records[CHECK][0], script)
     return result
 

@@ -9,7 +9,7 @@ import tempfile
 
 import board_dt
 from build import HERE, digest, module_export_records
-from display_image import RELEASES, TEST14, TEST15
+from display_image import RELEASES, TEST14, TEST15, TEST17
 import drm_guest
 from drm_lab import DRM, REPLAY
 import guest
@@ -39,7 +39,7 @@ echo LIBDRM_UNLOADED
 '''
 
 
-def providers(records, work, bundle, target, replay, baseline):
+def providers(records, work, bundle, target, replay, release):
     """Use the actual first-stage modules in the published order, except for the RAM CRTC."""
     order = records['lib/modules/modules.load'][1].decode('ascii').splitlines()
     require(len(order) == len(set(order)) == 186, 'unexpected early load plan')
@@ -55,7 +55,7 @@ def providers(records, work, bundle, target, replay, baseline):
     require(len(keys) == 33 and keys[-1] == norm(DRM) and ANDROID['ordered'](modules, keys) == keys,
             'unexpected early display closure')
     original, virtual = work / DRM, replay / REPLAY
-    require(digest(original) == RELEASES[TEST14 if baseline else TEST15][DRM] and
+    require(digest(original) == RELEASES[release][DRM] and
             drm_guest.code(original) == drm_guest.code(target / DRM) and
             module_export_records(original) == module_export_records(target / DRM) == module_export_records(virtual) and
             drm_guest.mode_bytes(work / 'panel-x6833b.ko', 'nt36672e_modes') ==
@@ -106,13 +106,13 @@ def validate(text, btf, baseline=False):
 def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, libdrm, ndk, headers, busybox, log,
             baseline=False):
     image = vendor_boot.read_bytes()
-    require(sha(image) == (TEST14 if baseline else TEST15) and digest(merged) == board_dt.MERGED and
+    require(sha(image) in ((TEST14,) if baseline else (TEST15, TEST17)) and digest(merged) == board_dt.MERGED and
             digest(bundle / 'vmlinux.symvers') == SYM_SHA, 'wrong release, merged DT or symbols')
     records = REPACK['unpack'](image)[0]
     virtual = drm_guest.check_builds(pair, bundle, target, replay, True, True)
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
-        files = providers(records, work, bundle, target, replay, baseline)
+        files = providers(records, work, bundle, target, replay, sha(image))
         script = SCRIPT + ''.join('insmod /' + name + (' modeset=1' if name.endswith('/' + REPLAY) else '') + '\n'
                                   for name in files) + RUN
         if baseline:

@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 import backlight_guest as pwm
 from build import digest, module_versions
 import board_dt
-from display_image import MERGED, RELEASES, TARGETS, TEST13, TEST15, identity
+from display_image import MERGED, RELEASES, TARGETS, TEST13, TEST15, TEST17, identity
 import fox_report
 import guest
 from package import expected_dependencies
@@ -25,8 +25,10 @@ from scp_guest import PEER_BOOT, peer_files, tree_file, validate
 from stock_stage import DLKM, GPU, GROUPS, VIDEO, norm
 from wrap import CAPACITY
 
-VIDEO_DLKM = '99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc'
-VIDEO_STAGE = '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7'
+VIDEO_STAGES = {
+    TEST15: '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7',
+    TEST17: '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
+}
 
 SETUP = '''
 exec 3>&1
@@ -241,8 +243,8 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
             and first in RELEASES and digest(merged) == (MERGED if first == TEST13 else board_dt.MERGED),
             'wrong guest inputs')
     if split_count(manifest) == 41:
-        require(first == TEST15 and report['sha256'] == VIDEO_DLKM and
-                digest(stage / 'stages.json') == VIDEO_STAGE and manifest['symbol_versions'] == 20214,
+        require(first in VIDEO_STAGES and report['sha256'] == fox_report.VIDEO_DLKM and
+                digest(stage / 'stages.json') == VIDEO_STAGES[first] and manifest['symbol_versions'] == 20214,
                 'wrong V753 video trial')
     elif first != TEST13:
         require(report['sha256'] == fox_report.DLKM and split_count(manifest) == 39 and

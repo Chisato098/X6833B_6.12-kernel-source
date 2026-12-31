@@ -182,8 +182,9 @@ echo MAPPING-REFUSALS:$refused
 '''
 
 
-def report_checks(work, test9, records, image, atomic=False):
-    require(sha(image.read_bytes()) == fox_report.DLKM, 'expected the TEST14 vendor_dlkm image')
+def report_checks(work, test9, records, image, atomic=False, afbc=False):
+    require(sha(image.read_bytes()) == (fox_report.VIDEO_DLKM if afbc else fox_report.DLKM),
+            'wrong vendor_dlkm for this OrangeFox trial')
     old = REPACK['unpack'](test9.read_bytes())[0]['fox-stage'][1]
     files, script = checks(work, old, records['fox-stage'][1])
     files['dlkm.img'] = image
@@ -220,12 +221,20 @@ init: Service 'v3avpud' (pid 555) received signal 9
         mapping = mapping.replace('echo MAPPING-OK', '''grep -Fxq 'OVL=3 EOF-naik=1 alfa0=1 AFBC=1 dim=1' /tmp/result
 grep -Fxq 'anim-start=0 VCU-timeout=1 vpud-kill=1' /tmp/result
 echo MAPPING-OK''')
+    if afbc:
+        with files['fox'].open('a') as log:
+            log.write('''[DISP] X6833B OVL: eof=256 size=1080x2460 alpha=255 aen=0 afbc=1 dim=0 pitch=4352 rows=0/2464 rgba=1 ovl2l=1
+[DISP] X6833B OVL: eof=312 size=1080x2460 alpha=255 aen=0 afbc=1 dim=0 pitch=4352 rows=2464/2464 rgba=1 ovl2l=0
+''')
+        mapping = mapping.replace('runcheck TEST14', 'runcheck TEST16').replace(
+            'OVL=3 EOF-naik=1 alfa0=1 AFBC=1 dim=1', 'OVL=5 EOF-naik=3 alfa0=1 AFBC=3 dim=1').replace(
+            'echo MAPPING-OK', "grep -Fxq 'VPITCH nol/pulih/valid=1/1/1' /tmp/result\necho MAPPING-OK")
     return files, script + mapping
 
 
-def validate_reports(text, atomic=False):
+def validate_reports(text, atomic=False, afbc=False):
     validate(text)
-    release = 'TEST15' if atomic else 'TEST14'
+    release = 'TEST17' if afbc else 'TEST15' if atomic else 'TEST14'
     require(text.count('MAPPING-OK\n') == text.count('MAPPING-REFUSALS:6\n') == 1 and
             [s for s in text.splitlines() if s.startswith('MAPPING-REFUSED:')] ==
             [f'MAPPING-REFUSED:{n}' for n in range(1, 7)] and

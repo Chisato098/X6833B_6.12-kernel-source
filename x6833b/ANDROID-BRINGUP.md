@@ -10,15 +10,20 @@ checks and storage verification stay enabled.
 
 **Device evidence:** the TEST10/TEST2 pair displayed the Android boot
 animation, followed by a black screen. The animation disappeared on TEST14.
-The latest normal Android console excerpt spans seconds 36–55. It shows
-`system_server`, a CRTC0 suspend/resume, 1080 × 2460 at 120 Hz and brightness
-changes. It also records four decoder capability timeouts with service
-restarts. The excerpt lacks early initialization and build IDs. It cannot
-establish which image was running or why the screen was black.
+The TEST16 phone report describes a black screen even during the animation.
+The previous-boot console covers seconds 19.65–36.07 and shows `bootanim`
+exiting, `sys.boot_completed=1`, six opaque 1080 × 2460 AFBC samples and
+RDMA0 EOF advancing from 2236 to 3649. Two decoder capability timeouts
+and daemon restarts remain. The excerpt lacks early initialization, the
+active vendor_dlkm hash and AFBC row counts. Visible pixels cannot be
+inferred from EOF or boot completion.
 
 [TEST15](dlkm/README.md#test15-display-trial) isolates the DRM changes from
 codec work. [TEST16](dlkm/README.md#test16-codec-trial) keeps TEST15's
 `vendor_boot` and changes three late modules to support V753 codec discovery.
+[TEST17](dlkm/README.md#test17-display-trial) keeps the TEST16 late image,
+handles a zero vertical stride on one verified AFBC layout and adds row
+counts and TEST16 recognition to the read-only OrangeFox report.
 QEMU exercises module loading, shared buffers and display state
 transitions. The real panel, Mali rendering, HiOS lock screen, Trustonic,
 SCP/ADSP firmware and camera still require device validation. Keep the offline

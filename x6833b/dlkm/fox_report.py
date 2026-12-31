@@ -4,6 +4,8 @@ from pair import HERE, require, sha
 
 REPORT = 'dec0cf5f820852c13bfa0a455edd7151ca82311b6bb37d3a5be3fbc7f528187e'
 ATOMIC_REPORT = 'e321a7812f38a44e0ef36b9d2f7cd423562af0098ffe2f622859cd9c5a034925'
+AFBC_REPORT = '161b410ef6e98694b28eb5b55f6e9886632f8f1fafe810f67d072d3dc46038d6'
+VIDEO_DLKM = '99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc'
 MAPPING = '90ad4e6f76acbd9db7f1a010fc822599834cdbeec78f9c583cd649a18869c9d8'
 DLKM = 'ebdbb08d5361d8a0550957ae35ff82f52b36f1c3b71f26333a6ecd959c1d616e'
 
@@ -70,8 +72,10 @@ FRAME_REPORT = '''             if (samples) print "OVL=" samples+0 " EOF-naik=" 
              if (vcu || anim || killed) print "anim-start=" anim+0 " VCU-timeout=" vcu+0 " vpud-kill=" killed+0'''
 
 
-def update(script, atomic=False):
-    require(sha(script) == (ATOMIC_REPORT if atomic else REPORT), 'wrong diagnostic provider')
+def update(script, atomic=False, afbc=False):
+    require(not afbc or atomic, 'AFBC needs the atomic report')
+    require(sha(script) == (AFBC_REPORT if afbc else ATOMIC_REPORT if atomic else REPORT),
+            'wrong diagnostic provider')
     # Reuse the exact read-only mapping check from LAYAR2. Exclude its mount
     # and ROM inspection modes, and never display arbitrary partition digests.
     screen = (HERE / 'screen/layar.sh').read_bytes()
@@ -79,11 +83,26 @@ def update(script, atomic=False):
     require(sha(mapping) == MAPPING, 'unexpected logical partition check')
     status = (HERE / 'fox-report.sh').read_text().replace('@MAPPING@', mapping.decode()).replace('@DLKM@', DLKM)
     text = script.decode()
+    release = 'TEST17' if afbc else 'TEST15' if atomic else 'TEST14'
     if atomic:
-        text = text.replace('drm=TEST13', 'drm=TEST15')
+        text = text.replace('drm=TEST13', 'drm=' + release)
     counters = COUNTERS + ('\n' + FRAME if atomic else '')
     summary = SUMMARY + ('\n' + FRAME_REPORT if atomic else '')
-    for old, new in [('TEST13 / OrangeFox', ('TEST15' if atomic else 'TEST14') + ' / OrangeFox'),
+    if afbc:
+        status = status.replace('case "$dlkm" in', f'case "$dlkm" in\n    {VIDEO_DLKM}) match=TEST16 ;;')
+        counters = counters.replace('dim=[01]$/', r'dim=[01]( pitch=[0-9]+ rows=[0-9]+\/[0-9]+ rgba=[01] ovl2l=[01])?$/')
+        counters = counters.replace('if (/ dim=1$/) dim++', r'''if (/ dim=1( |$)/) dim++
+            if (/ afbc=1 / && / rows=0\//) missing++
+            if (/ afbc=1 / && / rows=0\/2464 /) repaired++
+            if (/ afbc=1 / && / rows=24(60|64)\/24(60|64) /) explicit++''')
+        counters += r'''
+        /init: Service .bootanim. .*oneshot service took/ {ran++}
+        /init: processing action [(]sys[.]boot_completed=1/ {booted=1}
+        /vcodec_vcu_send_msg.*msg_id=A100 status=-5/ {a100++}'''
+        summary += '''
+             if (compressed) print "VPITCH nol/pulih/valid=" missing+0 "/" repaired+0 "/" explicit+0
+             if (ran || booted || a100) print "anim-akhir=" ran+0 " boot-selesai=" booted+0 " A100=" a100+0'''
+    for old, new in [('TEST13 / OrangeFox', release + ' / OrangeFox'),
                      ('# Only check an already mounted', status + '\n# Only check an already mounted'),
                      ('        /X6833B legacy AAL:', counters + '\n        /X6833B legacy AAL:'),
                      ('             print "HWC="', summary + '\n             print "HWC="')]:

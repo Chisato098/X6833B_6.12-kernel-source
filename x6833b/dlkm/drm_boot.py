@@ -88,8 +88,9 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
             files.update(pwm.reports(work, records))
         if orangefox:
             import fox_guest
-            atomic = sha(modules[DRM]) == display_image.ATOMIC[DRM]
-            inputs, script = fox_guest.report_checks(work, test9, records, orangefox, atomic)
+            afbc = sha(modules[DRM]) == display_image.AFBC[DRM]
+            atomic = afbc or sha(modules[DRM]) == display_image.ATOMIC[DRM]
+            inputs, script = fox_guest.report_checks(work, test9, records, orangefox, atomic, afbc)
             files.update(inputs)
             extra += script
         for name, (_, raw) in records.items():
@@ -128,9 +129,9 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
                 'wrong live LED driver')
     if test11 or display:
         pwm.check_pwm(text, 'mtk_leds', bool(display))
-        pwm.check_report(text, bool(display), bool(orangefox) and atomic)
+        pwm.check_report(text, bool(display), bool(orangefox) and atomic, bool(orangefox) and afbc)
         if orangefox:
-            fox_guest.validate_reports(text, atomic)
+            fox_guest.validate_reports(text, atomic, afbc)
             print('OrangeFox: listeners, previous boot classification, DLKM mapping and six refusals')
         print('Verified stock LED path, eight PWM states and optional OrangeFox report')
     print(f'{count:,} symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')

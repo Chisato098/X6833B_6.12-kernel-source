@@ -41,6 +41,7 @@ class SharedDisplayTest(unittest.TestCase):
             lines.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
         lines.extend(lines[1:5])
         lines.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4',
+                      'GR_AFBC:zero=2 explicit=2 header=167936',
                       'GR_FRAMES:hrt=4 afbc=4 linear=4 JS0=8 inputs=8 presents=4 waits=4',
                       'GR_COUNTS:12 12 8 4 3 24 24 0'])
         good = '\n'.join(lines) + '\n'
@@ -49,7 +50,7 @@ class SharedDisplayTest(unittest.TestCase):
                          ('GR_CLEAN:32', ''), ('case=1', 'case=3'), ('mismatch=20', 'mismatch=19'),
                          ('removed=4', 'removed=3'), ('24 24 0', '24 24 1'), ('24 24', '24 23'),
                          ('afbc=4', 'afbc=0'), ('JS0=8', 'JS0=7'), ('waits=4', 'waits=3'),
-                         ('12 12 8', '12 8 8')]:
+                         ('zero=2', 'zero=0'), ('header=167936', 'header=0'), ('12 12 8', '12 8 8')]:
             with self.assertRaises(ValueError):
                 gpu_guest.check_gralloc(good.replace(old, new, 1))
 
@@ -131,19 +132,20 @@ class SharedDisplayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'single staged'):
                     attach()
                 btf.clear()
-                (stage / 'stages.json').write_text(json.dumps(manifest | {'vendor_boot_sha256': display_image.TEST14}))
-                with self.assertRaisesRegex(ValueError, 'TEST15 DRM'):
-                    attach()
+                for wrong in (display_image.TEST14, display_image.TEST17, 'unknown'):
+                    (stage / 'stages.json').write_text(json.dumps(manifest | {'vendor_boot_sha256': wrong}))
+                    with self.assertRaisesRegex(ValueError, 'TEST15/17 DRM'):
+                        attach()
                 (stage / 'stages.json').write_text(json.dumps(manifest))
                 for field in (code, timing, exports):
                     field.side_effect = [field.return_value, None]
-                    with self.assertRaisesRegex(ValueError, 'TEST15 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15/17 DRM'):
                         attach()
                     field.side_effect = None
                 for path in (production, panel):
                     data = path.read_bytes()
                     path.write_bytes(b'other build')
-                    with self.assertRaisesRegex(ValueError, 'TEST15 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15/17 DRM'):
                         attach()
                     path.write_bytes(data)
                 for paths in (files | {'lib/modules/' + REPLAY: stage / REPLAY},
