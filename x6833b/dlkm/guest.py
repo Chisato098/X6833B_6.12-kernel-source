@@ -54,7 +54,7 @@ def check_tfa(rom, image):
 
 
 def run(image, dtb, busybox, script, files, log, timeout=180, registers=None, firmware=None,
-        ram_peer=None):
+        ram_peer=None, *, request_enforcing=False):
     if subprocess.check_output(['fdtget', dtb, '/', 'model']).strip() != b'linux,dummy-virt':
         raise ValueError('expected a QEMU virt DTB')
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
@@ -91,6 +91,8 @@ def run(image, dtb, busybox, script, files, log, timeout=180, registers=None, fi
             raise ValueError('unexpected PSCI transport')
         machine = 'virt,gic-version=3' + (',virtualization=on' if psci == b'smc' else '')
         bootargs = 'console=ttyAMA0 earlycon=pl011,mmio32,0x09000000 rdinit=/init panic=1 loglevel=8'
+        if request_enforcing:
+            bootargs += ' enforcing=1'
         if psci == b'smc':
             bootargs += ' kvm-arm.mode=nvhe'
         memory = subprocess.check_output(['fdtget', '-tx', dtb, '/memory@40000000', 'reg']).split()

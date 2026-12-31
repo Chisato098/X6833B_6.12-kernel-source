@@ -123,19 +123,10 @@ echo NEGATIVE-PASS
 '''
 
 
-def recovery_files(boot, vendor_boot, stage, work, extras=(), early=True):
-    """Use the original TEST9 executables and their actual library closure."""
-    data = vendor_boot.read_bytes()
-    require(sha(data) == VENDOR_SHA and sha(boot.read_bytes()) == BOOT_SHA, 'wrong boot pair')
-    records = REPACK['unpack'](data)[0]
-    files = {'boot_a.img': boot, 'vendor_boot_a.img': vendor_boot}
-    script = SETUP
-    extra = work / 'boot-toolbox'
-    extra.write_bytes(ramdisk_toolbox(boot.read_bytes()))
-    extra.chmod(0o755)
-    files['boot-toolbox'] = extra
-    needed = ['system/bin/' + n for n in ('linker64', 'sh', 'toybox', 'toolbox', 'awk', *extras)]
-    needed += ['system/etc/ld.config.txt', 'test9-check.sh', 'system/bin/recovery']
+def recovery_tools(records, work, files, needed):
+    """Stage executables and their library closure from a verified recovery."""
+    script = ''
+    needed = list(needed)
     seen = set()
     while needed:
         name = needed.pop(0)
@@ -152,6 +143,22 @@ def recovery_files(boot, vendor_boot, stage, work, extras=(), early=True):
         if name != 'system/bin/recovery' and buf.startswith(b'\x7fELF'):
             section = ELFFile(io.BytesIO(buf)).get_section_by_name('.dynamic')
             needed.extend('system/lib64/' + t.needed for t in section.iter_tags('DT_NEEDED'))
+    return script
+
+
+def recovery_files(boot, vendor_boot, stage, work, extras=(), early=True):
+    """Use the original TEST9 executables and their actual library closure."""
+    data = vendor_boot.read_bytes()
+    require(sha(data) == VENDOR_SHA and sha(boot.read_bytes()) == BOOT_SHA, 'wrong boot pair')
+    records = REPACK['unpack'](data)[0]
+    files = {'boot_a.img': boot, 'vendor_boot_a.img': vendor_boot}
+    extra = work / 'boot-toolbox'
+    extra.write_bytes(ramdisk_toolbox(boot.read_bytes()))
+    extra.chmod(0o755)
+    files['boot-toolbox'] = extra
+    needed = ['system/bin/' + n for n in ('linker64', 'sh', 'toybox', 'toolbox', 'awk', *extras)]
+    needed += ['system/etc/ld.config.txt', 'test9-check.sh', 'system/bin/recovery']
+    script = SETUP + recovery_tools(records, work, files, needed)
     if early:
         manifest = json.loads((stage / 'stages.json').read_text())
         previous = records['lib/modules/modules.load'][1].decode('ascii').splitlines()

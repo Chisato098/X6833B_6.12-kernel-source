@@ -127,7 +127,8 @@ static int selinux_enforcing_boot __initdata;
 static int __init enforcing_setup(char *str)
 {
 	unsigned long enforcing;
-	if (!kstrtoul(str, 0, &enforcing))
+	if (!IS_ENABLED(CONFIG_SECURITY_SELINUX_X6833B_PERMISSIVE) &&
+	    !kstrtoul(str, 0, &enforcing))
 		selinux_enforcing_boot = enforcing ? 1 : 0;
 	return 1;
 }
@@ -7438,6 +7439,8 @@ static __init int selinux_init(void)
 
 	memset(&selinux_state, 0, sizeof(selinux_state));
 	enforcing_set(selinux_enforcing_boot);
+	if (IS_ENABLED(CONFIG_SECURITY_SELINUX_X6833B_PERMISSIVE))
+		pr_warn("SELinux: X6833B debug kernel: forced permissive mode\n");
 	selinux_avc_init();
 	mutex_init(&selinux_state.status_lock);
 	mutex_init(&selinux_state.policy_mutex);
