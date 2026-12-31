@@ -110,7 +110,10 @@ def build(args):
         if args.vcu == 'guest':
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
-    if args.drm:
+    if args.leds:
+        import led_lab
+        sources, providers, expected = led_lab.prepare(src)
+    elif args.drm:
         import drm_lab
         sources, providers, expected = drm_lab.prepare(src, out, args.drm)
     elif args.ports:
@@ -156,6 +159,8 @@ def build(args):
         cmd.append('X6833B_VCU=' + args.vcu)
     if args.drm:
         cmd.append('X6833B_DRM=' + args.drm)
+    if args.leds:
+        cmd.append('X6833B_LEDS=' + args.leds)
     if args.ports:
         cmd.append('X6833B_PORTS=' + args.ports)
     subprocess.run(cmd + ['modules'], env=env, check=True)
@@ -205,6 +210,9 @@ def build(args):
     if args.ports:
         report['ports'] = args.ports
         report['contract'] = ports.verify(bundle, out, args.ports)
+    if args.leds:
+        report['leds'] = args.leds
+        report['contract'] = led_lab.verify(bundle, out, args.leds)
     (out / 'build.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
@@ -217,6 +225,7 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
+    mode.add_argument('--leds', choices=('base', 'target'), help='build the MTK LED core for the X6833B PWM driver')
     mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
                       help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')
     mode.add_argument('--ports', choices=('fps-base', 'fps', 'fps-test', 'pnp', 'perf', 'perf-test',

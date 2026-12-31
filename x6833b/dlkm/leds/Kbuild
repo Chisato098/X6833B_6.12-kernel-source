@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+vendor := $(srctree)/kernel_device_modules-6.12
+obj-m := leds-mtk.o
+ccflags-y += -I$(vendor)/include -DCONFIG_LEDS_MT_BRIGHTNESS_HW_CHANGED=1
+ccflags-y += -DCONFIG_MTK_CMDQ_MBOX_EXT_MODULE=1
+ifeq ($(X6833B_LEDS),target)
+ccflags-y += -DX6833B_LCD_PWM=1
+else ifneq ($(X6833B_LEDS),base)
+$(error Select X6833B_LEDS=base or target)
+endif

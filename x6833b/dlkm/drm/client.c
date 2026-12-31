@@ -585,7 +585,31 @@ static void picture_color(int fd, uint32_t *prop)
 	CHECK(!ioctl(fd, 0xc0086483, mode));
 }
 
-static void picture(int fd)
+static void panel_led(int fd)
+{
+	uint32_t *param = guarded(288);
+
+	/* Boot PWM must survive early lifting of a thermal cap and accept
+	 * an initial OFF even if the DSI encoder appeared after LED probe.
+	 */
+	check_duty(1638);
+	edge(fd, 28);
+	check_duty(1638);
+	edge(fd, 27);
+	check_duty(1638);
+	edge(fd, 23);
+	edge(fd, 1);
+	set_brightness(0);
+	check_duty(0);
+	param[63] = 2100;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	check_duty(0);
+	set_brightness(1638);
+	check_duty(1638);
+	edge(fd, 29);
+}
+
+static void picture(int fd, int led_test)
 {
 	uint32_t *prop = guarded(128), *init = guarded(292), *param = guarded(288);
 	uint32_t *coef = guarded(60), *size = guarded(12), caps[] = {13, 1, 1};
@@ -713,10 +737,33 @@ static void picture(int fd)
 	param[63] = 1638;
 	CHECK(!ioctl(fd, 0xc1206472, param));
 	check_duty(1638);
+	if (led_test) {
+		edge(fd, 24);
+		check_duty(0);
+		CHECK(!ioctl(fd, 0xc1206472, param));
+		check_duty(0);
+		edge(fd, 25);
+		check_duty(1638);
+		param[63] = 2123;
+		CHECK(!ioctl(fd, 0xc1206472, param));
+		check_duty(2123);
+		edge(fd, 26);
+		check_duty(1638);
+		edge(fd, 27);
+		check_duty(2123);
+		set_brightness(0);
+		check_duty(0);
+		edge(fd, 23);
+		set_brightness(1638);
+		check_duty(1638);
+		/* Consume the forced update from the last wake before EVENTCTL(0). */
+		collect(fd, 1638);
+		edge(fd, 29);
+	}
 	picture_color(fd, prop);
 	CHECK(!ioctl(fd, 0xc0046473, &off) && !ioctl(fd, 0xc0046461, &off));
 	edge(fd, 18);
-	printf("PQ_PATH:bits=%d routes=21 hist=5\n", BITS);
+	printf("PQ_PATH:bits=%d routes=21 hist=%d\n", BITS, led_test ? 6 : 5);
 }
 
 int main(int argc, char **argv)
@@ -725,8 +772,18 @@ int main(int argc, char **argv)
 	int render;
 
 	CHECK(fd >= 0);
-	if (argc == 2 && !strcmp(argv[1], "picture")) {
-		picture(fd);
+	if (argc == 2 && !strcmp(argv[1], "disconnect")) {
+		edge(fd, 22);
+		CHECK(!close(fd));
+		return 0;
+	}
+	if (argc == 2 && !strcmp(argv[1], "panel-led")) {
+		panel_led(fd);
+		CHECK(!close(fd));
+		return 0;
+	}
+	if (argc == 2 && (!strcmp(argv[1], "picture") || !strcmp(argv[1], "picture-led"))) {
+		picture(fd, !strcmp(argv[1], "picture-led"));
 		CHECK(!close(fd));
 		return 0;
 	}

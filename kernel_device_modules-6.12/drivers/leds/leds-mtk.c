@@ -37,6 +37,45 @@ static BLOCKING_NOTIFIER_HEAD(mtk_leds_chain_head);
 
 struct mt_leds_desp_info *leds_info;
 
+#ifdef X6833B_LCD_PWM
+static_assert(offsetof(struct led_conf_info, led_type) == 0x1f8);
+static_assert(sizeof(struct led_conf_info) == 0x200);
+static void mt_leds_remove_brightness_hw_changed(struct led_conf_info *led_conf);
+
+/* The X6833B DT has one lcd-backlight. Its PWM is requested after DT parsing
+ * and can defer. Never publish the descriptor until the class device exists.
+ */
+static void x6833b_detach_led(void *data)
+{
+	struct mt_led_data *led = data;
+
+	guard(mutex)(&leds_mutex);
+	guard(mutex)(&led->led_access);
+	if (leds_info->lens && leds_info->leds[0] == &led->desp) {
+		leds_info->leds[0] = NULL;
+		leds_info->lens = 0;
+	}
+	if (led->conf.brightness_hw_changed_kn) {
+		mt_leds_remove_brightness_hw_changed(&led->conf);
+		led->conf.brightness_hw_changed_kn = NULL;
+	}
+}
+
+static void x6833b_hw_changed(struct mt_led_data *led, int level)
+{
+	lockdep_assert_held(&led->led_access);
+	led->conf.brightness_hw_changed = level;
+	if (led->conf.brightness_hw_changed_kn)
+		sysfs_notify_dirent(led->conf.brightness_hw_changed_kn);
+}
+
+static void x6833b_refresh_connector(struct mt_led_data *led)
+{
+	led->mtk_conn_id_get(led, led->desp.index);
+	led->desp.connector_id = led->conf.connector_id;
+}
+#endif
+
 int mtk_leds_register_notifier(struct notifier_block *nb)
 {
 	return blocking_notifier_chain_register(&mtk_leds_chain_head, nb);
@@ -58,6 +97,18 @@ EXPORT_SYMBOL_GPL(mt_leds_call_notifier);
 static int get_desp_index(int id)
 {
 	int i = 0;
+
+#ifdef X6833B_LCD_PWM
+	lockdep_assert_held(&leds_mutex);
+	if (id <= 0 || !leds_info || !leds_info->lens)
+		return -1;
+	if (leds_info->leds[0]->connector_id != id) {
+		struct mt_led_data *led = container_of(leds_info->leds[0],
+						       struct mt_led_data, desp);
+
+		x6833b_refresh_connector(led);
+	}
+#endif
 	if (IS_ERR_OR_NULL(leds_info)) {
 		pr_info("Get a null pointer exception of leds_info!!!");
 		return -1;
@@ -119,6 +170,12 @@ static ssize_t logic_max_brightness_store(struct device *dev,
 	ret = kstrtoul(buf, 10, &state);
 	if (ret)
 		goto unlock;
+#ifdef X6833B_LCD_PWM
+	if (!state || state > INT_MAX / (led_conf->max_hw_brightness + 1)) {
+		ret = -ERANGE;
+		goto unlock;
+	}
+#endif
 	led_conf->logic_max_brightness = state;
 	led_conf->cdev.max_brightness = state;
 	ret = size;
@@ -244,6 +301,9 @@ void mt_leds_notify_brightness_hw_changed(int conn_id,
 	struct mt_led_data *led_dat;
 	int index;
 
+#ifdef X6833B_LCD_PWM
+	guard(mutex)(&leds_mutex);
+#endif
 	index = get_desp_index(conn_id);
 	if (index < 0) {
 		pr_notice("can not find leds by led_desp connector id %d", conn_id);
@@ -252,11 +312,16 @@ void mt_leds_notify_brightness_hw_changed(int conn_id,
 	led_dat = container_of(leds_info->leds[index],
 		struct mt_led_data, desp);
 
+#ifdef X6833B_LCD_PWM
+	guard(mutex)(&led_dat->led_access);
+	x6833b_hw_changed(led_dat, brightness);
+#else
 	if (WARN_ON(!led_dat->conf.brightness_hw_changed_kn))
 		return;
 
 	led_dat->conf.brightness_hw_changed = brightness;
 	sysfs_notify_dirent(led_dat->conf.brightness_hw_changed_kn);
+#endif
 }
 EXPORT_SYMBOL_GPL(mt_leds_notify_brightness_hw_changed);
 #else
@@ -386,13 +451,18 @@ static int mtk_set_hw_brightness(struct mt_led_data *led_dat, int brightness,
 		if (brightness != led_dat->hw_brightness &&
 		   (params_flag & (1 << SET_BACKLIGHT_LEVEL))) {
 			led_dat->hw_brightness = brightness;
-#ifdef CONFIG_LEDS_MT_BRIGHTNESS_HW_CHANGED
+#ifdef X6833B_LCD_PWM
+			x6833b_hw_changed(led_dat, brightness);
+#elif defined(CONFIG_LEDS_MT_BRIGHTNESS_HW_CHANGED)
 			mt_leds_notify_brightness_hw_changed(led_dat->conf.connector_id, brightness);
 #endif
 		}
 	} else {
 		pr_debug("set hw brightness: %d -> %d, params: %d, params_flag: %d failed!",
 			led_dat->hw_brightness, brightness, params, params_flag);
+#ifdef X6833B_LCD_PWM
+		return ret;
+#endif
 	}
 
 	return 0;
@@ -404,6 +474,9 @@ int mtk_leds_brightness_set(int connector_id, int level,
 	struct mt_led_data *led_dat;
 	int index;
 
+#ifdef X6833B_LCD_PWM
+	guard(mutex)(&leds_mutex);
+#endif
 	if (level < 0) {
 		pr_info("connector_id %d set invalid brightness %d", connector_id, level);
 		return -EINVAL;
@@ -420,7 +493,16 @@ int mtk_leds_brightness_set(int connector_id, int level,
 	if (!led_dat->conf.aal_enable) {
 		//pr_debug("aal not enable, set %s %d return", name, level);
 	} else {
+#ifdef X6833B_LCD_PWM
+		int ret = mtk_set_hw_brightness(led_dat, level, params, params_flag);
+
+		if (ret) {
+			mutex_unlock(&led_dat->led_access);
+			return ret;
+		}
+#else
 		mtk_set_hw_brightness(led_dat, level, params, params_flag);
+#endif
 		led_dat->last_hw_brightness = level;
 	}
 	mutex_unlock(&led_dat->led_access);
@@ -439,6 +521,42 @@ static int mtk_set_brightness(struct led_classdev *led_cdev,
 	struct mt_led_data *led_dat =
 		container_of(led_conf, struct mt_led_data, conf);
 
+#ifdef X6833B_LCD_PWM
+	int ret = 0;
+
+	if (led_cdev->flags & LED_UNREGISTERING) {
+		guard(mutex)(&led_dat->led_access);
+
+		return mtk_set_hw_brightness(led_dat, 0, 0, BIT(SET_BACKLIGHT_LEVEL));
+	}
+	/* An early probe may see no DSI encoder yet. Refresh both caches on
+	 * wake, before notifying AAL, and never hold either lock over callbacks.
+	 */
+	if (led_conf->connector_id <= 0 || led_dat->last_brightness <= 0) {
+		guard(mutex)(&leds_mutex);
+
+		x6833b_refresh_connector(led_dat);
+	}
+	trans_level = brightness_maptolevel(led_conf, brightness);
+	led_debug_log(led_dat, brightness, trans_level);
+	/* Suspend passes LED_OFF but deliberately retains cdev.brightness for
+	 * resume. The shutdown event carries an unambiguous zero to both PQ engines.
+	 */
+	call_notifier(!brightness && led_cdev->brightness ? LED_STATUS_SHUTDOWN :
+		      LED_BRIGHTNESS_CHANGED, led_conf);
+	guard(mutex)(&led_dat->led_access);
+	/* After panel wake the first histogram can arrive later than the HAL.
+	 * Honor a nonzero request immediately if PWM is still off. Subsequent
+	 * PQ frames continue to apply their computed levels and thermal limit.
+	 */
+	if (!led_conf->aal_enable || !brightness || !led_dat->hw_brightness) {
+		ret = mtk_set_hw_brightness(led_dat, trans_level, 0, BIT(SET_BACKLIGHT_LEVEL));
+		if (!ret)
+			led_dat->last_hw_brightness = trans_level;
+	}
+	led_dat->last_brightness = ret ? -1 : (int)brightness;
+	return ret;
+#else
 	if (led_conf->connector_id <= 0) {
 		struct mt_led_data *led_dat =
 			container_of(led_conf, struct mt_led_data, conf);
@@ -463,7 +581,7 @@ static int mtk_set_brightness(struct led_classdev *led_cdev,
 	mutex_unlock(&led_dat->led_access);
 
 	return 0;
-
+#endif
 }
 
 
@@ -479,6 +597,10 @@ int set_max_brightness(struct mt_led_data *led_dat, int percent, bool enable)
 		return -1;
 	}
 
+#ifdef X6833B_LCD_PWM
+	guard(mutex)(&led_dat->led_access);
+	percent = clamp(percent, 0, 100);
+#endif
 	max_l = led_dat->conf.max_hw_brightness;
 	limit_l = (percent * max_l) / 100;
 	pr_info("before: name: %s, percent : %d, limit_l : %d, enable: %d",
@@ -506,6 +628,9 @@ int setMaxBrightness(int connector_id, int percent, bool enable)
 	int i = 0, index = -1;
 	bool bSetall = false;
 
+#ifdef X6833B_LCD_PWM
+	guard(mutex)(&leds_mutex);
+#endif
 	if (percent < 0) {
 		pr_info("connector_id %d set invalid percent %d", connector_id, percent);
 		return -EINVAL;
@@ -545,7 +670,9 @@ int mt_leds_parse_dt(struct mt_led_data *mdev, struct fwnode_handle *fwnode)
 {
 	int ret = 0;
 	const char *state;
+#ifndef X6833B_LCD_PWM
 	struct mt_leds_desp_info *nleds_info;
+#endif
 
 	ret = fwnode_property_read_string(fwnode, "label", &(mdev->conf.cdev.name));
 	if (ret) {
@@ -608,6 +735,14 @@ int mt_leds_parse_dt(struct mt_led_data *mdev, struct fwnode_handle *fwnode)
 	strscpy(mdev->desp.name, mdev->conf.cdev.name,
 		sizeof(mdev->desp.name));
 	mdev->conf.led_type = LED_TYPE_FILE;
+#ifdef X6833B_LCD_PWM
+	if (strcmp(mdev->conf.cdev.name, "lcd-backlight") || mdev->conf.max_hw_brightness != 4095 ||
+	    mdev->conf.cdev.max_brightness != 4095)
+		return -EINVAL;
+	mdev->desp.index = 0;
+	mdev->conf.connector_id = -1;
+	mdev->last_brightness = -1;
+#else
 	mdev->desp.index = leds_info->lens;
 
 	mdev->conf.connector_id = -1;
@@ -621,6 +756,7 @@ int mt_leds_parse_dt(struct mt_led_data *mdev, struct fwnode_handle *fwnode)
 	leds_info = nleds_info;
 	leds_info->leds[leds_info->lens] = &mdev->desp;
 	leds_info->lens++;
+#endif
 	mdev->conf.aal_enable = 0;
 	mutex_init(&mdev->led_access);
 
@@ -695,6 +831,24 @@ int mt_leds_classdev_register(struct device *parent,
 	if (ret < 0 || ret >= (4096 - strlen(led_dat->debug.buffer)))
 		pr_info("print log init error!");
 
+#ifdef X6833B_LCD_PWM
+	ret = devm_add_action_or_reset(parent, x6833b_detach_led, led_dat);
+	if (ret)
+		return ret;
+	guard(mutex)(&leds_mutex);
+	if (leds_info->lens)
+		return -EBUSY;
+	guard(mutex)(&led_dat->led_access);
+	leds_info->leds[0] = &led_dat->desp;
+	leds_info->lens = 1;
+	/* No HAL write has occurred. In particular the first zero is real. */
+	if (led_dat->last_brightness >= 0)
+		return 0;
+	led_dat->last_hw_brightness = brightness_maptolevel(&led_dat->conf,
+							   led_dat->conf.cdev.brightness);
+	return mtk_set_hw_brightness(led_dat, led_dat->last_hw_brightness, 0,
+				     BIT(SET_BACKLIGHT_LEVEL));
+#else
 	led_dat->last_brightness = 0;
 	if(led_dat->conf.mode != MT_LED_MODE_CUST_LCM){
 		mtk_set_hw_brightness(led_dat,
@@ -705,15 +859,22 @@ int mt_leds_classdev_register(struct device *parent,
 	pr_info("%s devm_led_classdev_register end! ", led_dat->conf.cdev.name);
 
 	return ret;
+#endif
 }
 EXPORT_SYMBOL_GPL(mt_leds_classdev_register);
 
 void mt_leds_classdev_unregister(struct device *parent,
 				     struct mt_led_data *led_dat)
 {
+#ifdef X6833B_LCD_PWM
+	devm_remove_action(parent, x6833b_detach_led, led_dat);
+	x6833b_detach_led(led_dat);
+	devm_led_classdev_unregister(parent, &led_dat->conf.cdev);
+#else
 	devm_led_classdev_unregister(parent, &(led_dat->conf.cdev));
 	if (led_dat->conf.flags & LED_MT_BRIGHTNESS_HW_CHANGED)
 		mt_leds_remove_brightness_hw_changed(&(led_dat->conf));
+#endif
 
 	pr_info("%s devm_led_classdev_unregister ok! ", led_dat->conf.cdev.name);
 
@@ -726,7 +887,11 @@ static int __init mtk_leds_init(void)
 
 	pr_info("init begain +++");
 
+#ifdef X6833B_LCD_PWM
+	leds_info = kzalloc(struct_size(leds_info, leds, 1), GFP_KERNEL);
+#else
 	leds_info = kzalloc(sizeof(struct mt_leds_desp_info), GFP_KERNEL);
+#endif
 
 	if (!leds_info) {
 		ret = -ENOMEM;

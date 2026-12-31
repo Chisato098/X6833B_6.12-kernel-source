@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* QEMU only. The real PQ engines target private arrays, never physical MMIO. */
 #include <linux/module.h>
+#include <linux/leds-mtk.h>
 #include <drm/drm_device.h>
 #include <drm/drm_encoder.h>
 #include "mtk_drm_drv.h"
@@ -44,6 +45,7 @@ static u32 sram[2][2][1024];
 static unsigned int packets, completions, wait_eof, sram_loads, updates;
 static int error;
 static bool fail_flush, fail_upload;
+static struct led_classdev *backlight;
 
 #define REG(engine, off) regs[engine][(off) / 4]
 #define EVENT_ID 123
@@ -194,6 +196,17 @@ static int connector_info(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt,
 
 static const struct mtk_ddp_comp_funcs output = { .io_cmd = connector_info };
 
+static int observe_led(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct led_conf_info *info = data;
+
+	if (info && !strcmp(info->cdev.name, "lcd-backlight"))
+		backlight = &info->cdev;
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block observer = { .notifier_call = observe_led };
+
 int replay_pq_start(struct drm_device *dev)
 {
 	static const int ids[] = {
@@ -263,8 +276,12 @@ int replay_pq_start(struct drm_device *dev)
 	if (ret)
 		goto free_gamma;
 	ret = replay_aal(path[AAL], dev);
-	if (!ret)
-		return 0;
+	if (!ret) {
+		ret = mtk_leds_register_notifier(&observer);
+		if (!ret)
+			return 0;
+		replay_aal(path[AAL], NULL);
+	}
 	replay_ccorr(path[CCORR], NULL);
 free_gamma:
 	replay_gamma(path[GAMMA], NULL);
@@ -275,6 +292,8 @@ free_gamma:
 
 void replay_pq_stop(void)
 {
+	mtk_leds_unregister_notifier(&observer);
+	backlight = NULL;
 	replay_aal(path[AAL], NULL);
 	replay_ccorr(path[CCORR], NULL);
 	replay_gamma(path[GAMMA], NULL);
@@ -402,6 +421,35 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 		if (fail_upload || gamma_state.table_out_sel != 1 || !atomic_read(&pq.cfg_done))
 			return -EPROTO;
 		return check_lut(13);
+	case 22:
+		dsi.conn.base.id = 0;
+		backlight = NULL;
+		break;
+	case 23:
+		dsi.conn.base.id = CONNECTOR_ID;
+		break;
+	case 24:
+		/* LED core passes zero without changing the saved user brightness. */
+		if (!backlight || backlight->brightness != 1638)
+			return -ENODEV;
+		backlight->flags |= LED_SUSPENDED;
+		return backlight->brightness_set_blocking(backlight, LED_OFF);
+	case 25:
+		if (!backlight || backlight->brightness != 1638 ||
+		    atomic_read(&light.backlight_notified))
+			return -EPROTO;
+		dsi.conn.base.id = CONNECTOR_ID + 8;
+		backlight->flags &= ~LED_SUSPENDED;
+		return backlight->brightness_set_blocking(backlight, backlight->brightness);
+	case 26:
+		return setMaxBrightness(dsi.conn.base.id, 40, true);
+	case 27:
+		return setMaxBrightness(-1, 100, false);
+	case 28:
+		return setMaxBrightness(-1, 50, true);
+	case 29:
+		backlight = NULL;
+		break;
 	default:
 		return -EINVAL;
 	}
