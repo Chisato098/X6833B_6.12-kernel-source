@@ -2764,8 +2764,27 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 	if (pixel_blend_mode == DRM_MODE_BLEND_PREMULTI)
 		modifier |= MTK_FMT_PREMULTIPLIED;
 
-	con = ovl_fmt_convert(ovl, fmt, modifier,
-			pending->prop_val[PLANE_PROP_COMPRESS]);
+#ifdef X6833B_DRM_LEGACY
+	if ((pending->modifier & X6833B_OVL_LEGACY) && priv->data->mmsys_id == MMSYS_MT6789) {
+		/* Stock sets AEN independently of plane alpha and encodes
+		 * premultiplication in the FB. Its pitch has no CONST_BLD bit.
+		 */
+		alpha_con = !(pending->modifier & X6833B_OVL_NO_AEN);
+		if (alpha == U8_MAX && (fmt == DRM_FORMAT_RGBX8888 || fmt == DRM_FORMAT_BGRX8888 ||
+					fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_XBGR8888))
+			alpha_con = 0;
+		modifier = pending->modifier & MTK_FMT_PREMULTIPLIED;
+		pixel_blend_mode = modifier ? DRM_MODE_BLEND_PREMULTI : DRM_MODE_BLEND_COVERAGE;
+		con = ovl_fmt_convert(ovl, fmt, modifier, pending->prop_val[PLANE_PROP_COMPRESS]);
+		/* MT6789 5.10 and 6.12 swap different bytes on these four
+		 * premultiplied formats. Keep the stock channel order here.
+		 */
+		if (modifier && (fmt == DRM_FORMAT_RGBA8888 || fmt == DRM_FORMAT_RGBX8888 ||
+				 fmt == DRM_FORMAT_ARGB8888 || fmt == DRM_FORMAT_XRGB8888))
+			con ^= OVL_CON_BYTE_SWAP | OVL_CON_RGB_SWAP;
+	} else
+#endif
+		con = ovl_fmt_convert(ovl, fmt, modifier, pending->prop_val[PLANE_PROP_COMPRESS]);
 	con |= (alpha_con << 8) | alpha;
 
 	if (fmt == DRM_FORMAT_UYVY || fmt == DRM_FORMAT_YUYV) {

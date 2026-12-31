@@ -178,6 +178,73 @@ static struct mtk_drm_property mtk_plane_property[PLANE_PROP_MAX] = {
 	{DRM_MODE_PROP_ATOMIC, "MODE", 0, UINT_MAX, 0},
 };
 
+#ifdef X6833B_DRM_LEGACY
+#define X6833B_AEN "PLANE_PROP_ALPHA_CON"
+#define X6833B_ALPHA "PLANE_PROP_PLANE_ALPHA"
+
+static_assert(sizeof(struct mtk_plane_state) == 616);
+static_assert(offsetof(struct mtk_plane_state, mml_cfg) == 608);
+
+/* The 5.10 property IDs are shared by all planes on this device. Look them
+ * up during bind only; never keep a pointer across DRM device lifetimes.
+ */
+static int x6833b_attach_alpha(struct drm_plane *plane, const char *name, u32 max)
+{
+	struct drm_device *dev = plane->dev;
+	struct drm_property *prop;
+
+	list_for_each_entry(prop, &dev->mode_config.property_list, head) {
+		if (!strcmp(prop->name, name)) {
+			drm_object_attach_property(&plane->base, prop, max);
+			return 0;
+		}
+	}
+	prop = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC, name, 0, max);
+	if (!prop)
+		return -ENOMEM;
+	drm_object_attach_property(&plane->base, prop, max);
+	return 0;
+}
+
+/* Linux 6.12 defaults a NULL modifier list to LINEAR. HiOS uses vendor
+ * 0x0a, now assigned to Amlogic. Do not advertise it in IN_FORMATS. Accept
+ * only the three actual encodings, then check the plane ABI in atomic_check.
+ */
+static bool x6833b_format_supported(struct drm_plane *plane, u32 format, u64 modifier)
+{
+	struct mtk_drm_private *priv = plane->dev->dev_private;
+
+	if (modifier == DRM_FORMAT_MOD_LINEAR)
+		return true;
+	return priv->data->mmsys_id == MMSYS_MT6789 &&
+		(modifier == (X6833B_FMT_TAG | MTK_FMT_PREMULTIPLIED) ||
+		 modifier == (X6833B_FMT_TAG | MTK_FMT_SECURE) ||
+		 modifier == (X6833B_FMT_TAG | MTK_FMT_SECURE | MTK_FMT_PREMULTIPLIED));
+}
+
+static int x6833b_check_blend(struct drm_plane *plane, struct drm_plane_state *base)
+{
+	struct mtk_plane_state *state = to_mtk_plane_state(base);
+	struct drm_framebuffer *fb = base->fb;
+	u64 *modifier = &state->pending.modifier;
+
+	/* Preserve legacy values on partial updates. A native alpha/blend
+	 * change or a disable hands the plane back to the standard DRM ABI.
+	 */
+	if (!fb || (!(*modifier & X6833B_OVL_UPDATED) &&
+		    (fb != plane->state->fb || base->alpha != plane->state->alpha ||
+		     base->pixel_blend_mode != plane->state->pixel_blend_mode)))
+		*modifier &= ~(X6833B_OVL_LEGACY | X6833B_OVL_NO_AEN);
+	if (!fb || !fb->modifier)
+		return 0;
+	if (!(*modifier & X6833B_OVL_LEGACY))
+		return -EINVAL;
+	if (fb->modifier & MTK_FMT_SECURE && !mtk_drm_fb_is_secure(fb))
+		return -EINVAL;
+	return 0;
+}
+#endif
+
 static void mtk_plane_reset(struct drm_plane *plane)
 {
 	struct mtk_plane_state *state;
@@ -254,6 +321,9 @@ mtk_plane_duplicate_state(struct drm_plane *plane)
 	}
 
 	state->pending = old_state->pending;
+#ifdef X6833B_DRM_LEGACY
+	state->pending.modifier &= ~X6833B_OVL_UPDATED;
+#endif
 	state->comp_state = old_state->comp_state;
 	state->crtc = old_state->crtc;
 
@@ -325,9 +395,25 @@ static int mtk_plane_atomic_set_property(struct drm_plane *plane,
 		}
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	if (!strcmp(property->name, X6833B_ALPHA)) {
+		state->alpha = val * 0x101;
+	} else if (!strcmp(property->name, X6833B_AEN)) {
+		if (val)
+			plane_state->pending.modifier &= ~X6833B_OVL_NO_AEN;
+		else
+			plane_state->pending.modifier |= X6833B_OVL_NO_AEN;
+	} else {
+		return -EINVAL;
+	}
+	plane_state->pending.modifier |= X6833B_OVL_LEGACY | X6833B_OVL_UPDATED;
+	return 0;
+#else
+
 	DDPPR_ERR("%s:%d fail to set property:%s %d\n", property->name,
 		  (unsigned int)val, __func__, __LINE__);
 	return -EINVAL;
+#endif
 }
 
 static int mtk_plane_atomic_get_property(struct drm_plane *plane,
@@ -353,6 +439,16 @@ static int mtk_plane_atomic_get_property(struct drm_plane *plane,
 		}
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	if (!strcmp(property->name, X6833B_ALPHA)) {
+		*val = state->alpha >> 8;
+		return 0;
+	}
+	if (!strcmp(property->name, X6833B_AEN)) {
+		*val = !(plane_state->pending.modifier & X6833B_OVL_NO_AEN);
+		return 0;
+	}
+#endif
 	DDPPR_ERR("%s:%d fail to get property:%s %p\n", __func__, __LINE__,
 			property->name, val);
 
@@ -368,6 +464,9 @@ static const struct drm_plane_funcs mtk_plane_funcs = {
 	.atomic_destroy_state = mtk_drm_plane_destroy_state,
 	.atomic_set_property = mtk_plane_atomic_set_property,
 	.atomic_get_property = mtk_plane_atomic_get_property,
+#ifdef X6833B_DRM_LEGACY
+	.format_mod_supported = x6833b_format_supported,
+#endif
 };
 
 static int mtk_plane_atomic_check(struct drm_plane *plane,
@@ -380,6 +479,10 @@ static int mtk_plane_atomic_check(struct drm_plane *plane,
 	struct mtk_drm_private *private = plane->dev->dev_private;
 	struct mtk_drm_crtc *mtk_crtc;
 
+#ifdef X6833B_DRM_LEGACY
+	if (x6833b_check_blend(plane, new_plane_state))
+		return -EINVAL;
+#endif
 	if (!fb)
 		return 0;
 
@@ -574,6 +677,12 @@ static void mtk_plane_atomic_update(struct drm_plane *plane,
 		dst_h = src_h;
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	mtk_plane_state->pending.modifier &= X6833B_OVL_LEGACY | X6833B_OVL_NO_AEN;
+	mtk_plane_state->pending.modifier |= fb->modifier;
+#else
+	mtk_plane_state->pending.modifier = fb->modifier;
+#endif
 	mtk_plane_state->pending.mml_mode = mtk_plane_state->mml_mode;
 	if (mtk_plane_state->mml_mode > MML_MODE_UNKNOWN)
 		mtk_plane_state->pending.mml_cfg = mtk_plane_state->mml_cfg;
@@ -596,7 +705,6 @@ static void mtk_plane_atomic_update(struct drm_plane *plane,
 		mtk_plane_state->pending.pitch = pitch;
 		mtk_plane_state->pending.format = fb->format->format;
 		mtk_plane_state->pending.addr = (dma_addr_t)(mtk_crtc->mml_ir_sram.data.paddr);
-		mtk_plane_state->pending.modifier = fb->modifier;
 		mtk_plane_state->pending.size = pitch  * height;
 		mtk_plane_state->pending.src_x = crtc_state->mml_src_roi[0].x;
 		mtk_plane_state->pending.src_y = crtc_state->mml_src_roi[0].y;
@@ -622,7 +730,6 @@ static void mtk_plane_atomic_update(struct drm_plane *plane,
 		mtk_plane_state->pending.pitch = pitch;
 		mtk_plane_state->pending.format = fb->format->format;
 		mtk_plane_state->pending.addr = 0;
-		mtk_plane_state->pending.modifier = fb->modifier;
 		mtk_plane_state->pending.size = pitch  * height;
 		mtk_plane_state->pending.src_x = 0;
 		mtk_plane_state->pending.src_y = 0;
@@ -638,7 +745,6 @@ static void mtk_plane_atomic_update(struct drm_plane *plane,
 		mtk_plane_state->pending.enable = plane_visible;
 		mtk_plane_state->pending.pitch = fb->pitches[0];
 		mtk_plane_state->pending.format = fb->format->format;
-		mtk_plane_state->pending.modifier = fb->modifier;
 		if (mtk_plane_state->prop_val[PLANE_PROP_MODE] == MTK_PLANE_REPLACE_LAYER)
 			mtk_plane_state->pending.addr = mtk_crtc->lk_dma_addr;
 		else if (mtk_plane_state->prop_val[PLANE_PROP_MODE] == MTK_PLANE_REPLACE_LAYER_2)
@@ -947,5 +1053,13 @@ int mtk_plane_init(struct drm_device *dev, struct mtk_drm_plane *plane,
 
 	mtk_plane_attach_property(plane);
 
+#ifdef X6833B_DRM_LEGACY
+	if (((struct mtk_drm_private *)dev->dev_private)->data->mmsys_id == MMSYS_MT6789) {
+		err = x6833b_attach_alpha(&plane->base, X6833B_AEN, 1);
+		if (err)
+			return err;
+		return x6833b_attach_alpha(&plane->base, X6833B_ALPHA, U8_MAX);
+	}
+#endif
 	return 0;
 }

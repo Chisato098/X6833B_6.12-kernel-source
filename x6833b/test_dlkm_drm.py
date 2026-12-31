@@ -102,11 +102,28 @@ class DrmTest(unittest.TestCase):
         good = btf + '  /sys/kernel/btf/x6833b_hrt_test\nKMS_STOP:buffers=0\nKMS_UNLOADED\n'
         for bits in (32, 64):
             good += f'KMS_BASELINE:bits={bits} linear=ok legacy_alpha=missing premult=EINVAL\n'
-        drm_guest.validate_kms(good, btf)
+        drm_guest.validate_kms(good, btf, baseline=True)
+        with self.assertRaises(ValueError):
+            drm_guest.validate_kms(good, btf)
         for old, new in [('bits=32', 'bits=64'), ('EINVAL', 'ok'), ('buffers=0', 'buffers=1'),
                          ('KMS_UNLOADED', ''), (btf, 'b' * 64), ('linear=ok', 'linear=EINVAL')]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                drm_guest.validate_kms(good.replace(old, new, 1), btf)
+                drm_guest.validate_kms(good.replace(old, new, 1), btf, baseline=True)
+
+    def test_kms_requires_full_alpha_and_native_checks_for_both_abis(self):
+        btf = 'e' * 64
+        good = btf + '  /sys/kernel/btf/x6833b_hrt_test\nKMS_STOP:buffers=0\nKMS_UNLOADED\n'
+        for bits in (32, 64):
+            good += (f'KMS_REJECT:bits={bits} ranges=2 modifiers=5 protected=2\n'
+                     f'KMS_FADE:bits={bits} levels=256 readbacks=16 layers=2 retained=1\n'
+                     f'KMS_COLORS:bits={bits} formats=9 dim=1 native=1\n')
+        drm_guest.validate_kms(good, btf)
+        for key in ('bits=32', 'bits=64', 'levels=256', 'modifiers=5', 'protected=2', 'ranges=2',
+                    'retained=1', 'readbacks=16', 'native=1', 'formats=9', 'dim=1', 'buffers=0', btf):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                drm_guest.validate_kms(good.replace(key, 'wrong', 1), btf)
+        with self.assertRaises(ValueError):
+            drm_guest.validate_kms(good, btf, baseline=True)
 
     def test_image_replaces_only_board_driver_and_its_checksum(self):
         key, sums = drm_image.MODULE, drm_image.SUMS

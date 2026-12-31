@@ -101,12 +101,17 @@ def validate_picture(text, btf, led_btf=None):
     return len(expected)
 
 
-def validate_kms(text, btf):
-    require(re.findall('^KMS_BASELINE:bits=(32|64) linear=ok legacy_alpha=missing premult=EINVAL$', text, re.M)
-            == ['32', '64'] and re.findall(r'KMS_STOP:buffers=(\d+)', text) == ['0'] and
+def validate_kms(text, btf, baseline=False):
+    cases = [('BASELINE', 'linear=ok legacy_alpha=missing premult=EINVAL')] if baseline else [
+        ('REJECT', 'ranges=2 modifiers=5 protected=2'),
+        ('FADE', 'levels=256 readbacks=16 layers=2 retained=1'),
+        ('COLORS', 'formats=9 dim=1 native=1')]
+    expected = [f'KMS_{case}:bits={bits} {detail}' for bits in (32, 64) for case, detail in cases]
+    require(re.findall(r'^KMS_\w+:bits=.*$', text, re.M) == expected and
+            re.findall(r'KMS_STOP:buffers=(\d+)', text) == ['0'] and
             text.count('KMS_UNLOADED') == 1 and btf + '  /sys/kernel/btf/x6833b_hrt_test\n' in text and
             not re.search('DRM_FAIL|X6833B-LAB-FAIL|Unknown symbol|disagrees about version|invalid module format|'
-                          'module verification failed', text, re.I), 'KMS baseline mismatch')
+                          'module verification failed', text, re.I), 'KMS replay mismatch')
 
 
 def code(path):
@@ -170,9 +175,10 @@ def replay_files(stage, peer):
 
 
 def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None, leds=None,
-            modeset=False):
+            modeset=False, baseline=False):
     require(not picture or replay, 'the picture test needs the MT6789 replay and its providers')
     require(not modeset or (replay and not picture), 'the KMS replay needs its own virtual display')
+    require(not baseline or modeset, 'the pre-fix control needs the KMS replay')
     require(not leds or picture, 'the LED test requires a picture replay')
     led_btf = None
     board, virtual = (json.loads((root / 'build.json').read_text()) for root in (target, peer))
@@ -213,8 +219,9 @@ test ! -e /sys/class/drm/card0
 echo HRT_UNLOADED
 '''
         if modeset:
+            args = '/client$bits baseline' if baseline else '/client$bits'
             script = script.replace(REPLAY + '\n', REPLAY + ' modeset=1\n').replace(
-                '/client$bits replay', '/client$bits').replace('HRT_UNLOADED', 'KMS_UNLOADED')
+                '/client$bits replay', args).replace('HRT_UNLOADED', 'KMS_UNLOADED')
         if picture:
             script = script.replace(REPLAY + '\n', REPLAY + ' picture=1\n').replace(
                 'for bits in', '''insmod /lib/modules/pwm-mtk-disp.ko
@@ -277,8 +284,11 @@ echo DRM_UNLOADED
         text = guest.run(pair / 'Image', dtb, busybox, script, files, log,
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     if modeset:
-        validate_kms(text, virtual['split_btf'][REPLAY])
-        print('KMS baseline: both ABIs accept linear and reject the V898 modifier')
+        validate_kms(text, virtual['split_btf'][REPLAY], baseline)
+        if baseline:
+            print('KMS baseline: both ABIs accept linear and reject the V898 modifier')
+        else:
+            print('KMS: ARM32/64 atomic, 256 levels, nine formats, dim, native blend and negative controls')
     elif picture:
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)
         print(f'PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, {count} measured virtual PWM states')
@@ -297,5 +307,6 @@ if __name__ == '__main__':
     parser.add_argument('--replay', type=Path, metavar='STAGE', help='use the HRT fixture with TEST9 providers')
     parser.add_argument('--picture', type=Path, metavar='DTB', help='replay MT6789 PQ with the merged LED node')
     parser.add_argument('--modeset', action='store_true', help='run real DRM atomic operations against a RAM OVL')
+    parser.add_argument('--baseline', action='store_true', help='expect a TEST12 KMS build and rejected HWC frames')
     parser.add_argument('--leds', type=Path, help='exercise the X6833B LED provider, suspend and rebind')
     execute(**vars(parser.parse_args()))

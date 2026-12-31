@@ -103,6 +103,17 @@ enum MTK_FMT_MODIFIER {
 	MTK_FMT_SECURE = 2,
 };
 
+#ifdef X6833B_DRM_LEGACY
+/* HiOS encodes a blend flag and a protected-buffer flag in ADDFB2. */
+#define X6833B_FMT_TAG (0x0aULL << 56)
+/* Private flags in pending.modifier only. The atomic core accepts no FB
+ * with these bits. Keep the original FB, the BSP state and its copies intact.
+ */
+#define X6833B_OVL_LEGACY BIT_ULL(55)
+#define X6833B_OVL_NO_AEN BIT_ULL(54)
+#define X6833B_OVL_UPDATED BIT_ULL(53)
+#endif
+
 enum MTK_PLANE_PROP {
 	PLANE_PROP_NEXT_BUFF_IDX,	/* 0 */
 	PLANE_PROP_LYE_BLOB_IDX,

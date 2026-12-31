@@ -8,6 +8,8 @@
 #define BITS ((int)sizeof(void *) * 8)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PREMULT 0x0a00000000000001ULL
+#define ENABLE "PLANE_PROP_ALPHA_CON"
+#define ALPHA "PLANE_PROP_PLANE_ALPHA"
 #define CONSTANT (1U << 28)
 #define AEN (1U << 8)
 #define WIDTH 1080
@@ -69,6 +71,44 @@ static uint32_t property(const struct object *o, const char *name)
 	return o->prop[i];
 }
 
+static uint64_t get(const struct object *o, const char *name)
+{
+	int i = find(o, name);
+
+	CHECK(i >= 0);
+	return o->value[i];
+}
+
+static void check_range(const struct object *o, const char *name, uint32_t max)
+{
+	uint64_t values[2];
+	struct drm_mode_get_property p = {
+		.prop_id = property(o, name), .count_values = 2, .values_ptr = PTR(values),
+	};
+
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p));
+	CHECK(p.flags == (DRM_MODE_PROP_ATOMIC | DRM_MODE_PROP_RANGE));
+	CHECK(p.count_values == 2 && !values[0] && values[1] == max);
+	CHECK(get(o, name) == max);
+}
+
+static void check_formats(const struct object *o)
+{
+	uint64_t bytes[128];
+	struct drm_mode_get_blob blob = { .blob_id = get(o, "IN_FORMATS") };
+	struct drm_format_modifier_blob *info = (void *)bytes;
+	struct drm_format_modifier *mod;
+
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPROPBLOB, &blob));
+	CHECK(blob.length <= sizeof(bytes) && blob.length >= sizeof(*info) + sizeof(*mod));
+	blob.data = PTR(bytes);
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPROPBLOB, &blob) && blob.length <= sizeof(bytes));
+	CHECK(info->count_modifiers == 1 && info->modifiers_offset <= blob.length - sizeof(*mod));
+	mod = (void *)((uint8_t *)info + info->modifiers_offset);
+	CHECK(mod->modifier == DRM_FORMAT_MOD_LINEAR && !mod->offset && info->count_formats == 24);
+	CHECK(mod->formats == (1ULL << info->count_formats) - 1);
+}
+
 struct request {
 	uint32_t n, obj[3], count[3], index, prop[64];
 	uint64_t value[64];
@@ -118,7 +158,7 @@ static void bind_layer(struct request *r, int layer, uint32_t fb)
 	add(r, o, "COMPRESS", 0);
 }
 
-static uint32_t framebuffer(uint32_t format, uint64_t modifier)
+static int create_fb(uint32_t format, uint64_t modifier, uint32_t *id)
 {
 	struct drm_mode_fb_cmd2 fb = {
 		.width = WIDTH, .height = HEIGHT, .pixel_format = format,
@@ -126,9 +166,18 @@ static uint32_t framebuffer(uint32_t format, uint64_t modifier)
 		.pitches = { buffer.pitch }, .modifier = { modifier },
 	};
 
-	CHECK(!ioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb));
-	CHECK(fb.fb_id);
-	return fb.fb_id;
+	int ret = ioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb);
+
+	*id = fb.fb_id;
+	return ret;
+}
+
+static uint32_t framebuffer(uint32_t format, uint64_t modifier)
+{
+	uint32_t id;
+
+	CHECK(!create_fb(format, modifier, &id) && id);
+	return id;
 }
 
 static uint32_t reg(uint32_t offset)
@@ -168,21 +217,155 @@ static void baseline(uint32_t fg)
 
 	bind_layer(&next, 1, fg);
 	CHECK(commit(&next, DRM_MODE_ATOMIC_TEST_ONLY) == -1 && errno == EINVAL);
-	CHECK(find(&layers[1], "PLANE_PROP_ALPHA_CON") < 0);
-	CHECK(find(&layers[1], "PLANE_PROP_PLANE_ALPHA") < 0);
+	CHECK(find(&layers[1], ENABLE) < 0);
+	CHECK(find(&layers[1], ALPHA) < 0);
 	CHECK(commit(&next, 0) == -1 && errno == EINVAL);
 	CHECK(reg(0x2c) == 3 && reg(0x50) == 0x01002180 && !(reg(0x64) & CONSTANT));
 	printf("KMS_BASELINE:bits=%d linear=ok legacy_alpha=missing premult=EINVAL\n", BITS);
 }
 
-int main(void)
+static void reject(uint32_t fb, int alpha, int enable)
+{
+	struct request bad = {};
+
+	bind_layer(&bad, 1, fb);
+	if (alpha >= 0)
+		add(&bad, &layers[1], ALPHA, alpha);
+	if (enable >= 0)
+		add(&bad, &layers[1], ENABLE, enable);
+	CHECK(commit(&bad, DRM_MODE_ATOMIC_TEST_ONLY) == -1 && errno == EINVAL);
+	CHECK(commit(&bad, 0) == -1 && errno == EINVAL);
+	CHECK(reg(0x2c) == 3 && reg(0x50) == 0x01002180);
+}
+
+static void negative(uint32_t fg)
+{
+	static const uint64_t unknown[] = { 1, PREMULT - 1, PREMULT + 3, PREMULT | (1ULL << 56) };
+	uint32_t id;
+
+	reject(fg, -1, -1);
+	reject(fg, 256, 1);
+	reject(fg, 255, 2);
+	for (int i = 0; i < ARRAY_SIZE(unknown); i++) {
+		id = framebuffer(DRM_FORMAT_ABGR8888, unknown[i]);
+		reject(id, 255, 1);
+		CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &id));
+	}
+	/* An ordinary dumb buffer must remain unprotected. */
+	CHECK(create_fb(DRM_FORMAT_ABGR8888, PREMULT + 1, &id) == -1 && errno == EINVAL);
+	CHECK(create_fb(DRM_FORMAT_ABGR8888, PREMULT + 2, &id) == -1 && errno == EINVAL);
+	printf("KMS_REJECT:bits=%d ranges=2 modifiers=5 protected=2\n", BITS);
+}
+
+static void fade(uint32_t bg, uint32_t fg)
+{
+	struct request pair = {}, update = {};
+	struct object *top = &layers[1];
+
+	add(&pair, &display, "LAYERING_IDX", 2);
+	add(&pair, &display, "OVL_DSI_SEQ", 7);
+	bind_layer(&pair, 0, bg);
+	add(&pair, &layers[0], ALPHA, 255);
+	add(&pair, &layers[0], ENABLE, 1);
+	bind_layer(&pair, 1, fg);
+	add(&pair, top, ALPHA, 0);
+	add(&pair, top, ENABLE, 1);
+	CHECK(!commit(&pair, DRM_MODE_ATOMIC_TEST_ONLY));
+	CHECK(reg(0x50) == 0x01002180 && !commit(&pair, 0));
+	CHECK(reg(0x30) == 0x010020ff && reg(0x44) == buffer.pitch);
+	CHECK(reg(0x50) == 0x02803100 && reg(0x64) == buffer.pitch);
+	read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+	CHECK(get(&display, "LAYERING_IDX") == 2 && get(&display, "OVL_DSI_SEQ") == 7);
+	add(&update, top, ALPHA, 0);
+	for (int i = 0; i < 256; i++) {
+		update.value[0] = i;
+		CHECK(!commit(&update, 0));
+		CHECK(reg(0x50) == (0x02803100U | i) && reg(0x64) == buffer.pitch);
+		CHECK(reg(0x30) == 0x010020ff && reg(0x2c) == 3);
+		if (!(i % 17)) {
+			read_props(top, top->id, DRM_MODE_OBJECT_PLANE);
+			CHECK(get(top, ALPHA) == i && get(top, ENABLE) == 1);
+			CHECK(get(top, "alpha") == i * 257);
+		}
+	}
+	update = (struct request){};
+	add(&update, top, ENABLE, 0);
+	CHECK(!commit(&update, 0) && reg(0x50) == 0x028030ff);
+	update = (struct request){};
+	add(&update, top, "CRTC_X", 0);
+	CHECK(!commit(&update, 0) && reg(0x50) == 0x028030ff);
+	read_props(top, top->id, DRM_MODE_OBJECT_PLANE);
+	CHECK(!get(top, ENABLE) && get(top, ALPHA) == 255);
+	printf("KMS_FADE:bits=%d levels=256 readbacks=16 layers=2 retained=1\n", BITS);
+}
+
+static void channels(uint32_t linear)
+{
+	/* 5.10 MT6789 OVL_L_CON before AEN and the low eight alpha bits. */
+	static const struct {
+		uint32_t format, con;
+		int opaque_x;
+	} cases[] = {
+		{ DRM_FORMAT_RGBA8888, 0x00803000, 0 }, { DRM_FORMAT_RGBX8888, 0x00803000, 1 },
+		{ DRM_FORMAT_BGRA8888, 0x01803000, 0 }, { DRM_FORMAT_BGRX8888, 0x01803000, 1 },
+		{ DRM_FORMAT_ABGR8888, 0x02803000, 0 }, { DRM_FORMAT_XBGR8888, 0x02803000, 1 },
+		{ DRM_FORMAT_ARGB8888, 0x03803000, 0 }, { DRM_FORMAT_XRGB8888, 0x03803000, 1 },
+		{ DRM_FORMAT_ABGR2101010, 0x02803000, 0 },
+	};
+	struct object *p = &layers[1];
+	struct request dim = {}, native = {};
+	uint32_t old = 0, fill;
+
+	for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+		uint32_t fb = framebuffer(cases[i].format, PREMULT);
+		struct request r = {};
+
+		bind_layer(&r, 1, fb);
+		add(&r, p, ENABLE, 1);
+		add(&r, p, ALPHA, 255);
+		CHECK(!commit(&r, 0));
+		CHECK(reg(0x50) == (cases[i].con | 255 | (!cases[i].opaque_x * AEN)));
+		CHECK(reg(0x64) == buffer.pitch);
+		r.value[r.index - 1] = 127;
+		CHECK(!commit(&r, 0) && reg(0x50) == (cases[i].con | AEN | 127));
+		if (old)
+			CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &old));
+		old = fb;
+	}
+	fill = framebuffer(DRM_FORMAT_C8, 0);
+	bind_layer(&dim, 1, fill);
+	add(&dim, p, "DIM_COLOR", 0xff102030);
+	add(&dim, p, ALPHA, 33);
+	add(&dim, p, ENABLE, 1);
+	CHECK(!commit(&dim, 0) && reg(0x50) == 0x10001121 && reg(0x260) == 0xff102030);
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &old));
+	bind_layer(&native, 1, linear);
+	add(&native, p, "alpha", 0x1212);
+	add(&native, p, "pixel blend mode", 2);
+	CHECK(!commit(&native, 0));
+	CHECK(reg(0x50) == 0x01002112 && reg(0x64) == (buffer.pitch | CONSTANT));
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &fill));
+	printf("KMS_COLORS:bits=%d formats=9 dim=1 native=1\n", BITS);
+}
+
+int main(int argc, char **argv)
 {
 	struct request start = {}, next = {}, stop = {};
 	uint32_t bg, fg, linear;
+	int before = argc == 2 && !strcmp(argv[1], "baseline");
 
 	fd = open("/dev/card0", O_RDWR);
 	CHECK(fd >= 0);
 	discover();
+	if (!before) {
+		for (int i = 0; i < 2; i++) {
+			check_range(&layers[i], ALPHA, 255);
+			check_range(&layers[i], ENABLE, 1);
+			check_formats(&layers[i]);
+		}
+		CHECK(property(&layers[0], ALPHA) == property(&layers[1], ALPHA));
+		CHECK(property(&layers[0], ENABLE) == property(&layers[1], ENABLE));
+	}
 	bg = framebuffer(DRM_FORMAT_XBGR8888, 0);
 	fg = framebuffer(DRM_FORMAT_ABGR8888, PREMULT);
 	linear = framebuffer(DRM_FORMAT_ABGR8888, 0);
@@ -195,8 +378,16 @@ int main(void)
 	CHECK(!commit(&next, DRM_MODE_ATOMIC_TEST_ONLY));
 	CHECK(reg(0x2c) == 1 && !commit(&next, 0));
 	CHECK(reg(0x2c) == 3 && reg(0x50) == 0x01002180 && !(reg(0x64) & CONSTANT));
-	baseline(fg);
+	if (before) {
+		baseline(fg);
+	} else {
+		negative(fg);
+		fade(bg, fg);
+		channels(linear);
+	}
 	bind_layer(&stop, 1, 0);
+	add(&stop, &layers[1], "alpha", 65535);
+	add(&stop, &layers[1], "pixel blend mode", 2);
 	bind_layer(&stop, 0, 0);
 	CHECK(!commit(&stop, 0));
 	CHECK(!reg(0x2c));
