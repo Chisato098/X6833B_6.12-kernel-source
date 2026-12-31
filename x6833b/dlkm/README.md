@@ -1,5 +1,38 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST23: V753 fuel gauge
+
+Use [TEST23 vendor_boot](https://gofile.io/d/V2zfH3cR) with the unchanged
+[TEST22 vendor_dlkm](https://gofile.io/d/z7llaKJd), the TEST18 boot image
+and original V753 DTBO. The 67,108,864-byte `vendor_boot` SHA-256 is
+`cc46aa4d6e0d3ea1db011ac14ee5c5ae14ef2fa10715d8fc61289c185720ca70`.
+Keep this trial offline and off the charger. Back up the current pair and
+confirm the slot A recovery path before changing anything. Use the saved
+pair for rollback; do not format data or metadata.
+
+The V753 gauge library reports 118/17 commands and 776/39020-byte data
+structures. The 6.12 drivers expect 125/22 and 952/55124. The X6833B build
+selects the existing kernel algorithm for normal MT6358 boots and keeps it
+active if a legacy version handshake arrives later. `supply_image.py`
+changes only the two early battery modules and their recovery checksums.
+It preserves TEST22's VBIF28 DT, JEITA, safety timer and charge limits.
+
+QEMU used injected ADC, bias, battery presence and RTC values with the
+board's own tables. The two saved levels (61 and 34), OCV fallback (53),
+38.3 °C example and absent-battery case are simulated. A displayed level
+or `Good` health alone cannot establish temperature accuracy, remaining
+capacity or safe charging. Collect independent readings on the device.
+Both Android loaders verified 356 build IDs and 43 BTF records. The audit
+checked 20,220 versioned imports and found the same stock gaps as TEST22.
+
+Build `--supply base`, `--supply target` and `--supply guest` with `build.py`.
+The guest build is for QEMU only. With the TEST22 paths from the recipe below:
+
+```sh
+python3 "$D/supply_guest.py" "$PAIR" "$VIRT" TEST22/merged.dtb stage22 base23 target23 probe23 "$BUSYBOX" gauge.log
+python3 "$D/supply_image.py" TEST22/vendor_boot.img stage22 target23 "$LLVM/llvm-strip" "$TOOLS/bin/avbtool" TEST23
+```
+
 ## TEST22: OrangeFox, VBIF28, PN553 and module inventory
 
 The phone booted Android with a working display on TEST19. TEST22 starts
