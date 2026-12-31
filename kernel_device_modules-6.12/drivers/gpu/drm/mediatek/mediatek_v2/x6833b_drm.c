@@ -347,5 +347,10 @@ long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	return ret;
 
 standard:
-	return compat ? mtk_drm_compat_ioctl(file, cmd, arg) : drm_ioctl(file, cmd, arg);
+	ret = compat ? mtk_drm_compat_ioctl(file, cmd, arg) : drm_ioctl(file, cmd, arg);
+	if (ret && (cmd == DRM_IOCTL_MODE_ATOMIC || cmd == DRM_IOCTL_MODE_ADDFB2))
+		pr_warn_ratelimited("[DISP] X6833B %s error=%ld compat=%d\n",
+				    cmd == DRM_IOCTL_MODE_ATOMIC ? "atomic commit" : "addfb2",
+				    ret, compat);
+	return ret;
 }

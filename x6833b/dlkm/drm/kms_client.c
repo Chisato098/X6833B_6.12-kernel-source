@@ -625,6 +625,31 @@ struct transform {
 	uint8_t feature, pad[3];
 };
 
+static void invalid_transforms(void)
+{
+	uint8_t bytes[73] = {};
+
+	for (int i = 0; i < 4; i++) {
+		struct drm_mode_create_blob blob = { .data = PTR(bytes), .length = i ? 73 : 71 };
+		struct drm_mode_destroy_blob destroy;
+		struct request bad = {};
+
+		if (i < 2)
+			CHECK(!ioctl(fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob));
+		add(&bad, &display, "COLOR_TRANSFORM", i < 2 ? blob.blob_id :
+		    (i == 2 ? ~0U : 1ULL << 32));
+		CHECK(commit(&bad, DRM_MODE_ATOMIC_TEST_ONLY) == -1 && errno == EINVAL);
+		CHECK(commit(&bad, 0) == -1 && errno == EINVAL);
+		if (i < 2) {
+			destroy.blob_id = blob.blob_id;
+			CHECK(!ioctl(fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &destroy));
+		}
+		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+		CHECK(!get(&display, "COLOR_TRANSFORM"));
+	}
+	printf("KMS_MATRIX:bits=%d invalid=4 rollback=4\n", BITS);
+}
+
 static void check_signal(int fence, int ready)
 {
 	struct pollfd pollfd = { .fd = fence, .events = POLLIN };
@@ -720,6 +745,12 @@ static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 		EXPECT(0x50, 0x02803180 + i);
 		destroy.blob_id = blob.blob_id;
 		CHECK(!ioctl(fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &destroy));
+		/* Only the atomic state owns the blob now. */
+		struct transform retained = {};
+		struct drm_mode_get_blob live = { .blob_id = blob.blob_id,
+			.length = sizeof(retained), .data = PTR(&retained) };
+		CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPROPBLOB, &live) && live.length == sizeof(color));
+		CHECK(!memcmp(&retained, &color, sizeof(color)));
 		for (int j = 0; j < 2; j++) {
 			EXPECT(0x2000 + 4 * j, index);
 			EXPECT(0x2074 + 4 * j, 1);
@@ -748,6 +779,7 @@ static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 			if (s)
 				jm_wait(s, previous[1], 5 * i + 5);
 			CHECK(!commit(&clear, DRM_MODE_ATOMIC_ALLOW_MODESET));
+			CHECK(ioctl(fd, DRM_IOCTL_MODE_GETPROPBLOB, &live) == -1 && errno == ENOENT);
 			if (s)
 				jm_events(s->gpu, 4, 1);
 			if (i == 1)
@@ -810,6 +842,7 @@ int main(int argc, char **argv)
 		baseline(fg);
 	} else {
 		negative(fg);
+		invalid_transforms();
 		fade(bg, fg);
 		repeat_frame(linear);
 		channels(linear);

@@ -15,6 +15,7 @@ struct mtk_drm_panels_info;
 struct mtk_drm_pq_param;
 
 /* Only the separate X6833B build links these functions. */
+extern atomic_t x6833b_rdma_eof;
 bool x6833b_skip_config(struct drm_crtc *crtc, const struct drm_crtc_state *state);
 long x6833b_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 long mtk_drm_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg);

@@ -97,6 +97,7 @@ def validate_picture(text, btf, led_btf=None):
             'PQ callback, module or removal error')
     stop = re.findall(r'PQ_STOP:packets=0 completions=(\d+) waits=(\d+) lut=20 reused=45188 flips=18 error=0', text)
     require(re.findall(r'^PQ_RECOVERED:bits=(\d+) timeout=1 alloc=2 relay=3$', text, re.M) == ['32', '64'] and
+            re.findall(r'^PQ_CCORR:bits=(\d+) resume=2 linear_preserved=1$', text, re.M) == ['32', '64'] and
             re.findall(r'^PQ_GAMMA:bits=(\d+) rgb=1024 bypass=1 resume=2$', text, re.M) == ['32', '64'] and
             len(stop) == 1 and int(stop[0][0]) >= 80 and int(stop[0][1]) == int(stop[0][0]) + 15,
             'missing gamma bank flips, completion, failure recovery or packet cleanup')
@@ -107,6 +108,7 @@ def validate_kms(text, btf, baseline=False):
     cases = [('BASELINE', 'linear=ok legacy_alpha=missing premult=EINVAL')] if baseline else [
         ('PANEL', 'modes=3 planes=15 caps=0x9047'),
         ('REJECT', 'ranges=2 modifiers=5 protected=2'),
+        ('MATRIX', 'invalid=4 rollback=4'),
         ('FADE', 'levels=256 readbacks=16 layers=2 retained=1'),
         ('REPEAT', 'range=32 test_only=1 fence=1 rollback=5 restored=1'),
         ('COLORS', 'formats=9 dim=1 native=1'),

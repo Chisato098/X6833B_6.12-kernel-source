@@ -31,6 +31,10 @@
 #include "mtk_disp_rdma.h"
 #include "platform/mtk_drm_platform.h"
 #include "mtk_drm_lowpower.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+atomic_t x6833b_rdma_eof = ATOMIC_INIT(0);
+#endif
 //#include "swpm_me.h"
 #ifdef SHARE_WROT_SRAM
 #include "mdp_event_common.h"
@@ -325,6 +329,9 @@ static irqreturn_t mtk_disp_rdma_irq_handler(int irq, void *dev_id)
 			if (rdma->id == DDP_COMPONENT_RDMA0) {
 				unsigned long long rdma_end_time = sched_clock();
 
+#ifdef X6833B_DRM_LEGACY
+				atomic_inc(&x6833b_rdma_eof);
+#endif
 				lcm_fps_ctx_update(rdma_end_time,
 						   mtk_crtc->base.index, 1);
 			}

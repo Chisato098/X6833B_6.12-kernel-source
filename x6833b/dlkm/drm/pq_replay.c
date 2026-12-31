@@ -355,6 +355,38 @@ static int check_lut(u32 seed)
 	return check_gain(seed, 8192, 8192, 8192);
 }
 
+/* Resume after register loss with HAL coefficients already installed. The
+ * single linear engine must not be reprogrammed by a non-linear HWC blob.
+ */
+static int resume_ccorr(bool linear)
+{
+	struct mtk_ddp_config cfg = { .w = 1080, .h = 2460, .source_bpc = 8 };
+	struct cmdq_pkt *pkt = replay_pkt_create(&channel);
+	s32 matrix[16] = { [0] = 256, [5] = 512, [10] = 1024, [15] = 1024 };
+	unsigned int writes;
+	int ret = 0;
+
+	if (IS_ERR_OR_NULL(pkt))
+		return -ENOMEM;
+	memset(regs[CCORR], 0, sizeof(regs[CCORR]));
+	replay_pkt_wait_no_clear(pkt, EVENT_ID);
+	path[CCORR]->funcs->config(path[CCORR], &cfg, pkt);
+	writes = packet(pkt)->count;
+	if (linear && (disp_ccorr_set_color_matrix(path[CCORR], pkt, matrix, 1, true, false) ||
+		       packet(pkt)->count != writes))
+		ret = -EPROTO;
+	if (!ret)
+		ret = replay_pkt_flush(pkt);
+	replay_pkt_destroy(pkt);
+	if (ret || REG(CCORR, 0x30) != ((1080 << 16) | 2460) ||
+	    (REG(CCORR, 0x20) & 0x406) != (linear ? 0x402 : 0x406))
+		return -EPROTO;
+	for (int i = 0; i < 5; i++)
+		if (REG(CCORR, 0x80 + i * 4) != (i % 2 ? 0 : 2048 << 16))
+			return -EBADMSG;
+	return 0;
+}
+
 static int resume_gamma(bool fail, bool reset)
 {
 	struct mtk_ddp_config cfg = { .w = 1080, .h = 2460 };
@@ -441,7 +473,7 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 		    REG(CCORR, 0x90) != (2048 << 16) || !correction.disp_ccorr_coef ||
 		    correction.disp_ccorr_coef->linear != cc.is_linear)
 			return -EPROTO;
-		break;
+		return resume_ccorr(cc.is_linear);
 	case 10:
 	case 11:
 		if (pq.new_persist_property[0] != (cmd & 1) || pq.new_persist_property[1] ||

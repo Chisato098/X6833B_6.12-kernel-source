@@ -44,6 +44,9 @@
 #include "../mml/mtk-mml.h"
 #include <soc/mediatek/smi.h>
 #include "mtk_drm_fb.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 
 int mtk_dprec_mmp_dump_ovl_layer(struct mtk_plane_state *plane_state);
 
@@ -2835,6 +2838,23 @@ static void mtk_ovl_layer_config(struct mtk_ddp_comp *comp, unsigned int idx,
 		/* if format is DRM_FORMAT_Y410, enable Y2R inside OVL */
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	/* Short ramoops windows often lose all early boot messages. Sample
+	 * configuration and the independent RDMA0 EOF count together, without
+	 * printing buffer IDs, addresses or pixel data. Never log in the IRQ.
+	 */
+	if (!crtc_idx && pending->enable && priv->data->mmsys_id == MMSYS_MT6789 &&
+	    (pending->modifier & X6833B_OVL_LEGACY)) {
+		static unsigned long next = INITIAL_JIFFIES;
+		unsigned long due = READ_ONCE(next), now = jiffies;
+
+		if (time_after_eq(now, due) && cmpxchg(&next, due, now + 3 * HZ) == due)
+			pr_info("[DISP] X6833B OVL: eof=%u size=%ux%u alpha=%u aen=%u afbc=%u dim=%u\n",
+				atomic_read(&x6833b_rdma_eof), pending->width, pending->height,
+				alpha, alpha_con, !!pending->prop_val[PLANE_PROP_COMPRESS],
+				fmt == DRM_FORMAT_C8);
+	}
+#endif
 	if (ext_lye_idx != LYE_NORMAL) {
 		unsigned int id = ext_lye_idx - 1;
 

@@ -443,6 +443,7 @@ static void mtk_drm_crtc_destroy(struct drm_crtc *crtc)
 struct x6833b_crtc_state {
 	struct mtk_crtc_state mtk;
 	u32 skip_config;
+	struct drm_property_blob *transform;
 };
 
 static_assert(sizeof(struct mtk_crtc_state) == 912);
@@ -463,6 +464,29 @@ static struct x6833b_crtc_state *x6833b_state(const struct drm_crtc_state *state
 bool x6833b_skip_config(struct drm_crtc *crtc, const struct drm_crtc_state *state)
 {
 	return x6833b_legacy_crtc(crtc) && x6833b_state(state)->skip_config;
+}
+
+/* The HiOS property is a range containing a blob ID, so DRM core does not
+ * take a reference for us. Keep it through the asynchronous GCE submission.
+ */
+static int x6833b_set_transform(struct drm_crtc_state *state, u64 id)
+{
+	struct x6833b_crtc_state *s = x6833b_state(state);
+	struct drm_property_blob *blob = NULL;
+
+	static_assert(sizeof(struct disp_ccorr_config) == 72);
+	if (id > U32_MAX)
+		return -EINVAL;
+	if (id) {
+		blob = drm_property_lookup_blob(state->crtc->dev, id);
+		if (!blob || blob->length != sizeof(struct disp_ccorr_config)) {
+			drm_property_blob_put(blob);
+			return -EINVAL;
+		}
+	}
+	drm_property_blob_put(s->transform);
+	s->transform = blob;
+	return 0;
 }
 
 static int x6833b_attach_skip_config(struct drm_crtc *crtc)
@@ -502,6 +526,10 @@ static void mtk_drm_crtc_reset(struct drm_crtc *crtc)
 	struct mtk_crtc_state *state;
 
 	if (crtc->state) {
+#ifdef X6833B_DRM_LEGACY
+		if (x6833b_legacy_crtc(crtc))
+			drm_property_blob_put(x6833b_state(crtc->state)->transform);
+#endif
 		__drm_atomic_helper_crtc_destroy_state(crtc->state);
 
 		state = to_mtk_crtc_state(crtc->state);
@@ -3078,6 +3106,12 @@ mtk_drm_crtc_duplicate_state(struct drm_crtc *crtc)
 			 * to avoid DRV use invalid address at anytime.
 			 */
 			state->prop_val[CRTC_PROP_BL_SYNC_GAMMA_GAIN] = 0;
+#ifdef X6833B_DRM_LEGACY
+			/* The old state still owns its reference during duplication. */
+			if (x6833b_legacy_crtc(crtc) &&
+			    x6833b_set_transform(&state->base, state->prop_val[CRTC_PROP_COLOR_TRANSFORM]))
+				state->prop_val[CRTC_PROP_COLOR_TRANSFORM] = 0;
+#endif
 		} else {
 			state->prop_val[CRTC_PROP_DOZE_ACTIVE] =
 				old_state->prop_val[CRTC_PROP_DOZE_ACTIVE];
@@ -3137,6 +3171,10 @@ static void mtk_drm_crtc_destroy_state(struct drm_crtc *crtc,
 
 	s = to_mtk_crtc_state(state);
 
+#ifdef X6833B_DRM_LEGACY
+	if (x6833b_legacy_crtc(crtc))
+		drm_property_blob_put(x6833b_state(state)->transform);
+#endif
 	__drm_atomic_helper_crtc_destroy_state(state);
 	DDPINFO("destroy/free crtc_state, 0x%08x, crtc->state=0x%08x\n",
 				(uint32_t)(uintptr_t)state, (uint32_t)(uintptr_t)crtc->state);
@@ -3160,6 +3198,11 @@ static int mtk_drm_crtc_set_property(struct drm_crtc *crtc,
 
 	for (i = 0; i < CRTC_PROP_MAX; i++) {
 		if (private->crtc_property[index][i] == property) {
+#ifdef X6833B_DRM_LEGACY
+			if (i == CRTC_PROP_COLOR_TRANSFORM && x6833b_legacy_crtc(crtc) &&
+			    x6833b_set_transform(state, val))
+				return -EINVAL;
+#endif
 			crtc_state->prop_val[i] = val;
 			DDPINFO("crtc:%d set property:%s %llu\n",
 					index, property->name,
@@ -20780,6 +20823,12 @@ static struct disp_ccorr_config *mtk_crtc_get_color_matrix_data(
 
 	blob_id = state->prop_val[CRTC_PROP_COLOR_TRANSFORM];
 
+#ifdef X6833B_DRM_LEGACY
+	if (x6833b_legacy_crtc(crtc)) {
+		blob = x6833b_state(crtc->state)->transform;
+		return blob && blob->base.id == blob_id ? blob->data : NULL;
+	}
+#endif
 	/* if blod_id == 0 means this time no new color matrix need to set */
 	if (!blob_id)
 		goto end;

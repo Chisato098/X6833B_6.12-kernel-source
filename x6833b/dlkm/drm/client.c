@@ -727,6 +727,7 @@ static void picture(int fd, int led_test)
 		CHECK(!ioctl(fd, 0xc03c6460, coef) && !coef[0]);
 		edge(fd, 8 + linear);
 	}
+	printf("PQ_CCORR:bits=%d resume=2 linear_preserved=1\n", BITS);
 	param[63] = 1400;
 	param[64] = 1;
 	CHECK(!ioctl(fd, 0xc1206472, param));

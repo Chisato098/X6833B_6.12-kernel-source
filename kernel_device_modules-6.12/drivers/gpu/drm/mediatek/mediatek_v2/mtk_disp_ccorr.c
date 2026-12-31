@@ -343,6 +343,19 @@ int disp_ccorr_set_color_matrix(struct mtk_ddp_comp *comp, struct cmdq_pkt *hand
 		return -EFAULT;
 	}
 
+#ifdef X6833B_DRM_LEGACY
+	/* HiOS has no AOSP_CCORR_LINEAR property. Its non-linear matrix
+	 * is a successful no-op on a single linear engine owned by PQ.
+	 * Preserve explicit linear requests and the HAL's non-linear mode.
+	 */
+	if (!linear && primary_data->disp_ccorr_number == 1 &&
+	    READ_ONCE(ccorr_data->is_linear) == 1 && comp->mtk_crtc) {
+		struct mtk_drm_private *priv = comp->mtk_crtc->base.dev->dev_private;
+
+		if (priv->data->mmsys_id == MMSYS_MT6789)
+			return 0;
+	}
+#endif
 	if (ccorr_data->is_linear != linear) {
 		DDPMSG("%s: hwc_linear = %d, comp_linear =%d, comp:%s\n", __func__,
 			linear, ccorr_data->is_linear, mtk_dump_comp_str(comp));

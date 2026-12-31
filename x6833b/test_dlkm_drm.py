@@ -123,6 +123,7 @@ class DrmTest(unittest.TestCase):
         for bits in (32, 64):
             good += (f'KMS_PANEL:bits={bits} modes=3 planes=15 caps=0x9047\n'
                      f'KMS_REJECT:bits={bits} ranges=2 modifiers=5 protected=2\n'
+                     f'KMS_MATRIX:bits={bits} invalid=4 rollback=4\n'
                      f'KMS_FADE:bits={bits} levels=256 readbacks=16 layers=2 retained=1\n'
                      f'KMS_REPEAT:bits={bits} range=32 test_only=1 fence=1 rollback=5 restored=1\n'
                      f'KMS_COLORS:bits={bits} formats=9 dim=1 native=1\n'
