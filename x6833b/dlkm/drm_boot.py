@@ -34,7 +34,37 @@ sha256sum /sys/kernel/btf/mediatek_drm /sys/module/mediatek_drm/notes/.note.gnu.
 '''
 
 
-def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None, display=None, orangefox=None):
+DEBUG_GUARDS = '''
+cat >/system/bin/getprop <<'EOF'
+#!/bin/sh
+case "$1" in
+    ro.bootmode) echo recovery ;;
+    ro.boot.slot_suffix) echo _a ;;
+    init.svc.recovery) echo running ;;
+    *) exit 1 ;;
+esac
+EOF
+test "$(uname -r)" = 6.12.121-android16-fontain-prjkt || exit 1
+test "$(cat /e3-kernel.release)" = 6.12.121-android16-7-4k-x6833b-bsp || exit 1
+cat >/system/bin/setprop <<'EOF'
+#!/bin/sh
+echo "$*" >>/tmp/fox.props
+EOF
+chmod 755 /system/bin/setprop
+/system/bin/sh /fox-stage
+test "$(cat /tmp/fox.props)" = 'sys.fox.d.reason kernel' || exit 1
+echo DEBUG-GUARD:fox-stage
+for mapper in fox-system fox-vendor; do
+    if /system/bin/sh /$mapper --protect >/tmp/result; then exit 1; fi
+    grep -Fxq 'stop=unexpected-recovery-or-slot' /tmp/result || exit 1
+    grep -Fxq 'complete=0' /tmp/result || exit 1
+    echo "DEBUG-GUARD:$mapper"
+done
+'''
+
+
+def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None,
+            display=None, orangefox=None, diagnostic=None):
     require(not orangefox or display, 'use --display with --orangefox')
     meta = json.loads((build / 'build.json').read_text())
     report = json.loads((build / 'image.json').read_text())
@@ -111,9 +141,22 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         verify_signatures([files['lib/modules/zram.ko']], (bundle / 'module-cert.x509').read_bytes())
         # The OrangeFox variant starts eight extra mksh processes, including
         # one full read of the 73,920-sector logical partition under TCG.
-        text = guest.run(pair / 'Image', dtb, busybox, setup + load.HEADER + CHECK + extra + load.FOOTER,
+        kernel, firmware = pair / 'Image', pair / 'tfa.bin'
+        if diagnostic:
+            from diagnostic_boot import guest_inputs
+            require(orangefox and sha(data) == display_image.TEST17, 'use TEST17 with the diagnostic boot')
+            kernel, firmware = guest_inputs(boot, bundle, pair, firmware, files, work, diagnostic)
+            for name in ('fox-stage', 'fox-system', 'fox-vendor', 'e3-kernel.release'):
+                files[name] = work / name
+                files[name].write_bytes(records[name][1])
+            extra += DEBUG_GUARDS
+        text = guest.run(kernel, dtb, busybox, setup + load.HEADER + CHECK + extra + load.FOOTER,
                          files, log, timeout=1200 if orangefox else 480,
-                         registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
+                         registers=fixture / 'sram.bin', firmware=firmware, request_enforcing=bool(diagnostic))
+    if diagnostic:
+        require(all(text.count(f'DEBUG-GUARD:fox-{part}\n') == 1 for part in ('stage', 'system', 'vendor')),
+                'unexpected OrangeFox guard result')
+        print('Diagnostic kernel: TEST17 stage and both mapping helpers stopped at the release check')
     early = load.analyze(text, {'vendor_boot': manifest['vendor_boot']})['vendor_boot']
     note = NOTE + bytes.fromhex(meta['drm_build_id'])
     require(early['loaded'] == 186 and 'EARLY-SHA-OK' in text and 'EARLY-INDEX-OK' in text and
@@ -147,4 +190,5 @@ if __name__ == '__main__':
     group.add_argument('--display', type=Path, nargs=2, metavar=('TEST11', 'OVERLAY'),
                        help='verify the rebuilt DRM and LED modules against TEST11 and the stock overlay')
     parser.add_argument('--orangefox', type=Path, metavar='DLKM', help='also verify the TEST14 changes')
+    parser.add_argument('--diagnostic', nargs=2, type=Path, metavar=('BOOT_IMG', 'FIPTOOL'))
     execute(**vars(parser.parse_args()))
