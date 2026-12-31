@@ -232,7 +232,7 @@ def radio_check(text, folder, radio):
 
 
 def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, busybox, firmware,
-            probes, merged, log, resolver, radio=False):
+            probes, merged, log, resolver, radio=False, diagnostic=None):
     manifest = json.loads((stage / 'stages.json').read_text())
     source = DLKM['validate_source'](stage)
     image = wrapped / 'vendor_dlkm.img'
@@ -276,8 +276,14 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         tree = work / 'combined.dtb'
         pwm.pwm_tree(scp_tree, merged, tree, 'mtk_leds')
         remote = Remote()
-        text = guest.run(pair / 'Image', tree, busybox, script + actions(manifest, resolver, radio),
-                         files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote)
+        kernel = pair / 'Image'
+        if diagnostic:
+            from diagnostic_boot import guest_inputs
+            require(first == TEST17, 'diagnostic kernel requires the TEST17 pair')
+            kernel, firmware = guest_inputs(boot, bundle, pair, firmware, files, work, diagnostic)
+        text = guest.run(kernel, tree, busybox, script + actions(manifest, resolver, radio),
+                         files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote,
+                         request_enforcing=bool(diagnostic))
     validate(text, 'board')
     activity = remote.verify(True)
     pwm.check_pwm(text, 'mtk_leds', True)
@@ -309,4 +315,5 @@ if __name__ == '__main__':
                 'probes merged log').split():
         parser.add_argument(arg, type=Path)
     parser.add_argument('--resolver', choices=('toolbox', 'toolbox_ramdisk'), default='toolbox')
+    parser.add_argument('--diagnostic', nargs=2, type=Path, metavar=('BOOT_IMG', 'FIPTOOL'))
     execute(**vars(parser.parse_args()))
