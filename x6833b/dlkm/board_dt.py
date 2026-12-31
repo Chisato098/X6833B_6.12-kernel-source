@@ -9,6 +9,10 @@ from pair import REPACK, require, sha
 
 BASE = '4d1bb485c0d60a7f294d713c5426852e1ff30370a2fe18d997684d20240f1611'
 MERGED = '69c95f9143ee4b4b293e05042c79e6c6edba44c454bdb921887909a3de002f3e'
+RELAY_BASE = '804c280a30ed5ee7d3030e5f613ec796a0e7e6f3f03e1446797e25f98046f2ab'
+RELAY_MERGED = '44837c5e8bc9fc757db9eeae36f36187b8a2fcdb8b92dbedf4a3b6da7f9ef3dd'
+DISPLAY = '/soc/dispsys_config@14000000'
+USE_PQ = 'MTK_DRM_OPT_USE_PQ'
 SSPM = '/sspm@10400000'
 CORE = '/flashlight_core'
 DUP = '/soc/odm/flashlight'
@@ -16,6 +20,46 @@ DUP = '/soc/odm/flashlight'
 
 def decode(path):
     return subprocess.check_output(['dtc', '-q', '-Idtb', '-Odts', path], text=True)
+
+
+def display_values(tree, enabled):
+    def get(key, kind='s', node=DISPLAY):
+        return subprocess.check_output(['fdtget', '-t', kind, tree, node, key], text=True).strip()
+
+    names = get('helper-name').split()
+    values = get('helper-value', 'u').split()
+    status = subprocess.check_output(['fdtget', '-t', 's', '-d', 'okay', tree, DISPLAY, 'status'], text=True)
+    require(status.strip() == 'okay' and get('compatible') == 'mediatek,mt6789-disp' and
+            get('status', node='/v908-legacy') == 'disabled' and
+            get('dispsys_config', node='/__symbols__') == '/v908-legacy/legacy-dispsys_config' and
+            len(set(names)) == len(names) == len(values) == 50 and names[14] == USE_PQ and
+            values[14] == str(int(enabled)), 'unexpected display path or option table')
+    return values
+
+
+def relay(tree, stock, work):
+    """Apply a path overlay before LK loads the unmodified stock DTBO."""
+    require(sha(tree.read_bytes()) == BASE and sha(stock.read_bytes()) == OVERLAY, 'wrong display inputs')
+    values = display_values(tree, True)
+    values[14] = '0'
+    # A fragment referencing &dispsys_config would modify only the disabled
+    # compatibility node. The active 6.12 array has three extra options.
+    source = '/dts-v1/; /plugin/; &{' + DISPLAY + '} { helper-value = <' + ' '.join(values) + '>; };'
+    overlay, target = work / 'relay.dtbo', work / 'relay.dtb'
+    subprocess.run(['dtc', '-@', '-O', 'dtb', '-o', overlay], input=source, text=True, check=True)
+    subprocess.run(['fdtoverlay', '-i', tree, '-o', target, overlay], check=True)
+    for original, changed, old_hash, new_hash in (
+            (tree, target, BASE, RELAY_BASE),
+            (work / 'control-merged.dtb', work / 'mtk_leds-merged.dtb', MERGED, RELAY_MERGED)):
+        if original != tree:
+            for src, dest in ((tree, original), (target, changed)):
+                subprocess.run(['fdtoverlay', '-i', src, '-o', dest, stock], check=True)
+        before, after = original.read_bytes(), changed.read_bytes()
+        require(sha(before) == old_hash and sha(after) == new_hash and len(before) == len(after) and
+                [(x, y) for x, y in zip(before, after) if x != y] == [(1, 0)] and
+                display_values(changed, False) == values, 'unexpected PQ overlay delta')
+        check_bindings(changed)
+    return target.read_bytes()
 
 
 def check_delta(before, after):

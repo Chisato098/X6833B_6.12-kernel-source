@@ -276,10 +276,12 @@ static int __init start_replay(void)
 	primary.avail_modes = hx_modes;
 	mutex_init(&primary.mml_cfg_dc_lock);
 	INIT_LIST_HEAD(&primary.lyeblob_head);
-	if (modeset) {
+	if (modeset || picture) {
 		ret = kms_options();
 		if (ret)
 			goto put;
+	}
+	if (modeset) {
 		ret = replay_kms_init(display, &hx_modes[0]);
 		if (ret)
 			goto put;

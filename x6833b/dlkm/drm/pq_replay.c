@@ -256,7 +256,6 @@ int replay_pq_start(struct drm_device *dev)
 	int ret;
 
 	screen = to_mtk_crtc(board->crtc[0]);
-	board->helper_opt[MTK_DRM_OPT_USE_PQ].val = 1;
 	mutex_init(&screen->lock);
 	screen->enabled = true;
 	screen->panel_ext = &extension;
@@ -424,6 +423,50 @@ static int resume_gamma(bool fail, bool reset)
 	return check_gain(14, 1024, 6144, 8192);
 }
 
+/* Mirror the first-config caller on a configured single pipe. Check each
+ * engine again after userspace has asserted and released its own bypass.
+ */
+static int check_relay(bool relay)
+{
+	u32 owner = relay ? BIT(PQ_FEATURE_KRN_OPT_USE_PQ) : 0;
+
+	if (color.relay_state != owner || correction.relay_state != owner ||
+	    gamma_state.relay_state != owner || light.relay_state != owner ||
+	    dither.relay_state != owner || !!(REG(COLOR, 0x400) & BIT(7)) != relay)
+		return -EPROTO;
+	for (int i = CCORR; i < OUTPUT; i++)
+		if (!!(REG(i, 0x20) & 1) != relay)
+			return -EIO;
+	return 0;
+}
+
+static int option_relay(struct mtk_drm_private *board, bool restore)
+{
+	bool relay = !mtk_drm_helper_get_opt(board->helper_opt, MTK_DRM_OPT_USE_PQ);
+	struct cmdq_pkt *pkt;
+	int ret;
+
+	ret = check_relay(restore && relay);
+	if (ret)
+		return ret;
+	if (relay) {
+		pkt = replay_pkt_create(&channel);
+		if (IS_ERR_OR_NULL(pkt))
+			return -ENOMEM;
+		replay_pkt_wait_no_clear(pkt, EVENT_ID);
+		for (int i = COLOR; i < OUTPUT; i++)
+			mtk_ddp_comp_bypass(path[i], !restore, PQ_FEATURE_KRN_OPT_USE_PQ, pkt);
+		ret = replay_pkt_flush(pkt);
+		replay_pkt_destroy(pkt);
+		if (ret)
+			return ret;
+	}
+	ret = check_relay(!restore && relay);
+	if (restore && !ret)
+		pr_notice("PQ_OPTION:use_pq=%d engines=5 restored=1\n", !relay);
+	return ret;
+}
+
 /* The only control channel on the lab card supplies frame edges and checks
  * register contents. No target component or address is supplied by the client.
  */
@@ -587,6 +630,9 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 		return resume_gamma(cmd == 37, cmd != 38);
 	case 40:
 		return setMaxBrightness(dsi.conn.base.id, 0, true);
+	case 41:
+	case 42:
+		return option_relay(dev->dev_private, cmd == 42);
 	default:
 		return -EINVAL;
 	}

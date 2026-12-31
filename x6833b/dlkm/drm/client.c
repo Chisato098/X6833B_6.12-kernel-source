@@ -588,6 +588,14 @@ static void picture_color(int fd, uint32_t *prop)
 	edge(fd, 16);
 	edge(fd, 33);
 	printf("PQ_RECOVERED:bits=%d timeout=1 alloc=2 relay=3\n", BITS);
+	edge(fd, 41);
+	for (int i = 0; i <= 4; i++)
+		prop[i] = 1;
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 15);
+	memset(prop, 0, 128);
+	CHECK(!ioctl(fd, 0xc080645f, prop));
+	edge(fd, 42);
 	prop[8] = prop[9] = 1;
 	CHECK(!ioctl(fd, 0xc080645f, prop));
 	edge(fd, 19);

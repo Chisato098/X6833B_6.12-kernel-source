@@ -198,7 +198,8 @@ def kms_tree(virt, merged, dest):
     """Copy the two option arrays from the merged phone tree, without any real MMIO nodes."""
     import board_dt
     from display_image import MERGED
-    require(merged and digest(merged) in (MERGED, board_dt.MERGED), 'use the X6833B merged display tree')
+    require(merged and digest(merged) in (MERGED, board_dt.MERGED, board_dt.RELAY_MERGED),
+            'use the X6833B merged display tree')
     original, guest_node = '/soc/dispsys_config@14000000', '/x6833b-kms'
     shutil.copyfile(virt, dest)
     subprocess.run(['fdtput', '-c', dest, guest_node], check=True)
@@ -347,8 +348,10 @@ echo DRM_UNLOADED
             kms_tree(fixture / 'lab.dtb', display_options, dtb)
         if picture:
             from backlight_guest import pwm_tree
+            pwm = Path(tmp) / 'pwm.dtb'
+            pwm_tree(fixture / 'lab.dtb', picture, pwm, 'mtk_leds')
             dtb = Path(tmp) / 'picture.dtb'
-            pwm_tree(fixture / 'lab.dtb', picture, dtb, 'mtk_leds')
+            kms_tree(pwm, picture, dtb)
         text = guest.run(pair / 'Image', dtb, busybox, script, files, log,
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     if modeset:
@@ -359,8 +362,13 @@ echo DRM_UNLOADED
             print('KMS: ARM32/64, 256 levels, SKIP_CONFIG, nine formats, 24 HRT commits, both OVLs, AFBC, '
                   '16 input and 10 present fences, eight color blobs, two off/on cycles')
     elif picture:
+        import board_dt
+        enabled = int(digest(picture) != board_dt.RELAY_MERGED)
+        require(re.findall(r'PQ_OPTION:use_pq=(\d) engines=5 restored=1', text) == [str(enabled)] * 2,
+                'wrong merged display policy or relay ownership')
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)
-        print(f'PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, {count} measured virtual PWM states')
+        print(f'PQ: use_pq={enabled}, five engines, 21 ARM32/64 commands, synthetic EOF/SOF, '
+              f'gamma SRAM, {count} measured virtual PWM states')
     elif replay:
         validate_replay(text, virtual['split_btf'][REPLAY])
         print('DSI: nine mode decisions; HRT: two BSP negative controls, 24 matched pairs, 48 frames, software CRTC')
