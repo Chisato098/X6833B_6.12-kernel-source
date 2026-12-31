@@ -185,8 +185,9 @@ def replay_files(stage, peer):
 
 def kms_tree(virt, merged, dest):
     """Copy the two option arrays from the merged phone tree, without any real MMIO nodes."""
+    import board_dt
     from display_image import MERGED
-    require(merged and digest(merged) == MERGED, 'use the X6833B merged display tree')
+    require(merged and digest(merged) in (MERGED, board_dt.MERGED), 'use the X6833B merged display tree')
     original, guest_node = '/soc/dispsys_config@14000000', '/x6833b-kms'
     shutil.copyfile(virt, dest)
     subprocess.run(['fdtput', '-c', dest, guest_node], check=True)
