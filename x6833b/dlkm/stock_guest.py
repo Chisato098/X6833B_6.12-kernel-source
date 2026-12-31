@@ -12,7 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
 from build import digest, module_versions
-from display_image import RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, identity, merged_hash
+from display_image import AFBC_RELEASES, RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, TEST21, identity, merged_hash
 import fox_report
 import guest
 from package import expected_dependencies
@@ -29,6 +29,8 @@ VIDEO_STAGES = {
     (TEST17, fox_report.VIDEO_DLKM): '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
     (TEST19, fox_report.VIDEO_DLKM): 'f3352d7c617a7113497eae7cb1e1972731639ac2bd1dda26ab3f4a70a3186393',
     (TEST19, fox_report.TEST20): '3f04e23c788710d1f590f7f6c1a9bd6b56e12e2870e535b1a67ff08a2afc8fe0',
+    (TEST21, fox_report.TEST20): '4ce709fb0bdab0e2d694c183ca4820aec12d61ea747149e4be027331eae453e1',
+    (TEST21, fox_report.VIDEO_DLKM): '2c669c6f0bf8781b0a5ced4a7b297d0bd3fa3658319327b9c935ca5247a38b9c',
 }
 
 SETUP = '''
@@ -280,7 +282,7 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         kernel = pair / 'Image'
         if diagnostic:
             from diagnostic_boot import guest_inputs
-            require(first in (TEST17, TEST19), 'diagnostic kernel requires a tested AFBC pair')
+            require(first in AFBC_RELEASES, 'diagnostic kernel requires a tested AFBC pair')
             kernel, firmware = guest_inputs(boot, bundle, pair, firmware, files, work, diagnostic)
         text = guest.run(kernel, tree, busybox, script + actions(manifest, resolver, radio),
                          files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote,
