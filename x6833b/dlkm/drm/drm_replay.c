@@ -9,6 +9,8 @@
 #include <drm/drm_ioctl.h>
 #include <drm/drm_property.h>
 #include "mtk_drm_drv.h"
+#include "mtk_drm_session.h"
+#include "mtk_drm_gem.h"
 #include "mtk_dsi.h"
 #include "mtk_layering_rule.h"
 #include "platform/mtk_drm_6789.h"
@@ -175,6 +177,11 @@ static const struct drm_driver driver = {
 };
 
 static const struct drm_ioctl_desc kms_requests[] = {
+	DRM_IOCTL_DEF_DRV(MTK_GEM_SUBMIT, mtk_gem_submit_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_SESSION_CREATE, mtk_drm_session_create_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_SESSION_DESTROY, mtk_drm_session_destroy_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_CRTC_GETFENCE, mtk_drm_crtc_getfence_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_CRTC_GETSFFENCE, mtk_drm_crtc_get_sf_fence_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE, mtk_layering_rule_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MTK_GET_DISPLAY_CAPS, mtk_drm_get_display_caps_ioctl, 0),
 	DRM_IOCTL_DEF_DRV(MTK_DUMMY_CMD_ON, replay_read_ovl, DRM_MASTER),
@@ -213,7 +220,9 @@ static int kms_options(void)
 	    !options[MTK_DRM_OPT_PRESENT_FENCE].val || !options[MTK_DRM_OPT_USE_CMDQ].val ||
 	    !options[MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK].val || !options[MTK_DRM_OPT_RPO].val ||
 	    options[MTK_DRM_OPT_PRIM_DUAL_PIPE].val || options[MTK_DRM_OPT_MML_PRIMARY].val ||
-	    options[MTK_DRM_OPT_VIRTUAL_DISP].val || !options[MTK_DRM_OPT_MMQOS_SUPPORT].val)
+	    options[MTK_DRM_OPT_VIRTUAL_DISP].val || options[MTK_DRM_OPT_VDS_PATH_SWITCH].val ||
+	    options[MTK_DRM_OPT_SF_PF].val || options[MTK_DRM_OPT_FRAME_SUBMIT].val ||
+	    !options[MTK_DRM_OPT_MMQOS_SUPPORT].val)
 		return -EINVAL;
 	/* The guest has no interconnect. Use the same fallback as the HRT test. */
 	options[MTK_DRM_OPT_MMQOS_SUPPORT].val = 0;

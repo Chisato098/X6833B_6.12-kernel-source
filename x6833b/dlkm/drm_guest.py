@@ -111,11 +111,19 @@ def validate_kms(text, btf, baseline=False):
         ('COLORS', 'formats=9 dim=1 native=1'),
         ('ROUTE', 'frames=8 afbc=4 ext=2 fences=24 modes=3')]
     if not baseline:
-        require(re.findall(r'KMS_HRT:applied=(\d+) released=(\d+) errors=(\d+)', text) == [('16', '16', '0')] and
+        require(re.findall(r'KMS_HRT:applied=(\d+) released=(\d+) errors=(\d+)', text) == [('24', '24', '0')] and
                 not re.search('gles invalid|layering_rule_start error|check_disp_info fail|Inv ovl:|NULL comp error|'
                               'lyeblob lost ID|wrong fbdc input|abnormal scn|empty crtc state', text),
                 'KMS layering, dispatch or cleanup failure')
     expected = [f'KMS_{case}:bits={bits} {detail}' for bits in (32, 64) for case, detail in cases]
+    if not baseline:
+        sync = [f'KMS_{case}:bits={bits} {detail}' for bits in (32, 64) for case, detail in (
+            cases[0], ('TIMELINE', 'inputs=8 presents=4 queued=1 sf=0 matrices=4 cycle=1'))]
+        expected = sync + expected
+        require(re.findall(r'KMS_SYNC:.*', text) == ['KMS_SYNC:presented=8 matrices=8 blanks=2 resumes=2'] and
+                re.findall(r'KMS_SYNC_STOP:.*', text) == ['KMS_SYNC_STOP:sessions=1 timelines=34 pending=0 freed=4']
+                and not re.search('import buf handle fail|Cannot get color matrix blob|create Fence Object failed', text),
+                'KMS timeline or color matrix mismatch')
     require(re.findall(r'^KMS_\w+:bits=.*$', text, re.M) == expected and
             re.findall(r'KMS_STOP:buffers=(\d+)', text) == ['0'] and
             text.count('KMS_UNLOADED') == 1 and btf + '  /sys/kernel/btf/x6833b_hrt_test\n' in text and
@@ -229,10 +237,14 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
         if not baseline:
             checks['mtk_disp_ovl.o', 'replay_ovl.o'].append('compr_l_config_AFBC_V1_2')
             checks['mtk_drm_crtc.o', 'replay_crtc.o'] += ['mtk_drm_crtc_plane_update', 'mtk_drm_crtc_plane_disable',
-                                                          'mtk_drm_crtc_mode_check']
+                                                          'mtk_drm_crtc_mode_check', 'mtk_drm_crtc_getfence_ioctl',
+                                                          'mtk_drm_crtc_get_sf_fence_ioctl', 'mtk_drm_crtc_release_fence']
             checks['mtk_drm_drv.o', 'replay_drv.o'] = ['mtk_atomic_check', 'mtk_atomic_commit', 'mtk_atomic_complete',
-                                                        'mtk_drm_get_display_caps_ioctl']
-            objects.append('mtk_drm_helper.o')
+                                                        'mtk_drm_get_display_caps_ioctl',
+                                                        'mtk_drm_suspend_release_present_fence']
+            checks['mtk_fence.o', 'replay_fence.o'] = ['mtk_fence_init', 'mtk_fence_prepare_buf', 'mtk_release_fence',
+                                                        'mtk_release_layer_fence', 'mtk_release_present_fence']
+            objects += ['mtk_drm_helper.o', 'mtk_drm_gem.o', 'mtk_drm_session.o']
         for (src, test_obj), names in checks.items():
             for name in names:
                 require(callback(target / src, name) == callback(peer / test_obj, name),
@@ -257,6 +269,13 @@ echo HRT_UNLOADED
             args = '/client$bits baseline' if baseline else '/client$bits'
             script = script.replace(REPLAY + '\n', REPLAY + ' modeset=1\n').replace(
                 '/client$bits replay', args).replace('HRT_UNLOADED', 'KMS_UNLOADED')
+            if not baseline:
+                # Use the fresh GCE slots before the routing test writes
+                # intentionally stale/sentinel fence indices into them.
+                script = script.replace('for bits in', '''for bits in 32 64; do
+    run_client 30 /client$bits timeline
+done
+for bits in''')
         if picture:
             script = script.replace(REPLAY + '\n', REPLAY + ' picture=1\n').replace(
                 'for bits in', '''insmod /lib/modules/pwm-mtk-disp.ko
@@ -326,7 +345,8 @@ echo DRM_UNLOADED
         if baseline:
             print('KMS baseline: both ABIs accept linear and reject the V898 modifier')
         else:
-            print('KMS: ARM32/64, 256 levels, nine formats, 16 HRT commits, both OVLs, AFBC, GCE fence slots')
+            print('KMS: ARM32/64, 256 levels, nine formats, 24 HRT commits, both OVLs, AFBC, '
+                  '16 input and 10 present fences, eight color blobs, two off/on cycles')
     elif picture:
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)
         print(f'PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, {count} measured virtual PWM states')

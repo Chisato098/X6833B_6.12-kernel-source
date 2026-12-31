@@ -440,7 +440,8 @@ static void route(uint32_t bg, uint32_t fg)
 	static const unsigned int counts[] = { 3, 3, 3, 3, 2, 1, 3, 3 };
 	static const unsigned int modes[] = { 0, 1, 2, 1, 2, 0, 2, 0 };
 	static const unsigned int totals[] = { 2534, 3379, 5068 };
-	uint32_t first = BITS == 32 ? 1 : ARRAY_SIZE(counts) + 1;
+	/* Both timeline clients submitted four layering requests each. */
+	uint32_t first = BITS == 32 ? 9 : ARRAY_SIZE(counts) + 9;
 	uint32_t fences[3];
 
 	for (int i = 0; i < 3; i++)
@@ -550,6 +551,155 @@ static void route(uint32_t bg, uint32_t fg)
 	printf("KMS_ROUTE:bits=%d frames=8 afbc=4 ext=2 fences=24 modes=3\n", BITS);
 }
 
+/* Vendor 5.10 request layouts, identical on ARM32 and ARM64. The extra
+ * SurfaceFlinger timeline is disabled by both device trees on this panel.
+ */
+struct session {
+	uint32_t type, device, mode, id;
+};
+
+struct present {
+	uint32_t crtc;
+	int32_t fd;
+	uint32_t index;
+};
+
+struct submit {
+	uint32_t type, session, layer, enable, fb, index;
+	int32_t fd;
+	uint32_t interface_index;
+	int32_t interface_fd, ion_fd;
+};
+
+struct transform {
+	int32_t mode, matrix[16];
+	uint8_t feature, pad[3];
+};
+
+static void check_signal(int fence, int ready)
+{
+	struct pollfd pollfd = { .fd = fence, .events = POLLIN };
+
+	CHECK(fence >= 0 && poll(&pollfd, 1, ready ? 1500 : 0) == ready);
+	CHECK(pollfd.revents == (ready ? POLLIN : 0));
+	if (ready)
+		CHECK(!close(fence));
+}
+
+static void frame_sync(uint32_t bg, uint32_t fg)
+{
+	struct session session = { .type = 1 };
+	struct drm_prime_handle dma = { .handle = buffer.handle, .flags = DRM_CLOEXEC, .fd = -1 };
+	struct present unknown = { .crtc = ~0U, .fd = -1 };
+	int previous[2] = { -1, -1 };
+
+	_Static_assert(sizeof(session) == 16 && sizeof(unknown) == 12, "session/fence ABI");
+	_Static_assert(sizeof(struct submit) == 40 && sizeof(struct transform) == 72, "GEM/blob ABI");
+	CHECK(ioctl(fd, 0xc00c6446U, &unknown) == -1 && errno == ENOENT);
+	CHECK(!ioctl(fd, 0xc0106443U, &session) && session.id == 0x10000);
+	CHECK(!ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &dma) && dma.fd >= 0);
+	for (int i = 0; i < 4; i++) {
+		uint32_t index = i + (BITS == 32 ? 1 : 5);
+		uint32_t seq = i + (BITS == 32 ? 1 : 6) + (i >= 2);
+		struct layer data[2] = {};
+		struct hwc_frame hrt = {
+			.layers = { data }, .mode = { 1 }, .count = { 2 },
+			.head = { -1, -1, -1 }, .tail = { -1, -1, -1 },
+		};
+		struct request draw = {};
+		struct present present = { .crtc = crtc, .fd = -1 };
+		struct present sf = { .crtc = crtc, .fd = -2, .index = ~0U };
+		struct transform color = { .mode = 1, .feature = seq & 1 };
+		struct drm_mode_create_blob blob = { .data = PTR(&color), .length = sizeof(color) };
+		struct drm_mode_destroy_blob destroy;
+		int current[2];
+
+		for (int j = 0; j < 2; j++) {
+			data[j].format = j ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_XBGR8888;
+			data[j].ext = -1;
+			data[j].width = data[j].sw = WIDTH;
+			data[j].height = data[j].sh = HEIGHT;
+		}
+		CHECK(!ioctl(fd, LAYERS, &hrt) && hrt.index == index && hrt.weight == 800);
+		for (int j = 0; j < 16; j += 5)
+			color.matrix[j] = 1024;
+		CHECK(!ioctl(fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob) && blob.blob_id);
+		CHECK(!ioctl(fd, 0xc00c6446U, &present) && present.index == seq);
+		CHECK(!ioctl(fd, 0xc00c644dU, &sf) && sf.fd == -1 && !sf.index);
+		check_signal(present.fd, 0);
+		add(&draw, &display, "ACTIVE", 1);
+		add(&draw, &display, "LAYERING_IDX", hrt.index);
+		add(&draw, &display, "OVERLAP_LAYER_NUM", hrt.hrt_num);
+		add(&draw, &display, "PRESENT_FENCE", present.index);
+		add(&draw, &display, "COLOR_TRANSFORM", blob.blob_id);
+		for (int j = 0; j < 2; j++) {
+			struct submit s = { .type = 1, .session = session.id, .layer = j,
+				.enable = 1, .fb = j ? fg : bg, .fd = -1, .ion_fd = dma.fd };
+
+			CHECK(!ioctl(fd, 0xc0286442U, &s) && s.index == index);
+			current[j] = s.fd;
+			check_signal(current[j], 0);
+			CHECK(data[j].ovl == j && data[j].ext == -1);
+			place(&draw, j, s.fb, &data[j]);
+			add(&draw, &layers[j], ENABLE, 1);
+			add(&draw, &layers[j], ALPHA, j ? 128 + i : 255);
+			add(&draw, &layers[j], "NEXT_BUFF_IDX", s.index);
+		}
+		CHECK(!commit(&draw, DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY));
+		check_signal(present.fd, 0);
+		for (int j = 0; j < 2; j++)
+			if (previous[j] >= 0)
+				check_signal(previous[j], 0);
+		CHECK(!commit(&draw, DRM_MODE_ATOMIC_ALLOW_MODESET));
+		check_signal(present.fd, 1);
+		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+		CHECK(get(&display, "ACTIVE") && get(&display, "COLOR_TRANSFORM") == blob.blob_id);
+		EXPECT(0x2c, 3);
+		EXPECT(0x50, 0x02803180 + i);
+		destroy.blob_id = blob.blob_id;
+		CHECK(!ioctl(fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, &destroy));
+		for (int j = 0; j < 2; j++) {
+			EXPECT(0x2000 + 4 * j, index);
+			EXPECT(0x2074 + 4 * j, 1);
+			if (previous[j] >= 0)
+				check_signal(previous[j], 1);
+			check_signal(current[j], 0);
+			previous[j] = current[j];
+		}
+		if (i == 1 || i == 3) {
+			struct request clear = {};
+			struct present pending = { .crtc = crtc, .fd = -1 };
+
+			if (i == 1) {
+				/* Suspend with a queued fence and no following frame. */
+				CHECK(!ioctl(fd, 0xc00c6446U, &pending) && pending.index == seq + 1);
+				check_signal(pending.fd, 0);
+			}
+			add(&clear, &display, "ACTIVE", i == 3);
+			add(&clear, &display, "LAYERING_IDX", 0);
+			add(&clear, &display, "COLOR_TRANSFORM", 0);
+			add(&clear, &display, "PRESENT_FENCE", ~0U);
+			for (int j = 0; j < 2; j++) {
+				bind_layer(&clear, j, 0);
+				add(&clear, &layers[j], "alpha", 65535);
+			}
+			CHECK(!commit(&clear, DRM_MODE_ATOMIC_ALLOW_MODESET));
+			if (i == 1)
+				check_signal(pending.fd, 1);
+			read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+			CHECK(get(&display, "ACTIVE") == (i == 3));
+			for (int j = 0; j < 2; j++) {
+				check_signal(previous[j], 1);
+				previous[j] = -1;
+			}
+		}
+	}
+	CHECK(!close(dma.fd));
+	CHECK(!ioctl(fd, 0xc0106444U, &session));
+	CHECK(ioctl(fd, 0xc0106444U, &session) == -1 && errno == EFAULT);
+	printf("KMS_TIMELINE:bits=%d inputs=8 presents=4 queued=1 sf=0 matrices=4 cycle=1\n", BITS);
+}
+
 int main(int argc, char **argv)
 {
 	struct request start = {}, next = {}, stop = {};
@@ -571,6 +721,10 @@ int main(int argc, char **argv)
 	bg = framebuffer(DRM_FORMAT_XBGR8888, 0);
 	fg = framebuffer(DRM_FORMAT_ABGR8888, PREMULT);
 	linear = framebuffer(DRM_FORMAT_ABGR8888, 0);
+	if (argc == 2 && !strcmp(argv[1], "timeline")) {
+		frame_sync(bg, fg);
+		goto free_buffers;
+	}
 	bind_layer(&start, 0, bg);
 	CHECK(!commit(&start, 0));
 	CHECK(reg(0x2c) == 1 && reg(0x38) == ((HEIGHT << 16) | WIDTH));
@@ -602,6 +756,7 @@ int main(int argc, char **argv)
 		for (int i = 0; i < 3; i++)
 			EXPECT(0x2074 + 4 * i, 0);
 	}
+free_buffers:
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &fg));
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &linear));
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &bg));

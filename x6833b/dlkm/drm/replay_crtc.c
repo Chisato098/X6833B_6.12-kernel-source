@@ -9,6 +9,7 @@
 static struct mtk_drm_plane planes[OVL_LAYER_NR];
 static struct mtk_dsi output;
 static unsigned int frames, released, errors;
+static unsigned int presented, matrices, blanks, resumes;
 
 static void free_buffer(struct drm_gem_object *obj)
 {
@@ -102,8 +103,66 @@ static void replay_begin(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
 	mutex_unlock(&priv->lyeblob_list_mutex);
 }
 
+/* The IRQ and physical encoder are absent on virt. Consume the actual
+ * pending indices and subtractors from the RAM packet after plane updates.
+ * The primary session exists only in the timeline client.
+ */
+static void replay_flush(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
+{
+	struct mtk_crtc_state *state = to_mtk_crtc_state(crtc->state);
+	unsigned int present = state->prop_val[CRTC_PROP_PRES_FENCE_IDX];
+	int session = mtk_get_session_id(crtc);
+
+	if (session != MAKE_MTK_SESSION(MTK_SESSION_PRIMARY, 0))
+		return;
+	if (state->prop_val[CRTC_PROP_COLOR_TRANSFORM]) {
+		struct disp_ccorr_config *cfg = mtk_crtc_get_color_matrix_data(crtc);
+
+		static_assert(sizeof(*cfg) == 72);
+		if (!cfg || cfg->mode != 1 || cfg->featureFlag != (present & 1))
+			errors++;
+		else {
+			for (int i = 0; i < 16; i++)
+				if (cfg->color_matrix[i] != (i % 5 ? 0 : 1024))
+					errors++;
+			matrices++;
+		}
+	}
+	mtk_crtc_release_input_layer_fence(crtc, session);
+	if (present && present != ~0U && mtk_release_present_fence(session, present, ktime_get()) == 1)
+		presented++;
+}
+
+static void replay_disable(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
+{
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	int session = mtk_get_session_id(crtc);
+
+	if (session == MAKE_MTK_SESSION(MTK_SESSION_PRIMARY, 0)) {
+		/* The same release path used by mtk_drm_crtc_suspend(). */
+		mtk_drm_crtc_release_fence(crtc);
+		priv->power_state = false;
+		to_mtk_crtc(crtc)->enabled = false;
+		blanks++;
+	}
+}
+
+static void replay_enable(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
+{
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+
+	if (mtk_get_session_id(crtc) == MAKE_MTK_SESSION(MTK_SESSION_PRIMARY, 0)) {
+		priv->power_state = true;
+		to_mtk_crtc(crtc)->enabled = true;
+		resumes++;
+	}
+}
+
 static const struct drm_crtc_helper_funcs replay_helpers = {
 	.atomic_begin = replay_begin,
+	.atomic_flush = replay_flush,
+	.atomic_disable = replay_disable,
+	.atomic_enable = replay_enable,
 };
 
 /* Keep the board state and properties. No interrupts, DSI or clock control. */
@@ -173,6 +232,9 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	int ret;
 
 	replay_bind_driver(dev);
+	dev_set_drvdata(dev->dev, priv);
+	mtk_fence_init();
+	priv->power_state = true;
 	dev->mode_config.max_width = mode->hdisplay;
 	dev->mode_config.max_height = mode->vdisplay;
 	screen->res_switch = RES_SWITCH_NO_USE;
@@ -249,5 +311,9 @@ void replay_kms_stop(struct drm_device *dev)
 		errors++;
 	output.conn.state->crtc = NULL;
 	drm_connector_put(&output.conn);
+	replay_fence_stop();
+	dev_set_drvdata(dev->dev, NULL);
+	pr_notice("KMS_SYNC:presented=%u matrices=%u blanks=%u resumes=%u\n",
+		  presented, matrices, blanks, resumes);
 	pr_notice("KMS_HRT:applied=%u released=%u errors=%u\n", frames, released, errors);
 }
