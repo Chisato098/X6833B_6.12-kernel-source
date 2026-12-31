@@ -37,6 +37,16 @@ config SECURITY_SELINUX_DEVELOP
 	  permissive mode (if permitted by the policy) via
 	  /sys/fs/selinux/enforce.
 
+config SECURITY_SELINUX_X6833B_PERMISSIVE
+	bool "X6833B bring-up: keep SELinux permissive (INSECURE)"
+	depends on SECURITY_SELINUX_DEVELOP && ARM64
+	help
+	  For short-lived X6833B diagnostic builds only. Load the policy and
+	  audit denials, but stay permissive even if the bootloader or Android
+	  init requests enforcing mode. Valid writes to selinuxfs/enforce are
+	  acknowledged without changing the mode. Boot a regular kernel to
+	  restore enforcement. Never enable this in a production build.
+
 config SECURITY_SELINUX_AVC_STATS
 	bool "SELinux AVC Statistics"
 	depends on SECURITY_SELINUX
