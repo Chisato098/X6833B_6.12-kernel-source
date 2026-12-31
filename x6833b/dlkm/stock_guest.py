@@ -26,10 +26,14 @@ exec >/tmp/stock-checks
 trap 'cat /tmp/stock-checks >&3' EXIT
 cp /system/etc/ld.config.txt /linkerconfig/ld.config.txt
 export LD_LIBRARY_PATH=/system/lib64 LC_ALL=C
+snapshot() {
+    awk -v phase="$1" '$5 != "Live" {exit 1} {print "LIVE:" phase ":" $1}' /proc/modules
+}
 cd /lib/modules
 cmp modules.load modules.load.recovery
 sha256sum -c /e3-stage.sha256 >/dev/null
-for m in $(cat modules.load); do insmod /lib/modules/$m; done
+/system/bin/modprobe -d . --all="$early_list"
+snapshot vendor_boot
 echo EARLY-OK
 losetup -r /dev/block/loop2 /test.img
 mount -t erofs -o ro /dev/block/loop2 /vendor_dlkm
@@ -66,21 +70,35 @@ echo MODULES-END
 
 
 def actions(manifest, resolver):
-    # Simulate the remote between insertion of SCP and initialization of VoW.
-    # The Android loader treats EEXIST on a previously loaded provider as success.
-    script = SETUP + f'ln -sf {resolver} /system/bin/modprobe\n'
+    early = 'modules.load.recovery' if resolver == 'toolbox' else 'modules.load'
+    script = f'ln -sf {resolver} /system/bin/modprobe\nearly_list={early}\n' + SETUP
+    script += f'ln -sf {resolver} /system/bin/modprobe\n'
+    # Let the Android loader insert SCP in modules.load order. Only the QEMU
+    # peripheral runs concurrently, once the real driver can take interrupts.
     script += '''insmod /virt-fmeter.ko
-/system/bin/modprobe -d . scp.ko
-''' + PEER_BOOT
-    script += '''/system/bin/modprobe -d . --all=modules.load
+(
+    trap - EXIT
+    for i in $(seq 1 500); do
+        grep -q '^scp .* Live ' /proc/modules && break
+        sleep 0.05
+    done
+    grep -q '^scp .* Live ' /proc/modules
+''' + PEER_BOOT + ''') >/tmp/peer-checks &
+peer=$!
+/system/bin/modprobe -d . --all=modules.load
+wait "$peer"
+cat /tmp/peer-checks
+snapshot vendor_dlkm
 echo AUTO-OK
 '''
     for name in manifest['insmod']:
         script += 'insmod /vendor/lib/modules/' + name + '\n'
     script += '''for m in fpsgo tran_fre; do
-    if insmod /vendor/lib/modules/$m.ko; then exit 7; fi
+    if insmod /vendor/lib/modules/$m.ko 2>/tmp/repeat; then exit 7; fi
+    grep -q 'File exists$' /tmp/repeat
     test -d /sys/module/$m
 done
+snapshot insmod
 echo RC-OK
 '''
     script += '/system/bin/modprobe -d . ' + ' '.join(manifest['optional']) + '\n'
@@ -99,6 +117,17 @@ if /system/bin/modprobe -q -d . x6833b_no_such_driver; then exit 8; fi
         key = norm(name)
         script += f'sha256sum /sys/kernel/btf/{key} /sys/module/{key}/notes/.note.gnu.build-id\n'
     return script + FPS_SYSFS + CHECK + pwm.PWM
+
+
+def check_stages(text, manifest):
+    expected = set()
+    for phase in GROUPS[:-1]:
+        if phase == 'vendor_dlkm':
+            expected.add('virt_fmeter')
+        expected.update(norm(n) for n in manifest[phase])
+        seen = re.findall(r'^LIVE:' + phase + r':([\w.-]+)$', text, re.M)
+        require(len(seen) == len(expected) and set(seen) == expected,
+                'wrong live modules after ' + phase + ': ' + str(set(seen) ^ expected))
 
 
 def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, busybox, firmware,
@@ -139,6 +168,7 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
                          files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote)
     validate(text, 'board')
     activity = remote.verify(True)
+    check_stages(text, manifest)
     require(text.count(indexes + '  /tmp/deps\n') == 2 and
             re.findall(r'^ALIAS:(\S+)$', text, re.M) == list(manifest['stock_aliases']) and
             set(re.findall(r'^name\s+: (lzo(?:-rle)?)$', text, re.M)) == {'lzo', 'lzo-rle'} and
