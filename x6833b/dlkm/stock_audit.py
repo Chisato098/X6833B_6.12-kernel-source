@@ -10,10 +10,10 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 from build import digest, module_versions, read_symvers
-from display_image import TEST22, TEST23, TEST24
+from display_image import TEST22, TEST23, TEST24, TEST25
 from pair import SYM_SHA, require, sha
 from resident import inventory
-from stock_guest import FULL, VIDEO_STAGES, check_stages, identities, split_count
+from stock_guest import FULL, PERIPHERALS, VIDEO_STAGES, check_stages, identities, split_count
 from stock_stage import DLKM, GROUPS
 
 
@@ -47,14 +47,17 @@ def audit(stock, stage, symvers, toolbox, ramdisk, output):
                  '4fc6f47e8be3f9426fc4525c6e9253d7e88a5e38abfd8f52e0eb365492e3ff16'),
         TEST23: ('68cf94f0d510a3ba29b6544c938b0eb23e3c1332e61470a3041c30d6a2967166',
                  '64e76358346d832abd7e66e27dee54df4a77b15b731c857691e1b31f8d86807e'),
+        TEST25: ('78e6c1ce0b9a40ba9171686eb6b28fd8bcf9525dcd630632556d3aeeb8d64893',
+                 '87269f9fc7d3fb8ddf6e3c21bf862c0a297eb3000385d444a356fcaeab2aa530'),
     }
     scripts[TEST24] = scripts[TEST23]
+    late = PERIPHERALS if first == TEST25 else FULL
     require(first in scripts and digest(symvers) == SYM_SHA and
-            digest(stage / 'stages.json') == VIDEO_STAGES[first, FULL],
+            digest(stage / 'stages.json') == VIDEO_STAGES[first, late],
             'expected a pinned stage and matching kernel exports')
     names = inventory(stock, manifest)
     files = DLKM['validate_source'](stage)
-    pins = {'vendor_boot_a.img': first, 'test.img': FULL,
+    pins = {'vendor_boot_a.img': first, 'test.img': late,
             'identities': sha(identities(stage, manifest).encode()),
             'sums': sha(''.join(f'{h}  {n}\n' for n, h in sorted(files.items())).encode())}
     live = f'LIVE-IDENTITIES:{356 + split_count(manifest)}'

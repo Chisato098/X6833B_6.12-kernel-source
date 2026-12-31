@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 import backlight_guest as pwm
 from build import digest, module_versions
 from display_image import (AFBC_RELEASES, RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, TEST21,
-                           TEST22, TEST23, TEST24, identity, merged_hash)
+                           TEST22, TEST23, TEST24, TEST25, identity, merged_hash)
 import fox_report
 import guest
 from package import expected_dependencies
@@ -26,7 +26,9 @@ from stock_stage import DLKM, GPU, GROUPS, VIDEO, norm
 from wrap import CAPACITY
 
 FULL = '2018fc760d11e295962e6edb3931c223ff08cda9af796ed71f0cad9ba4cd7785'
+PERIPHERALS = '83442c5dbcd092ddd5716d3a2fcd7d3284980379becee90de40558954c8751e4'
 VIDEO_STAGES = {
+    (TEST25, PERIPHERALS): '4c9839e0f6024a70a8555eb2cfa3a26b6a5cc2943b1584357e5378aea6da5c52',
     (TEST24, FULL): '4758543c03efd1846b9924a6b7123909e79249270c219c4fc9c5023166a150cd',
     (TEST23, FULL): '8597027571839d425a2a9c4718de010e0f34ffd99f6db74ff9f966dfe692b181',
     (TEST22, FULL): '708d1a93b65cdeb96af9536867c061cfbcb107d85a592d895ab3689ba280b6cc',
@@ -191,8 +193,11 @@ def split_count(manifest):
     supply = {'mt6358_battery.ko', 'mtk_battery_manager.ko'}
     gauge = supply.intersection(manifest['split_btf'])
     require(not gauge or (gauge == supply and active == video), 'incomplete supply pair')
+    peripheral = {'aw862xx_haptic.ko', 'camera_eeprom.ko'}
+    devices = peripheral.intersection(manifest['split_btf'])
+    require(not devices or (devices == peripheral and gauge == supply), 'incomplete peripheral pair')
     # The prior VCU already carried split BTF. The codecs and gauge pair did not.
-    return 37 + len(included) + (2 if active else 0) + len(gauge)
+    return 37 + len(included) + (2 if active else 0) + len(gauge) + len(devices)
 
 
 def identities(stage, manifest):
@@ -265,14 +270,18 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     image = wrapped / 'vendor_dlkm.img'
     report = json.loads((wrapped / 'verified.json').read_text())
     first = digest(vendor_boot)
-    full = report['sha256'] == FULL
+    full = report['sha256'] in (FULL, PERIPHERALS)
     require(len(source) == (212 if full else 174) and bool(manifest.get('resident')) == full and
             image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
             and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
             and first in RELEASES and digest(merged) == merged_hash(first),
             'wrong guest inputs')
-    if first in (TEST23, TEST24):
-        require(full and split_count(manifest) == 43 and manifest['symbol_versions'] == 20220 and
+    if first == TEST25:
+        require(report['sha256'] == PERIPHERALS and split_count(manifest) == 45 and
+                manifest['symbol_versions'] == 20225 and digest(stage / 'stages.json') ==
+                VIDEO_STAGES[first, PERIPHERALS], 'wrong AW8622X or EEPROM trial')
+    elif first in (TEST23, TEST24):
+        require(report['sha256'] == FULL and split_count(manifest) == 43 and manifest['symbol_versions'] == 20220 and
                 digest(stage / 'stages.json') == VIDEO_STAGES[first, FULL], 'wrong V753 battery trial')
     elif split_count(manifest) == 41:
         require(digest(stage / 'stages.json') == VIDEO_STAGES.get((first, report['sha256'])) and
