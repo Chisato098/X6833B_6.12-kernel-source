@@ -17,10 +17,59 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import pair
     import ports
     import ports_guest
+    import stock_guest
     import stock_stage as stock
 
 
 class StockStageTest(unittest.TestCase):
+    def test_android_resolvers_use_the_expected_lists_before_late_mount(self):
+        manifest = dict(insmod=['late.ko'], optional=['other.ko'], stock_aliases={}, split_btf={})
+        for resolver, name in [('toolbox', 'modules.load.recovery'), ('toolbox_ramdisk', 'modules.load')]:
+            script = stock_guest.actions(manifest, resolver)
+            steps = [f'ln -sf {resolver} /system/bin/modprobe\nearly_list={name}\n',
+                     'modprobe -d . --all="$early_list"', 'snapshot vendor_boot', 'mount -t erofs',
+                     'done\nln -sf ' + resolver + ' /system/bin/modprobe', 'insmod /virt-fmeter.ko',
+                     'modprobe -d . --all=modules.load', 'wait "$peer"', 'snapshot vendor_dlkm',
+                     'insmod /vendor/lib/modules/late.ko', 'snapshot insmod', 'modprobe -d . other.ko',
+                     'sha256sum -c /identities', 'echo MODULES-BEGIN']
+            offsets = [script.index(s) for s in steps]
+            self.assertEqual(offsets, sorted(offsets))
+            self.assertNotIn('insmod /vendor/lib/modules/scp.ko', script)
+
+    def test_each_live_snapshot_has_the_exact_production_order(self):
+        manifest = dict(vendor_boot=['leds-mtk.ko', 'mediatek-drm.ko'], vendor_dlkm=['scp.ko', 'audio_ipi.ko'],
+                        insmod=['dev_gc.ko'], optional=['read_ahead.ko'])
+        names, lines = [], []
+        for phase in stock.GROUPS:
+            if phase == 'vendor_dlkm':
+                names.append('virt_fmeter')
+            names.extend(stock.norm(n) for n in manifest[phase])
+            if phase == 'optional':
+                lines.append('MODULES-BEGIN')
+                lines.extend(f'{n} 4096 0 - Live 0x0' for n in reversed(names))
+                lines.append('MODULES-END')
+            else:
+                lines.extend(f'LIVE:{phase}:{n}' for n in reversed(names))
+        text = '\n'.join(lines) + '\n'
+        stock_guest.check_stages(text, manifest)
+        pulse = ('[  153.077429][   T83] mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] '
+                 'high_width[255] value[16714239] period[2559]\n')
+        interleaved = text.replace('LIVE:insmod:scp', 'LIVE:insmod:s' + pulse + 'cp')
+        stock_guest.check_stages(interleaved, manifest)
+        with self.assertRaisesRegex(ValueError, 'modules after insmod'):
+            stock_guest.check_stages(interleaved.replace('period[2559]', 'invalid'), manifest)
+        for phase in stock.GROUPS:
+            prefix = f'LIVE:{phase}:' if phase != 'optional' else ''
+            i = next(i for i, s in enumerate(lines) if s.startswith(prefix + 'mediatek_drm'))
+            bad = lines.copy()
+            bad[i], bad[i + 1] = bad[i + 1], bad[i]
+            with self.assertRaisesRegex(ValueError, 'order after ' + phase):
+                stock_guest.check_stages('\n'.join(bad), manifest)
+        for old, new in [(' Live ', ' Coming '), ('LIVE:insmod:scp', 'LIVE:insmod:audio_ipi'),
+                         ('LIVE:vendor_dlkm:virt_fmeter\n', ''), ('MODULES-END', 'broken')]:
+            with self.assertRaises(ValueError):
+                stock_guest.check_stages(text.replace(old, new), manifest)
+
     def test_only_matching_report_pairs_can_seed_a_build(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)

@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Resolve and load the production EROFS with Android's two real modprobe binaries."""
 import argparse
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import tempfile
+
+from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
 from build import digest
 from display_image import TARGETS, TEST12, identity
 import guest
 from package import expected_dependencies
-from pair import IMAGE_SHA, REPACK, require, sha
+from pair import IMAGE_SHA, NOTE, REPACK, require, sha
 import phone_guest
 from ports_guest import FPS_SYSFS
 from remote import Remote
@@ -52,6 +55,8 @@ done
 '''
 
 CHECK = '''
+sha256sum -c /identities >/tmp/live-ids || { cat /tmp/live-ids; exit 1; }
+echo LIVE-IDENTITIES:$(grep -c ': OK$' /tmp/live-ids)
 test -e /sys/class/pnpmgr/pnpmgr/dev
 test "$(find /sys/pnpmgr -type f | wc -l)" -eq 53
 test -f /proc/defrag_gc_status
@@ -116,18 +121,59 @@ if /system/bin/modprobe -q -d . x6833b_no_such_driver; then exit 8; fi
     for name in TARGETS:
         key = norm(name)
         script += f'sha256sum /sys/kernel/btf/{key} /sys/module/{key}/notes/.note.gnu.build-id\n'
-    return script + FPS_SYSFS + CHECK + pwm.PWM
+    return script + FPS_SYSFS + pwm.PWM + CHECK
+
+
+def identities(stage, manifest):
+    """Match every resident .ko to the verified bytes of its particular stage."""
+    notes, btf = {}, {}
+    for phase in GROUPS:
+        folder = 'vendor_boot' if phase == 'vendor_boot' else 'vendor_dlkm'
+        for name in manifest[phase]:
+            key = norm(name)
+            path = f'{folder}/lib/modules/{name}'
+            raw = (stage / path).read_bytes()
+            require(sha(raw) == manifest['sha256'][path], 'stale identity source: ' + name)
+            elf = ELFFile(BytesIO(raw))
+            note = elf.get_section_by_name('.note.gnu.build-id')
+            require(note and note.data().startswith(NOTE) and note.data_size == len(NOTE) + 20 and
+                    key not in notes and ('name=' + key).encode() in
+                    elf.get_section_by_name('.modinfo').data().split(b'\0'), 'invalid module identity: ' + name)
+            notes[key] = sha(note.data())
+            # A distilled .BTF.base needs runtime relocation and may differ on
+            # this GKI. All ordinary split BTF blobs must match byte for byte.
+            section = elf.get_section_by_name('.BTF')
+            if section and not elf.get_section_by_name('.BTF.base'):
+                btf[key] = sha(section.data())
+    require(len(notes) == len(set(notes.values())) == 356 and len(btf) == 37,
+            'unexpected TEST12 build ID or BTF inventory')
+    return (''.join(f'{h}  /sys/module/{key}/notes/.note.gnu.build-id\n' for key, h in notes.items()) +
+            ''.join(f'{h}  /sys/kernel/btf/{key}\n' for key, h in btf.items()))
 
 
 def check_stages(text, manifest):
-    expected = set()
-    for phase in GROUPS[:-1]:
+    # The PL011 multiplexes kernel and userspace output. A deferred PWM
+    # printk can land even between the last character and LF in a snapshot.
+    # Keep the raw log and validate all pulse widths before separating it.
+    text = re.sub(r'\[ *\d+\.\d+\]\[ *T\d+\] mtk_disp_pwm_apply rate\[3dfd240\] '
+                  r'clk_div\[0\] div\[3b9aca00\] high_width\[\d+\] value\[\d+\] period\[2559\]\n', '', text)
+    # This kernel prepends new modules to the list backing /proc/modules. The
+    # Android loaders run serially; the temporary SCP peer exits before AUTO-OK.
+    expected = []
+    for phase in GROUPS:
         if phase == 'vendor_dlkm':
-            expected.add('virt_fmeter')
-        expected.update(norm(n) for n in manifest[phase])
-        seen = re.findall(r'^LIVE:' + phase + r':([\w.-]+)$', text, re.M)
-        require(len(seen) == len(expected) and set(seen) == expected,
-                'wrong live modules after ' + phase + ': ' + str(set(seen) ^ expected))
+            expected.append('virt_fmeter')
+        expected.extend(norm(n) for n in manifest[phase])
+        if phase == 'optional':
+            blocks = re.findall('^MODULES-BEGIN\n(.*?)^MODULES-END$', text, re.M | re.S)
+            require(len(blocks) == 1, 'missing or duplicate final /proc/modules')
+            seen = re.findall(r'^([\w.-]+) \d+ \d+ .* Live ', blocks[0], re.M)
+            require(len(seen) == len(blocks[0].splitlines()), 'non-live module after optional')
+        else:
+            seen = re.findall(r'^LIVE:' + phase + r':([\w.-]+)$', text, re.M)
+        require(len(seen) == len(expected) and set(seen) == set(expected),
+                'wrong live modules after ' + phase + ': ' + str(set(seen) ^ set(expected)))
+        require(seen[::-1] == expected, 'wrong insertion order after ' + phase)
 
 
 def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, busybox, firmware,
@@ -159,6 +205,8 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         files['test.img'] = image
         files['sums'] = work / 'sums'
         files['sums'].write_text(''.join(f'{h}  {n}\n' for n, h in sorted(source.items())))
+        files['identities'] = work / 'identities'
+        files['identities'].write_text(identities(stage, manifest))
         files.update(peer_files(probes, bundle, stage))
         scp_tree, registers = tree_file(fixture, merged, work)
         tree = work / 'combined.dtb'
@@ -168,17 +216,15 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
                          files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote)
     validate(text, 'board')
     activity = remote.verify(True)
+    pwm.check_pwm(text, 'mtk_leds', True)
     check_stages(text, manifest)
     require(text.count(indexes + '  /tmp/deps\n') == 2 and
             re.findall(r'^ALIAS:(\S+)$', text, re.M) == list(manifest['stock_aliases']) and
             set(re.findall(r'^name\s+: (lzo(?:-rle)?)$', text, re.M)) == {'lzo', 'lzo-rle'} and
             all(text.count(n + '\n') == 1 for n in ('EARLY-OK', 'AUTO-OK', 'RC-OK', 'OPTIONAL-OK',
-                                                   'INDEX:toolbox', 'INDEX:toolbox_ramdisk', 'FPS-SYSFS:OK')),
+                                                   'INDEX:toolbox', 'INDEX:toolbox_ramdisk', 'FPS-SYSFS:OK',
+                                                   'LIVE-IDENTITIES:393')),
             'incomplete Android checks')
-    block = text.split('MODULES-BEGIN\n')[1].split('MODULES-END')[0]
-    live = set(re.findall(r'^([\w.-]+) \d+ \d+ .* Live ', block, re.M))
-    expected = {norm(n) for g in GROUPS for n in manifest[g]} | {'virt_fmeter'}
-    require(len(live) == 357 and live == expected, 'unexpected modules: ' + str(live ^ expected))
     for name, h in manifest['split_btf'].items():
         require(h + '  /sys/kernel/btf/' + norm(name) + '\n' in text, 'wrong BTF: ' + name)
     for name, info in display.items():
@@ -186,10 +232,8 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         require(info['btf'] + f'  /sys/kernel/btf/{key}\n' in text and
                 info['note_sha256'] + f'  /sys/module/{key}/notes/.note.gnu.build-id\n' in text,
                 'wrong live display driver: ' + name)
-    pwm.check_pwm(text, 'mtk_leds', True)
     print(resolver, '186 early, 146 automatic, 10 explicit, two repeats, 14 optional, two built-in;',
-          len(manifest['stock_aliases']), 'aliases;', len(manifest['split_btf']) + len(display),
-          'live BTF; both display IDs and eight PWM states;', activity)
+          len(manifest['stock_aliases']), 'aliases; 356 ordered build IDs, 37 live BTF and eight PWM states;', activity)
 
 
 if __name__ == '__main__':
