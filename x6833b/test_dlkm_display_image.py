@@ -14,10 +14,26 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import display_image as display
     import fox_guest
     import fox_report
+    import mmqos_guest
     import pair
 
 
 class DisplayImageTest(unittest.TestCase):
+    def test_mmqos_control_must_reproduce_each_phone_port_once(self):
+        self.assertEqual(display.RELEASES[display.TEST21], display.RELEASES[display.TEST19])
+        self.assertEqual(display.merged_hash(display.TEST21), board_dt.ICC_MERGED)
+        self.assertNotEqual(board_dt.ICC_MERGED, board_dt.RELAY_MERGED)
+        self.assertEqual(sum(n for _, n in mmqos_guest.PORTS.values()), 59)
+        control = ''.join(f'OF: {node}: could not find phandle {port}\n'
+                          for node, (port, _) in mmqos_guest.PORTS.items())
+        mmqos_guest.validate(control, True)
+        mmqos_guest.validate('', False)
+        for bad in (control + control, control.replace('262146', '1234'), '', control.split('\n', 1)[1]):
+            with self.assertRaises(ValueError):
+                mmqos_guest.validate(bad, True)
+        with self.assertRaises(ValueError):
+            mmqos_guest.validate(control, False)
+
     def test_relay_is_bound_to_the_active_display_and_exact_release(self):
         self.assertEqual(display.RELEASES[display.TEST19], display.RELEASES[display.TEST17])
         self.assertEqual(display.merged_hash(display.TEST19), board_dt.RELAY_MERGED)

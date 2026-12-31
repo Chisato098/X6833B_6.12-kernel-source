@@ -198,7 +198,7 @@ def kms_tree(virt, merged, dest):
     """Copy the two option arrays from the merged phone tree, without any real MMIO nodes."""
     import board_dt
     from display_image import MERGED
-    require(merged and digest(merged) in (MERGED, board_dt.MERGED, board_dt.RELAY_MERGED),
+    require(merged and digest(merged) in (MERGED, board_dt.MERGED, *board_dt.RELAY_TREES),
             'use the X6833B merged display tree')
     original, guest_node = '/soc/dispsys_config@14000000', '/x6833b-kms'
     shutil.copyfile(virt, dest)
@@ -363,7 +363,7 @@ echo DRM_UNLOADED
                   '16 input and 10 present fences, eight color blobs, two off/on cycles')
     elif picture:
         import board_dt
-        enabled = int(digest(picture) != board_dt.RELAY_MERGED)
+        enabled = int(digest(picture) not in board_dt.RELAY_TREES)
         require(re.findall(r'PQ_OPTION:use_pq=(\d) engines=5 restored=1', text) == [str(enabled)] * 2,
                 'wrong merged display policy or relay ownership')
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)

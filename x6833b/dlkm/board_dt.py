@@ -11,6 +11,9 @@ BASE = '4d1bb485c0d60a7f294d713c5426852e1ff30370a2fe18d997684d20240f1611'
 MERGED = '69c95f9143ee4b4b293e05042c79e6c6edba44c454bdb921887909a3de002f3e'
 RELAY_BASE = '804c280a30ed5ee7d3030e5f613ec796a0e7e6f3f03e1446797e25f98046f2ab'
 RELAY_MERGED = '44837c5e8bc9fc757db9eeae36f36187b8a2fcdb8b92dbedf4a3b6da7f9ef3dd'
+ICC_BASE = 'eb0757728aba713fd8051262e961720f0984dd6a03e89f2e91a710c9d77220f2'
+ICC_MERGED = 'd5c5a62f5dfde10d9c62fe8c8268333b830ec790f8958a06d4a112adf45ba750'
+RELAY_TREES = (RELAY_MERGED, ICC_MERGED)
 DISPLAY = '/soc/dispsys_config@14000000'
 USE_PQ = 'MTK_DRM_OPT_USE_PQ'
 SSPM = '/sspm@10400000'
@@ -60,6 +63,38 @@ def relay(tree, stock, work):
                 display_values(changed, False) == values, 'unexpected PQ overlay delta')
         check_bindings(changed)
     return target.read_bytes()
+
+
+def interconnect(table, stock, work):
+    """Patch only the MMQoS supplier on top of the verified TEST19 DT table."""
+    from mmqos_guest import PROVIDER, paths
+
+    size = struct.unpack_from('>I', table, 4)[0]
+    require(sha(table[64:size]) == RELAY_BASE and sha(stock.read_bytes()) == OVERLAY and
+            table[size:] == bytes(-size % PAGE), 'wrong MMQoS overlay inputs')
+    old, new = work / 'relay.dtb', work / 'mmqos.dtb'
+    old.write_bytes(table[64:size])
+    overlay, merged = work / 'mmqos.dtbo', work / 'mtk_leds-merged.dtb'
+    source = '/dts-v1/; /plugin/; &{' + PROVIDER + '} { #interconnect-cells = <1>; };'
+    subprocess.run(['dtc', '-@', '-O', 'dtb', '-o', overlay], input=source, text=True, check=True)
+    subprocess.run(['fdtoverlay', '-i', old, '-o', new, overlay], check=True)
+    for src, dest in ((old, work / 'relay-merged.dtb'), (new, merged)):
+        subprocess.run(['fdtoverlay', '-i', src, '-o', dest, stock], check=True)
+    for before, after, digest in ((old, new, ICC_BASE), (work / 'relay-merged.dtb', merged, ICC_MERGED)):
+        expected = decode(before)
+        start = '\n\t\tinterconnect {\n'
+        require(expected.count(start) == 1 and sha(after.read_bytes()) == digest and
+                decode(after) == expected.replace(start, start + '\t\t\t#interconnect-cells = <0x01>;\n') and
+                paths(before, True) == paths(after, False), 'unexpected MMQoS overlay change')
+        display_values(after, False)
+        check_bindings(after)
+    data = new.read_bytes()
+    total = len(data) + 64
+    require(total == size + 16 and total <= len(table), 'MMQoS property exceeds DT table padding')
+    header = bytearray(table[:64])
+    struct.pack_into('>I', header, 4, total)
+    struct.pack_into('>I', header, 32, len(data))
+    return bytes(header) + data + bytes(len(table) - total)
 
 
 def check_delta(before, after):
