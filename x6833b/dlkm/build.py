@@ -142,6 +142,14 @@ def build(args):
     extra = out / 'providers.symvers'
     extra.write_text(''.join(lines))
     env = dict(os.environ, LOCALVERSION='', KBUILD_GENDWARFKSYMS_STABLE='1')
+    # External Kbuild leaves absolute paths in __FILE__, allocation tags
+    # and DWARF. These also change the ELF build ID before --strip-debug.
+    # Only remap compiler paths: keep the original filenames and module ABI.
+    if args.board or args.ports or args.leds or args.drm:
+        flags = [f'-fdebug-prefix-map={src}=/x6833b/kernel',
+                 f'-fdebug-prefix-map={gki}=/x6833b/gki',
+                 f'-ffile-prefix-map={out}=/x6833b/dlkm']
+        env['KCFLAGS'] = ' '.join([env.get('KCFLAGS', ''), *flags]).strip()
     if args.tools:
         tools = args.tools.resolve()
         env['PATH'] = str(tools / 'bin') + os.pathsep + env['PATH']
