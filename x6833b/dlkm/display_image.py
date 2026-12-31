@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Replace the DRM and LED providers in TEST11, retaining OrangeFox and its panel DT."""
+"""Build TEST13 or TEST14 from TEST11, preserving the panel and first-stage module order."""
 import argparse
 from io import BytesIO
 import json
@@ -12,6 +12,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 from backlight import AFTER, CHECK, OVERLAY, check_tree
+import board_dt
 from drm_image import DRM, PAGE, SALT, SUMS, compress, layout, replace_record, strip_target
 import led_lab
 from led_lab import LED
@@ -24,6 +25,7 @@ DRM_NOTE = 'f1a7bd10482f61735fc4f970642b6951bb5bc5a751d5aeda609fa1b709edd8f5'
 # Stock-stage and peripheral guests are pinned to the same two stripped
 # providers. A new display build can be evaluated before revising these pins.
 TEST13 = 'ff3dec468eb58b775485f6bd546093b10d2d3829d3ef0eb844ed5efe7f90258f'
+TEST14 = 'c69d40720d9a680c8af3e147512da0e69643ad89bc54b389416bfd9e1a468814'
 TARGETS = {DRM: 'd9bbe4283efb1435fe44a98432d90cfc289f3c0a4aabf0951e75fc0fa986c421',
            LED: '94e325120d23ec17079ed2a60dbea39e64be55bc911fe36494d8b1ec32b24f58'}
 
@@ -57,7 +59,7 @@ echo "Recovery: $node BL=$level DRM=$drm LED=$provider"'''
     return text.encode()
 
 
-def update(records, modules):
+def update(records, modules, orangefox=False):
     require(modules.keys() == PROVIDERS.keys(), 'expected only board DRM and LED providers')
     result = records.copy()
     manifest = records[SUMS][1]
@@ -73,19 +75,49 @@ def update(records, modules):
         result[key] = replace_record(records[key][0], new)
     result[SUMS] = replace_record(records[SUMS][0], manifest)
     script = diagnostic(records[CHECK][1], {name: identity(obj) for name, obj in modules.items()})
+    if orangefox:
+        import fox_report
+        import fox_stage
+        require({n: sha(data) for n, data in modules.items()} == TARGETS,
+                'use the verified TEST13 providers for the recovery fix')
+        header, stage = records['fox-stage']
+        result['fox-stage'] = replace_record(header, fox_stage.update(stage))
+        script = fox_report.update(script)
     result[CHECK] = replace_record(records[CHECK][0], script)
     return result
 
 
-def validate(base, image, modules, overlay, work):
+def payload_bytes(base, platform, dt, table, rec, orangefox):
+    if orangefox:
+        # The DT table grows within its old padding. Update its raw size in
+        # the v4 header, without moving the ramdisk table or changing alignment.
+        header = bytearray(base[:PAGE])
+        struct.pack_into('<I', header, 2100, struct.unpack_from('>I', dt, 4)[0])
+        base = bytes(header)
+    return layout(base, platform, dt, table, rec)
+
+
+def validate(base, image, modules, overlay, work, orangefox=False):
     require(sha(base) == TEST11 and len(image) == len(base) == 67108864 and
             sha(overlay.read_bytes()) == OVERLAY, 'wrong TEST11, partition capacity or stock overlay')
     before, end, platform, dt, table = REPACK['unpack'](base)
     after, end2, platform2, dt2, table2 = REPACK['unpack'](image)
-    require(list(before) == list(after) and len(after) == 4258 and after == update(before, modules) and
-            (end, platform, dt) == (end2, platform2, dt2), 'unexpected OrangeFox, platform or DTB changes')
+    require(list(before) == list(after) and len(after) == 4258 and after == update(before, modules, orangefox) and
+            (end, platform) == (end2, platform2), 'unexpected OrangeFox or platform changes')
+    if orangefox:
+        board_dt.validate(base, dt, image, dt2, overlay, work)
+        tree_hash, merged_hash = board_dt.BASE, board_dt.MERGED
+    else:
+        tree = dt[64:REPACK['u'](image, 2100)]
+        src, dest = work / 'mtk_leds.dtb', work / 'mtk_leds-merged.dtb'
+        src.write_bytes(tree)
+        subprocess.run(['fdtoverlay', '-i', src, '-o', dest, overlay], check=True)
+        require(dt == dt2 and sha(tree) == AFTER and sha(dest.read_bytes()) == MERGED, 'changed board or merged tree')
+        for path in (src, dest):
+            check_tree(path, 'mtk_leds')
+        tree_hash, merged_hash = AFTER, MERGED
     rec = image[PAGE + len(platform):PAGE + REPACK['u'](image, 24)]
-    payload = layout(base, platform, dt, table, rec)
+    payload = payload_bytes(base, platform, dt2, table, rec, orangefox)
     require(image.startswith(payload) and REPACK['u'](table2, 108) == len(rec) and
             struct.unpack_from('>4sIIQQQ', image, -64) ==
             (b'AVBf', 1, 0, len(payload), len(payload), 512), 'bad table or AVB layout')
@@ -94,31 +126,24 @@ def validate(base, image, modules, overlay, work):
     require(vbmeta.startswith(b'AVB0') and vbmeta[28:32] == bytes(4) and
             b'vendor_boot' + salt + bytes.fromhex(sha(salt + payload)) in vbmeta,
             'wrong AVB algorithm, salt or digest')
-    tree = dt[64:REPACK['u'](image, 2100)]
-    src, dest = work / 'mtk_leds.dtb', work / 'mtk_leds-merged.dtb'
-    src.write_bytes(tree)
-    subprocess.run(['fdtoverlay', '-i', src, '-o', dest, overlay], check=True)
-    require(sha(tree) == AFTER and sha(dest.read_bytes()) == MERGED, 'changed board or merged tree')
-    for path in (src, dest):
-        check_tree(path, 'mtk_leds')
     files, platform_hash = recovery_files(image)
     order = files['modules.load'].decode().splitlines()
     require(len(files) == 215 and len(order) == len(set(order)) == 186 and
             order.index(LED) < order.index(DRM) < order.index('leds-mtk-pwm.ko') and
             files['modules.load'] == files['modules.load.recovery'], 'early provider order changed')
     return {'image_sha256': sha(image), 'source': TEST11, 'size': len(image), 'avb': 'NONE',
-            'payload': len(payload), 'platform': platform_hash, 'dtb': AFTER, 'merged': MERGED,
+            'payload': len(payload), 'platform': platform_hash, 'dtb': tree_hash, 'merged': merged_hash,
             'entries': len(after), 'checksums': len(files), 'early': len(order),
             'changed': [key for key in after if after[key] != before[key]],
             'modules': {name: identity(obj) for name, obj in modules.items()}}
 
 
-def assemble(test11, bundle, drm, leds, overlay, strip, avbtool, output):
+def assemble(test11, bundle, drm, leds, overlay, strip, avbtool, output, orangefox=False):
     require(not output.exists() and not output.is_symlink(), 'use a fresh output directory')
     base = test11.read_bytes()
     require(sha(base) == TEST11, 'expected original TEST11')
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
-        root = Path(tmp) / 'test13'
+        root = Path(tmp) / ('test14' if orangefox else 'test13')
         root.mkdir()
         modules = {DRM: strip_target(bundle, drm, strip, root)}
         led = led_lab.checked(bundle, leds)
@@ -127,15 +152,17 @@ def assemble(test11, bundle, drm, leds, overlay, strip, avbtool, output):
         require(led['contract'] == led_lab.verify(bundle, root, 'target') and
                 identity(modules[LED])['btf'] == led['split_btf'][LED], 'wrong stripped LED contract')
         records, trailer, platform, dt, table = REPACK['unpack'](base)
-        rec = compress(update(records, modules), trailer)
+        rec = compress(update(records, modules, orangefox), trailer)
         del records
         image = root / 'vendor_boot.img'
-        image.write_bytes(layout(base, platform, dt, table, rec))
+        if orangefox:
+            dt = board_dt.update(base, dt, Path(tmp))
+        image.write_bytes(payload_bytes(base, platform, dt, table, rec, orangefox))
         subprocess.run([avbtool, 'add_hash_footer', '--image', image, '--partition_name', 'vendor_boot',
                         '--partition_size', str(len(base)), '--hash_algorithm', 'sha256',
                         '--algorithm', 'NONE', '--salt', SALT], check=True)
         subprocess.run([avbtool, 'verify_image', '--image', image], check=True)
-        report = validate(base, image.read_bytes(), modules, overlay, Path(tmp))
+        report = validate(base, image.read_bytes(), modules, overlay, Path(tmp), orangefox)
         (root / 'image.json').write_text(json.dumps(report, indent=2) + '\n')
         root.rename(output)
     print(json.dumps(report, indent=2))
@@ -145,4 +172,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('test11', 'bundle', 'drm', 'leds', 'overlay', 'strip', 'avbtool', 'output'):
         parser.add_argument(arg, type=Path)
+    parser.add_argument('--orangefox', action='store_true', help='include the TEST14 listener, report and board DT')
     assemble(**vars(parser.parse_args()))

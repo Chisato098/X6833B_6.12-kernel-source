@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Extend the optional TEST13 display report without changing earlier images."""
+from pair import HERE, require, sha
+
+REPORT = 'dec0cf5f820852c13bfa0a455edd7151ca82311b6bb37d3a5be3fbc7f528187e'
+MAPPING = '90ad4e6f76acbd9db7f1a010fc822599834cdbeec78f9c583cd649a18869c9d8'
+DLKM = 'ebdbb08d5361d8a0550957ae35ff82f52b36f1c3b71f26333a6ecd959c1d616e'
+
+COUNTERS = r'''        /sys[.]fox[.]d[.]stage=|scontext=u:r:recovery:s0|^recovery$|^OrangeFox/ {fox++}
+        /init: starting service .recovery.|[(]\/system\/bin\/recovery[)]/ {fox++}
+        /bootmode:(0x)?8([^0-9]|$)|in KPOC mode|init: processing action [(]charger[)]/ {charger++}
+        /init: (starting service |Service |[.][.][.] started service |Sending signal )/ &&
+            /hwcomposer|graphics[.]composer|surfaceflinger|zygote|bootanim/ {android++}
+        /^SurfaceFlinger$|^BootAnimation$|^boot_progress_|^system_server$|X6833B HRT: legacy bytes=/ {android++}
+        /init: processing action [(]sys[.]trans_recovery_reboot=1|sys[.]powerctl=.*reboot,tranRecovery/ {stuck++; android++}
+        /init: processing action [(]sys[.]boot_completed=1|scontext=u:r:mtk_hal_light:s0/ {android++}
+        /bt_drv_connac1x: Unknown symbol / {bt++}
+        /[Ff]ailed to load module|Unknown symbol |disagrees about version of symbol/ {mod++}
+        {lc=tolower($0)}
+        lc~/fence/ && lc~/timeout|timed out/ {fence++}
+        /kbase_platform_device_probe \[end\] err = 0( |$)/ {bound++}
+        /kbase_platform_device_probe \[end\] err = -[0-9]+/ {failed++}
+        /GPU BM init failed|keeping JM active/ {bm++}
+        /\[SSPM\] Reserved Memory Failed/ {memfail++}
+        /\[SSPM\] X6833B LK shared window verified/ {window++}
+        lc~/mali|kbase|gralloc|libegl/ && lc~/timeout|timed out|page fault|fatal|failed|egl_bad/ {gpu++}
+        lc~/atomic.*(commit|check)|addfb2|drmioctl/ && lc~/fail|invalid|error|timeout/ {kms++}
+        /CRTC0 hold wakelock mtk_drm_crtc_(atomic_resume|first_enable) / {on++}
+        /CRTC0 release wakelock mtk_drm_crtc_suspend / {off++}
+        /mtk_disp_pwm_apply rate\[3dfd240\] clk_div\[0\] div\[3b9aca00\] high_width\[[0-9]+\] value\[[0-9]+\] period\[2559\]/ {
+            if (match($0,/high_width\[[0-9]+\]/)) {
+                w=substr($0,RSTART+11,RLENGTH-12)+0
+                if (w<=2560 && index($0," value[" sprintf("%.0f",65536*w+2559) "]")) {
+                    pwm++; last=w; if (!w) zero++
+                }
+            }
+        }
+        /leds_mtk led_debug_log[(]344[)]/ {oldled++}
+        /leds_mtk led_debug_log[(]409[)]/ {newled++}
+        /sys[.]powerctl=.*reboot,recovery.*[(]\/system\/bin\/recovery[)]/ {again++}'''
+
+SUMMARY = '''             origin=(fox>0)+(android>0)+(charger>0)>1 ? "campuran" : (fox ? "OrangeFox" : (android ? "Android" : (charger ? "KPOC" : "?")))
+             family=oldled && !newled ? "lama" : (newled && !oldled ? "baru" : "?")
+             print "Asal=" origin " LED-log=" family " modul-err=" mod+0 " fence=" fence+0 " stuck=" stuck+0
+             if (bt) print "BT-simbol=" bt+0
+             if (bound || failed || bm || memfail || window) {
+                 print "Mali ok/gagal=" bound+0 "/" failed+0 " BM=" bm+0 " SSPM LK/gagal=" window+0 "/" memfail+0
+             }
+             if (on || off || pwm || gpu || kms) {
+                 print "CRTC on/off=" on+0 "/" off+0 " KMS-err=" kms+0 " GPU-err=" gpu+0
+                 print "PWM-log=" pwm+0 " nol=" zero+0 " akhir=" (pwm ? last "/2560" : "?")
+             }
+             if (again) print "Reboot Recovery terdeteksi. Ambil pstore saat pertama masuk."'''
+
+
+def update(script):
+    require(sha(script) == REPORT, 'expected the original TEST13 diagnostic')
+    # Reuse the exact read-only mapping check from LAYAR2. Exclude its mount
+    # and ROM inspection modes, and never display arbitrary partition digests.
+    screen = (HERE / 'screen/layar.sh').read_bytes()
+    mapping = screen[screen.index(b'mapping() ('):screen.index(b'echo "vendor_dlkm_sha256=')]
+    require(sha(mapping) == MAPPING, 'unexpected logical partition check')
+    status = (HERE / 'fox-report.sh').read_text().replace('@MAPPING@', mapping.decode()).replace('@DLKM@', DLKM)
+    text = script.decode()
+    for old, new in [('TEST13 / OrangeFox', 'TEST14 / OrangeFox'),
+                     ('# Only check an already mounted', status + '\n# Only check an already mounted'),
+                     ('        /X6833B legacy AAL:', COUNTERS + '\n        /X6833B legacy AAL:'),
+                     ('             print "HWC="', SUMMARY + '\n             print "HWC="')]:
+        require(text.count(old) == 1, 'missing diagnostic section: ' + old)
+        text = text.replace(old, new)
+    return text.encode()

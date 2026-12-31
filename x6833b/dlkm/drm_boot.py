@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Check TEST10/11/13 extracted early modules and OrangeFox tools in a diskless virt guest."""
+"""Check extracted early modules and OrangeFox tools in a diskless virt guest."""
 import argparse
 import json
 from pathlib import Path
@@ -34,7 +34,8 @@ sha256sum /sys/kernel/btf/mediatek_drm /sys/module/mediatek_drm/notes/.note.gnu.
 '''
 
 
-def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None, display=None):
+def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test11=None, display=None, orangefox=None):
+    require(not orangefox or display, 'use --display with --orangefox')
     meta = json.loads((build / 'build.json').read_text())
     report = json.loads((build / 'image.json').read_text())
     image = build / 'vendor_boot.img'
@@ -72,7 +73,7 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         if test11 or display:
             if display:
                 modules = {n: (build / n).read_bytes() for n in display_image.PROVIDERS}
-                require(display_image.validate(base.read_bytes(), data, modules, overlay, work) == report,
+                require(display_image.validate(base.read_bytes(), data, modules, overlay, work, bool(orangefox)) == report,
                         'modified display manifest')
             else:
                 backlight.validate(base, data, overlay, work)
@@ -85,6 +86,11 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         files['vendor_boot_a.img'] = image
         if test11 or display:
             files.update(pwm.reports(work, records))
+        if orangefox:
+            import fox_guest
+            inputs, script = fox_guest.report_checks(work, test9, records, orangefox)
+            files.update(inputs)
+            extra += script
         for name, (_, raw) in records.items():
             if name == SUMS or name.startswith('lib/modules/'):
                 source = work / Path(name).name
@@ -101,8 +107,11 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
         require(not errors and count == (19536 if display else 19534) and len(selected) == 344,
                 f'review {count} symbol versions: ' + str(errors[:5]))
         verify_signatures([files['lib/modules/zram.ko']], (bundle / 'module-cert.x509').read_bytes())
+        # The OrangeFox variant starts eight extra mksh processes, including
+        # one full read of the 73,920-sector logical partition under TCG.
         text = guest.run(pair / 'Image', dtb, busybox, setup + load.HEADER + CHECK + extra + load.FOOTER,
-                         files, log, timeout=480, registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
+                         files, log, timeout=1200 if orangefox else 480,
+                         registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
     early = load.analyze(text, {'vendor_boot': manifest['vendor_boot']})['vendor_boot']
     note = NOTE + bytes.fromhex(meta['drm_build_id'])
     require(early['loaded'] == 186 and 'EARLY-SHA-OK' in text and 'EARLY-INDEX-OK' in text and
@@ -119,7 +128,10 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
     if test11 or display:
         pwm.check_pwm(text, 'mtk_leds', bool(display))
         pwm.check_report(text, bool(display))
-        print('TEST13' if display else 'TEST11', 'stock LED path, eight PWM states and optional OrangeFox report verified')
+        if orangefox:
+            fox_guest.validate_reports(text)
+            print('TEST14 OrangeFox: listeners, previous boot classification, DLKM mapping and six refusals')
+        print('Verified stock LED path, eight PWM states and optional OrangeFox report')
     print(f'{count:,} symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')
 
 
@@ -132,4 +144,5 @@ if __name__ == '__main__':
                        help='verify TEST11 against the TEST10 build and raw stock overlay')
     group.add_argument('--display', type=Path, nargs=2, metavar=('TEST11', 'OVERLAY'),
                        help='verify the rebuilt DRM and LED modules against TEST11 and the stock overlay')
+    parser.add_argument('--orangefox', type=Path, metavar='DLKM', help='also verify the TEST14 changes')
     execute(**vars(parser.parse_args()))

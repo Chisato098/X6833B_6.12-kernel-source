@@ -7,6 +7,7 @@ import shlex
 import tempfile
 
 import fox_stage
+import fox_report
 import guest
 from pair import IMAGE_SHA, REPACK, VENDOR_SHA, require, sha
 import phone_guest
@@ -84,7 +85,141 @@ def checks(work, original, revised):
 
 def validate(text):
     require(text.count('FOX-OLD:dual-rejected\n') == 1 and 'FOX-FAIL' not in text and
-            text.count(f'FOX-CHECKS:{len(CASES) + 3}\n') == 1, 'missing recovery filter tests')
+             text.count(f'FOX-CHECKS:{len(CASES) + 3}\n') == 1, 'missing recovery filter tests')
+
+
+# Run the unmodified diagnostic against the release image and a read-only
+# loop, then invalidate its synthetic device-mapper metadata one field at a time.
+MAPPING = r'''
+ln -s toybox /system/bin/timeout
+mkdir -p /tmp/class/sdc63 /tmp/class/dm-3/dm /tmp/class/dm-3/slaves /tmp/fdt/sspm@10400000
+echo 259:47 >/tmp/class/sdc63/dev
+echo PARTNAME=super >/tmp/class/sdc63/uevent
+losetup -r /dev/block/loop3 /dlkm.img
+dev=$(cat /sys/block/loop3/dev)
+mknod /dev/block/dm-3 b 7 "${dev#*:}"
+base=/tmp/class/dm-3
+ln -s /sys/class/block/sdc63 $base/slaves/sdc63
+echo vendor_dlkm_a >$base/dm/name
+echo 0 >$base/dm/suspended
+echo 73920 >$base/size
+echo "$dev" >$base/dev
+echo 42 >$base/diskseq
+cat >/system/bin/getprop <<'EOF'
+#!/bin/sh
+case "$1" in
+    ro.bootmode) echo recovery ;;
+    ro.product.device) echo Infinix-X6833B ;;
+    ro.boot.hardware) echo mt6789 ;;
+    ro.boot.slot_suffix) echo _a ;;
+    sys.fox.d.stage) echo recovery ;;
+    sys.fox.d.accepted) echo 1 ;;
+    sys.fox.d.reason) echo PRIVATE-MESSAGE ;;
+    *) exit 1 ;;
+esac
+EOF
+mount --bind /tmp/fdt /sys/firmware/devicetree/base
+sspm=/tmp/fdt/sspm@10400000
+printf '\161\007\000\000' >$sspm/sspm_res_ram_start
+printf '\000\000\000\000' >$sspm/sspm-res-ram-start
+mkdir -p /tmp/probe2/pstore
+mount --bind /tmp/probe2 /sys/fs
+cp /kpoc /tmp/probe2/pstore/console-ramoops-0
+cp /fox /tmp/probe2/pstore/pmsg-ramoops-0
+cat /proc/self/mountinfo >/tmp/mounts
+cut -d' ' -f1 /proc/modules >/tmp/modules
+refused=0
+runcheck() {
+    /system/bin/sh /cek11 >/tmp/result
+    grep -Fxq "vendor_dlkm_a=$1" /tmp/result
+    grep -Fxq 'FOX: tahap=recovery siap=1 stop=?' /tmp/result
+    if grep -E 'PRIVATE|0x71|71070000|[a-f0-9]{32}' /tmp/result; then exit 1; fi
+    cmp /tmp/mounts /proc/self/mountinfo
+    cut -d' ' -f1 /proc/modules >/tmp/after
+    cmp /tmp/modules /tmp/after
+    cmp /kpoc /tmp/probe2/pstore/console-ramoops-0
+    cmp /fox /tmp/probe2/pstore/pmsg-ramoops-0
+    test "$(cat "$led/brightness")" = 409
+    if [ "$1" = '?' ]; then
+        refused=$((refused+1))
+        echo MAPPING-REFUSED:$refused
+    fi
+}
+runcheck TEST14
+grep -Fxq 'LK saat ini: 5.10=1 6.12=0' /tmp/result
+grep -Fxq 'Asal=KPOC LED-log=baru modul-err=1 fence=0 stuck=0' /tmp/result
+grep -Fxq 'BT-simbol=1' /tmp/result
+grep -Fxq 'Mali ok/gagal=1/0 BM=1 SSPM LK/gagal=0/1' /tmp/result
+grep -Fxq 'Asal=OrangeFox LED-log=lama modul-err=0 fence=0 stuck=0' /tmp/result
+grep -Fxq 'PWM-log=1 nol=0 akhir=255/2560' /tmp/result
+grep -Fxq 'CRTC on/off=1/1 KMS-err=0 GPU-err=0' /tmp/result
+echo MAPPING-OK
+echo 1 >$base/dm/suspended
+printf '\001\002\003' >$sspm/sspm_res_ram_start
+printf '\000\000\000\000\001' >$sspm/sspm-res-ram-start
+runcheck '?'
+grep -Fxq 'LK saat ini: 5.10=? 6.12=?' /tmp/result
+echo 0 >$base/dm/suspended
+echo 73919 >$base/size
+runcheck '?'
+echo 73920 >$base/size
+echo 7:99 >$base/dev
+runcheck '?'
+echo "$dev" >$base/dev
+echo 0 >$base/diskseq
+runcheck '?'
+echo 42 >$base/diskseq
+mkdir -p /tmp/class/dm-7/dm
+echo vendor_dlkm_a >/tmp/class/dm-7/dm/name
+runcheck '?'
+rm /tmp/class/dm-7/dm/name
+ln -s /sys/class/block/sdc63 $base/slaves/other
+runcheck '?'
+umount /sys/fs
+umount /sys/firmware/devicetree/base
+losetup -d /dev/block/loop3
+echo MAPPING-REFUSALS:$refused
+'''
+
+
+def report_checks(work, test9, records, image):
+    require(sha(image.read_bytes()) == fox_report.DLKM, 'expected the TEST14 vendor_dlkm image')
+    old = REPACK['unpack'](test9.read_bytes())[0]['fox-stage'][1]
+    files, script = checks(work, old, records['fox-stage'][1])
+    files['dlkm.img'] = image
+    files['kpoc'] = work / 'kpoc'
+    files['kpoc'].write_text('''PRIVATE-MESSAGE
+mtk_rtc_probe, bootmode:8
+init: processing action (charger) from (/vendor/etc/init/hw/init.mt6789.rc:76)
+[SSPM] Reserved Memory Failed
+bt_drv_connac1x: Unknown symbol connsys_log_init (err -2)
+leds_mtk led_debug_log(409)
+GPU BM init failed (JM), keeping JM active
+kbase_platform_device_probe [end] err = 0
+''')
+    files['fox'] = work / 'fox'
+    files['fox'].write_text('''recovery
+avc: denied { read } scontext=u:r:recovery:s0 tcontext=u:object_r:bootanim_system_prop:s0
+init: Parsing file /vendor/etc/init/init.stucklogo.rc...
+leds_mtk led_debug_log(344)
+[DISP]CRTC0 hold wakelock mtk_drm_crtc_atomic_resume 12 cnt(1)
+[DISP]CRTC0 release wakelock mtk_drm_crtc_suspend 13 cnt(0)
+mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] high_width[255] value[16714239] period[2559]
+mtk_disp_pwm_apply rate[3dfd240] clk_div[0] div[3b9aca00] high_width[42] value[1] period[2559]
+PRIVATE-MESSAGE
+''')
+    return files, script + MAPPING
+
+
+def validate_reports(text):
+    validate(text)
+    require(text.count('MAPPING-OK\n') == text.count('MAPPING-REFUSALS:6\n') == 1 and
+            [s for s in text.splitlines() if s.startswith('MAPPING-REFUSED:')] ==
+            [f'MAPPING-REFUSED:{n}' for n in range(1, 7)] and
+            text.count('vendor_dlkm_a=?\n') == text.count('TEST14 / OrangeFox / slot a\n') == 2 and
+            text.count('FOX: tahap=? siap=? stop=-\n') == 2 and
+            text.count('Asal=Android LED-log=? modul-err=0 fence=0 stuck=0\n') == 2 and
+            'PRIVATE-MESSAGE' not in text, 'incorrect mapping or OrangeFox output')
 
 
 def execute(boot, test9, pair, fixture, busybox, log):
