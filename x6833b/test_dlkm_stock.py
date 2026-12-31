@@ -14,6 +14,7 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     import baseline
     import build
     import display_image
+    import gpu_lab
     import pair
     import ports
     import ports_guest
@@ -138,13 +139,15 @@ class StockStageTest(unittest.TestCase):
                     ports_guest.display_providers(drm)
 
     def test_staging_recomputes_sources_and_provider_set(self):
-        for mode in ('board', 'gc', 'perf'):
+        for mode in ('board', 'gc', 'perf', 'mali', 'sspm'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as name:
                 root = Path(name)
                 if mode == 'board':
                     files = {n: DLKM / n for n in build.LOCAL_INPUTS}
                     files.update(build.board_sources(DLKM.parent.parent))
                     providers = ['transsion_tranlog', *build.BOARD_PROVIDERS]
+                elif mode in stock.GPU:
+                    files, providers, _ = gpu_lab.prepare(DLKM.parent.parent, root, mode)
                 else:
                     files, providers, _ = ports.prepare(DLKM.parent.parent, root, mode)
                 for key, path in files.items():
@@ -157,10 +160,19 @@ class StockStageTest(unittest.TestCase):
                     stock.check_sources(data | {'providers': {}}, root, mode)
                 with self.assertRaisesRegex(ValueError, 'stale sources'):
                     stock.check_sources(data | {'sources': data['sources'] | {'virt-rv.c': 'fake'}}, root, mode)
-                changed = 'ddk.mk' if mode == 'perf' else 'Kbuild'
+                changed = 'ddk.mk' if mode in ('perf', 'mali') else 'Kbuild'
                 (root / changed).write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'build rules|stale sources'):
                     stock.check_sources(data, root, mode)
+
+    def test_gpu_builds_require_production_mode(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for mode in stock.GPU:
+                for other in ('model', 'model-base', 'peer', 'mali-base', 'sspm-base'):
+                    (root / 'build.json').write_text(json.dumps({'gpu': other}))
+                    with self.assertRaisesRegex(ValueError, 'unexpected .* build'):
+                        stock.production(root, root, mode, '', '')
 
     def test_missing_speaker_reference_still_requires_the_entire_abi(self):
         obj = SimpleNamespace(aliases=['of:speaker'], depends=('scp', 'audio_ipi'), vermagic='6.12')

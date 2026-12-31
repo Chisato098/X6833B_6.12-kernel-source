@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Reconcile all X6833B stock vendor_dlkm requests with the TEST13 first stage."""
+"""Reconcile the stock vendor_dlkm requests with the pinned first stage and BSP."""
 import argparse
 from collections import Counter
 import gzip
@@ -14,6 +14,7 @@ from elftools.elf.elffile import ELFFile
 from baseline import checked
 from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, board_sources, digest, image_btf
 from display_image import TARGETS, TEST13, identity
+import gpu_lab
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
 from test9_stage import (ANDROID, DLKM, REPORT, SIGNATURE, check_versions, norm, read_symvers,
@@ -22,6 +23,7 @@ from test9_stage import (ANDROID, DLKM, REPORT, SIGNATURE, check_versions, norm,
 BOARD = set('audio_ipi mtk-scp-audiocommon mtk-scp-audio fair fs3xxx_haptic look_around shrink_slabd trans_sched vcp'.split())
 PERF = {'fpsgo', 'pnpmgr', 'tran_fre', 'mtk_fpsgo_v3'}
 STORAGE = {'dev_gc', 'defrag_gc_ko'}
+GPU = {'sspm': gpu_lab.SSPM, 'mali': gpu_lab.MALI}
 REPEATED = {'fpsgo.ko', 'tran_fre.ko'}
 BUILTIN = {'lzo.ko', 'lzo-rle.ko'}
 GROUPS = ('vendor_boot', 'vendor_dlkm', 'insmod', 'optional')
@@ -35,9 +37,10 @@ def check_sources(data, folder, mode):
         providers = ['transsion_tranlog', *BOARD_PROVIDERS]
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            sources, providers, _ = ports.prepare(src, Path(tmp), mode)
-            if mode == 'perf':
-                require(digest(Path(tmp) / 'ddk.mk') == digest(folder / 'ddk.mk'), 'changed FPSGO build rules')
+            builder = gpu_lab if mode in GPU else ports
+            sources, providers, _ = builder.prepare(src, Path(tmp), mode)
+            if mode in ('perf', 'mali'):
+                require(digest(Path(tmp) / 'ddk.mk') == digest(folder / 'ddk.mk'), 'changed build rules: ' + mode)
     require(set(providers) == data['providers'].keys() and
             data['sources'] == {key: digest(path) for key, path in sources.items()} and
             all(digest(folder / key) == h for key, h in data['sources'].items()),
@@ -47,9 +50,10 @@ def check_sources(data, folder, mode):
 def production(bundle, folder, mode, btf, release):
     """Only select deployment objects from an exact, production-mode build."""
     data = json.loads((folder / 'build.json').read_text())
-    keys = {'board': BOARD, 'perf': PERF, 'gc': STORAGE}[mode]
+    keys = {GPU[mode]} if mode in GPU else {'board': BOARD, 'perf': PERF, 'gc': STORAGE}[mode]
+    group = data.get('gpu') if mode in GPU else data.get('ports', 'board')
     expected = keys | ({'aw862xx_haptic', 'mtk_gpueb', 'scp'} if mode == 'board' else set())
-    require(data.get('ports', 'board') == mode and data['release'] == release and
+    require(group == mode and data['release'] == release and
             data['image'] == IMAGE_SHA and data['kernel_symvers'] == SYM_SHA and
             data['base_btf'] == btf and set(data['modules']) == {n + '.ko' for n in expected} and
             data['modules'].keys() == data['split_btf'].keys(), 'unexpected ' + mode + ' build')
@@ -61,6 +65,8 @@ def production(bundle, folder, mode, btf, release):
         require(digest(bundle / 'modules' / (name + '.ko')) == h, 'changed provider: ' + name)
     if mode == 'board':
         require(data['tinysys'] == ports.verify_providers(bundle, folder), 'unexpected SCP/audio base')
+    elif mode in GPU:
+        require(data['contract'] == gpu_lab.verify(bundle, folder, mode), 'wrong GPU contract: ' + mode)
     else:
         require(data['contract'] == ports.verify(bundle, folder, mode), 'wrong contract for ' + mode)
     return {n: (folder / n, data['split_btf'][n]) for n in data['modules'] if Path(n).stem in keys}
@@ -140,7 +146,7 @@ def coverage(stock, groups):
     return inventory
 
 
-def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
+def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=None):
     require(not output.exists() and not output.is_symlink(), 'use a new staging directory')
     base, report = checked(baseline)
     DLKM['validate_source'](baseline)
@@ -161,6 +167,10 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
     new = {}
     for mode, directory in [('board', board), ('perf', perf), ('gc', gc)]:
         new.update(production(bundle, directory, mode, btf, base['release']))
+    if gpu is not None:
+        require(len(gpu) == len(GPU), 'provide both MT6789 SSPM and hardware Mali builds')
+        for mode, directory in zip(GPU, gpu):
+            new.update(production(bundle, directory, mode, btf, base['release']))
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / 'stage'
         early, late = (root / n / 'lib/modules' for n in GROUPS[:2])
@@ -172,7 +182,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
             (early / n).write_bytes(files[n])
         for group in GROUPS[1:]:
             for n in base[group]:
-                if n not in (ports.CORE, 'audio_ipi.ko', 'mtk-scp-audiocommon.ko'):
+                if n not in new:
                     shutil.copyfile(baseline / DLKM['PREFIX'] / n, late / n)
         for n, (source, split) in new.items():
             require(not (late / n).exists() and not (early / n).exists(), 'duplicate: ' + n)
@@ -181,6 +191,9 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
                 elf = ELFFile(stream)
                 require(sha(elf.get_section_by_name('.BTF').data()) == split and
                         not elf.get_section_by_name('.debug_info'), 'BTF/strip mismatch: ' + n)
+        if gpu:
+            for mode in GPU:
+                gpu_lab.verify(bundle, late, mode)
         mods = {norm(p.name): REPORT['read_module'](p) for d in (early, late) for p in d.glob('*.ko')}
         require(all(mods.values()) and len({m.vermagic for m in mods.values()}) == 1,
                 'module name or release mismatch')
@@ -193,7 +206,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
         verify_signatures(signed, cert)
         REPORT['check_board_bindings'](selected)
         count, errors = check_versions(selected, read_symvers(bundle / 'vmlinux.symvers'))
-        require(not errors, str(errors[:10]))
+        require(not errors and count == (20211 if gpu else 20202), f'review {count} versions: {errors[:10]}')
         metadata, external, skipped = ANDROID['metadata'](
             mods, list(map(norm, names)), list(map(norm, result['vendor_dlkm'])),
             '/vendor_dlkm/lib/modules', list(map(norm, result['vendor_boot'])))
@@ -222,4 +235,6 @@ if __name__ == '__main__':
     for key in 'baseline vendor_boot bundle board perf gc output'.split():
         parser.add_argument(key, type=Path)
     parser.add_argument('--strip', default='llvm-strip')
+    parser.add_argument('--gpu', type=Path, nargs=2, metavar=('SSPM', 'MALI'),
+                        help='replace the two BSP modules with the X6833B production builds')
     build(**vars(parser.parse_args()))
