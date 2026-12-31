@@ -9,16 +9,20 @@ ccflags-y += -I$(vendor)/include -I$(vendor)/include/linux/soc/mediatek \
 	-I$(mtk)/vcp/include -I$(mtk)/trusted_mem -DCONFIG_MTK_CMDQ_MBOX_EXT_MODULE=1 \
 	-I$(vendor)/drivers/dma-buf/heaps -DCONFIG_MTK_AEE_FEATURE=1 \
 	-DCONFIG_MTK_AEE_AED_MODULE=1 -DCONFIG_MTK_IOMMU_MISC_SECURE=1
-ifneq ($(filter target guest,$(X6833B_VCU)),)
+ifneq ($(filter target guest guest-life,$(X6833B_VCU)),)
 ccflags-y += -DX6833B_VCU_IPI
 endif
 ifneq ($(filter target base,$(X6833B_VCU)),)
 ccflags-y += -DCONFIG_DEVICE_MODULES_MTK_IOMMU_MODULE=1
-else ifneq ($(filter guest guest-base,$(X6833B_VCU)),)
+else ifneq ($(filter guest guest-base guest-life,$(X6833B_VCU)),)
 # QEMU virt has no MTK IOMMU. The guest uses the queue and CPU shared
 # memory only. Never distribute this fixture as a board KO.
 ccflags-y += -include linux/iommu.h
-obj-m += vcu_peer.o
+ifeq ($(X6833B_VCU),guest-life)
+obj-m += vcu_life.o
 else
-$(error Select X6833B_VCU=base, guest-base, target or guest)
+obj-m += vcu_peer.o
+endif
+else
+$(error Select X6833B_VCU=base, guest-base, target, guest or guest-life)
 endif

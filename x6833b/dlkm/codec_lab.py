@@ -25,7 +25,7 @@ IOMMU_FUNCTIONS = {'mtk_vcu_probe', 'mtk_vcu_io_probe', 'mtk_vcu_mmap',
 
 def verify_transport(bundle, folder, mode):
     """The test driver omits IOMMU setup; keep the real send and receive code."""
-    if mode not in ('base', 'target', 'guest-base', 'guest'):
+    if mode not in ('base', 'target', 'guest-base', 'guest', 'guest-life'):
         raise ValueError('unexpected transport mode')
     old, new = bundle / 'modules' / VCU, folder / VCU
     if digest(old) != VCU_REF:

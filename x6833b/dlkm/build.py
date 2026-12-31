@@ -107,7 +107,10 @@ def build(args):
                   vcu / 'mtk_vcu.h', vcu / 'mtk_vcodec_mem.h']
         providers = VCU_PROVIDERS
         expected = {'mtk-vcu'}
-        if args.vcu.startswith('guest'):
+        if args.vcu == 'guest-life':
+            inputs.append(HERE / 'vcu/vcu_life.c')
+            expected.add('vcu_life')
+        elif args.vcu.startswith('guest'):
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
     if args.codec:
@@ -251,7 +254,7 @@ if __name__ == '__main__':
     parser.add_argument('--tools', type=Path, help='Android kernel tools with bin/ and lib64/')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
-    mode.add_argument('--vcu', choices=('base', 'guest-base', 'target', 'guest'),
+    mode.add_argument('--vcu', choices=('base', 'guest-base', 'target', 'guest', 'guest-life'),
                       help='build only VCU for the board or diskless virt')
     mode.add_argument('--codec', choices=('base', 'guest-base', 'target', 'guest'),
                       help='build the MT6789 video decoder and encoder')

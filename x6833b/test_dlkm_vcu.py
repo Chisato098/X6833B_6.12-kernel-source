@@ -24,6 +24,20 @@ class VcuTest(unittest.TestCase):
                        f'mtk_vcu_release name: v3avpud pid {n} open_cnt 1\nDAEMON_STOP:{n}\n'
                        for n in (1, 2))
         codec_guest.validate_service(good, {})
+        lifecycle = good
+        for n in (1, 2):
+            ack = ''.join(f'LIFE_ACK:cmd={cmd} bytes=32 callbacks=4\n'
+                          for cmd in ('a000', 'a005', 'a004', 'a003'))
+            ack += ('LIFE_ACK:cmd=1000 bytes=24 callbacks=3\n'
+                    'LIFE_ACK:cmd=1003 bytes=16 callbacks=3\n'
+                    f'LIFE_COUNTS:0 {5*n} {5*n} {5*n} {4*n} {n} 0\n')
+            lifecycle = lifecycle.replace(f'DAEMON_STOP:{n}', ack + f'DAEMON_STOP:{n}')
+        codec_guest.validate_service(lifecycle, {}, lifecycle=True)
+        for bad in (good, lifecycle.replace('cmd=a005', 'cmd=a003'),
+                    lifecycle.replace('callbacks=4', 'callbacks=3'),
+                    lifecycle.replace('10 10 10', '10 9 10'), lifecycle.replace('8 2 0', '8 2 1')):
+            with self.assertRaises(ValueError):
+                codec_guest.validate_service(bad, {}, lifecycle=True)
         for bad in (good.replace('pid 2', 'pid 1'), good.replace('rows=28', 'rows=0'),
                     good.replace('raw=14', 'raw=0'), good.replace('avc=1', 'avc=0'),
                     good.replace('DAEMON_STOP:1', ''), good + 'vcu ipi 1 ack time out !0',
@@ -59,10 +73,11 @@ class VcuTest(unittest.TestCase):
     def test_guest_cannot_enter_target_bundle(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'build.json').write_text(json.dumps({'vcu': 'guest'}))
-            with self.assertRaisesRegex(ValueError, 'VCU variant'):
-                pair.replace_vcu(root / 'bundle', root, root / 'out')
-            self.assertFalse((root / 'out').exists())
+            for variant in ('guest', 'guest-life'):
+                (root / 'build.json').write_text(json.dumps({'vcu': variant}))
+                with self.assertRaisesRegex(ValueError, 'VCU variant'):
+                    pair.replace_vcu(root / 'bundle', root, root / 'out')
+                self.assertFalse((root / 'out').exists())
 
     def test_abi_matrix_is_exact(self):
         split = {'mtk-vcu.ko': '0' * 64, 'vcu_peer.ko': '1' * 64}

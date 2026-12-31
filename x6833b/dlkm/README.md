@@ -244,6 +244,12 @@ run_codec() {
 run_codec base guest-base control --baseline
 run_codec target guest ipi
 run_codec target guest service --service "$ROM" "$RUNTIME" "$VNDK31"
+python3 "$D/build.py" "$GKI" "$BUNDLE" "$OUT/vcu-guest-life" --llvm "$LLVM/bin" \
+    --tools "$TOOLS" --gendwarfksyms "$DWARF" --vcu guest-life
+python3 "$D/codec_guest.py" "$P" "$OUT/stage" "$BUNDLE" "$OUT/codec-target" \
+    "$OUT/codec-guest" "$OUT/vcu-guest-life" "$P/virt" "$LLVM/bin" "$BUSYBOX" \
+    "$OUT/lifecycle.log" --transport-target "$OUT/vcu-target" --lifecycle \
+    --service "$ROM" "$RUNTIME" "$VNDK31"
 ```
 
 Run in Bash. `$ROM` is the extracted X6833B V908 dump with V753 vendor
@@ -259,8 +265,12 @@ It waits for both the shared-memory mapping and the daemon's INIT message,
 then checks that the protocol resets when each process exits. The guest
 temporarily bind-mounts the MT6789 model string over the userspace model
 file for the chip reader. The kernel's device tree retains its virt model.
-These tests cover capability discovery and daemon restart. They do not
-exercise actual bitstreams, codec IRQs or IOMMU mappings on the phone.
+The optional `guest-life` helper also runs AVC control requests through
+the same daemon. Two cycles produced twelve acknowledgements and fourteen
+codec-selection callbacks, released ten scratch pages and left no open
+handles. Register mappings use private RAM on QEMU virt. Never stage this
+helper on a phone. The tests do not exercise actual bitstreams, codec IRQs
+or IOMMU mappings on the phone.
 
 ## Historical TEST11 display trial with vendor_dlkm TEST2
 

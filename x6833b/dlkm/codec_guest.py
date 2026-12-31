@@ -45,6 +45,7 @@ printf 'MT6789\000' >/tmp/chip
 mount -o bind /tmp/chip /proc/device-tree/model
 cmp /tmp/chip /proc/device-tree/model
 key=$(cat /sys/class/vcu-test/vcu-test/dev)
+@LIFE_DEVICE@
 mknod -m 660 /dev/vcu c ${key%:*} ${key#*:}
 chown 1013:1000 /dev/vcu
 sha256sum /sys/kernel/btf/mtk_vcu /sys/kernel/btf/mtk_vcodec_dec /sys/kernel/btf/mtk_vcodec_enc
@@ -68,10 +69,12 @@ for cycle in 1 2; do
         done
     done
     echo 2 >/sys/module/mtk_vcodec_enc/parameters/query
+    @LIFE_RUN@
     kill -TERM $pid
     wait $pid || :
     trap - EXIT
     if (echo 5 >/sys/module/mtk_vcodec_dec/parameters/query) 2>/dev/null; then exit 1; fi
+    @LIFE_STOP@
     echo DAEMON_STOP:$cycle
 done
 umount /proc/device-tree/model
@@ -79,14 +82,36 @@ test "$(tr -d '\000' </proc/device-tree/model)" = linux,dummy-virt
 '''
 
 
-def validate_service(text, split):
+def service_script(lifecycle):
+    device = '''mknod -m 660 /dev/vcu-test c ${key%:*} ${key#*:}
+insmod /lib/modules/vcu_life.ko 3<>/dev/vcu-test
+key=$(cat /sys/class/misc/vcu-life/dev)
+sha256sum /sys/kernel/btf/vcu_life
+life=/sys/module/vcu_life/parameters/lifecycle'''
+    run = 'echo "$cycle" >"$life" || { cat "$life"; exit 1; }'
+    stop = 'echo LIFE_COUNTS:$(cat "$life")'
+    script = SERVICE
+    for key, expr in [('DEVICE', device), ('RUN', run), ('STOP', stop)]:
+        script = script.replace('@LIFE_' + key + '@', expr if lifecycle else '')
+    return script
+
+
+def validate_service(text, split, lifecycle=False):
     expected = ['CODEC_SERVICE:enc=0 sizes=0 rows=28 avc=1 raw=19',
                 'CODEC_SERVICE:enc=0 sizes=1 rows=8 avc=1 raw=0',
                 'CODEC_SERVICE:enc=1 sizes=0 rows=19 avc=1 raw=14',
                 'CODEC_SERVICE:enc=1 sizes=1 rows=2 avc=1 raw=0']
-    rows = re.findall(r'(?:DAEMON_|CODEC_).*', text)
-    require(rows == [line for n in (1, 2) for line in [f'DAEMON_START:{n}', *expected, f'DAEMON_STOP:{n}']],
-            'V753 codec tables or restart mismatch')
+    rows = re.findall(r'(?:DAEMON_|CODEC_|LIFE_).*', text)
+    wanted = []
+    for n in (1, 2):
+        wanted.extend([f'DAEMON_START:{n}', *expected])
+        if lifecycle:
+            for cmd, size, callbacks in [('a000', 32, 4), ('a005', 32, 4), ('a004', 32, 4),
+                                         ('a003', 32, 4), ('1000', 24, 3), ('1003', 16, 3)]:
+                wanted.append(f'LIFE_ACK:cmd={cmd} bytes={size} callbacks={callbacks}')
+            wanted.append(f'LIFE_COUNTS:0 {5*n} {5*n} {5*n} {4*n} {n} 0')
+        wanted.append(f'DAEMON_STOP:{n}')
+    require(rows == wanted, 'V753 codec tables, lifecycle or restart mismatch')
     opened = re.findall(r'mtk_vcu_open name: v3avpud pid (\d+) ', text)
     closed = re.findall(r'mtk_vcu_release name: v3avpud pid (\d+) open_cnt 1', text)
     require(opened == closed and len(set(opened)) == len(opened) == 2 and
@@ -99,17 +124,20 @@ def validate_service(text, split):
 
 
 def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log, baseline=False,
-            transport_target=None, service=None):
+            transport_target=None, service=None, lifecycle=False):
     require(digest(pair / 'Image') == IMAGE_SHA, 'use the verified BSP kernel')
+    require(not lifecycle or (service and transport_target and not baseline), 'lifecycle requires V753 service')
+    guest_mode = 'guest-base' if baseline else 'guest'
     files = dependencies(stage, codec=True)
     split = {}
     for folder, mode in [(target, 'base' if baseline else 'target'),
-                         (peer, 'guest-base' if baseline else 'guest'), (vcu, 'guest-base' if baseline else 'guest')]:
+                         (peer, guest_mode), (vcu, 'guest-life' if lifecycle else guest_mode)]:
         meta = json.loads((folder / 'build.json').read_text())
         require(meta['image'] == IMAGE_SHA and all(digest(folder / n) == h for n, h in meta['modules'].items()),
                 'changed guest inputs')
         if folder == vcu:
-            require(meta['vcu'] == mode and set(meta['modules']) == {'mtk-vcu.ko', 'vcu_peer.ko'},
+            helper = 'vcu_life.ko' if lifecycle else 'vcu_peer.ko'
+            require(meta['vcu'] == mode and set(meta['modules']) == {'mtk-vcu.ko', helper},
                     'expected a VCU guest build')
             codec_lab.verify_transport(bundle, vcu, mode)
             if transport_target:
@@ -117,7 +145,7 @@ def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log,
                 before, after = (functions(f / codec_lab.VCU) for f in (transport_target, vcu))
                 require({n for n in before.keys() | after.keys() if before.get(n) != after.get(n)} ==
                         codec_lab.IOMMU_FUNCTIONS, 'unexpected transport fixture differences')
-            names = ['mtk-vcu.ko']
+            names = ['mtk-vcu.ko', helper] if lifecycle else ['mtk-vcu.ko']
         else:
             require(meta['codec'] == mode and set(meta['modules']) == codec_lab.REFS.keys() and
                     meta['contract'] == codec_lab.verify(bundle, folder, mode), 'wrong codec build')
@@ -130,7 +158,7 @@ def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log,
         before, after = functions(target / name), functions(peer / name)
         require(before.items() <= after.items() and 'request' in after.keys() - before.keys(),
                 'guest changed production instructions: ' + name)
-    script = 'set -eu\n' + ''.join('insmod /' + f + '\n' for f in files)
+    script = 'set -eu\n' + ''.join('insmod /' + f + '\n' for f in files if f != 'lib/modules/vcu_life.ko')
     client = '''
 key=$(cat /sys/class/vcu-test/vcu-test/dev)
 mknod /dev/vcu-test c ${key%:*} ${key#*:}
@@ -148,15 +176,17 @@ cat /tmp/results
         if service:
             import vendor_runtime
             require(not baseline and transport_target, 'use both production targets with the V753 service')
-            script += vendor_runtime.install(work, files, vendor_runtime.DAEMON, *service) + SERVICE
+            script += vendor_runtime.install(work, files, vendor_runtime.DAEMON, *service) + service_script(lifecycle)
         else:
             files.update({p.name: p for p in clients(llvm, work, HERE / 'codec/client.c')})
             script += client
         text = guest.run(pair / 'Image', tree, busybox, script, files, log, registers=fixture / 'sram.bin',
                          firmware=pair / 'tfa.bin')
     if service:
-        validate_service(text, split)
+        validate_service(text, split, lifecycle)
         print('V753 v3avpud: two starts, 28 decoder and 19 encoder formats; 8/2 frame sizes, AVC and raw')
+        if lifecycle:
+            print('V753 AVC control: 12 ACKs, 14 callbacks, eight VB2 and ten scratch pages, two clean stops')
         return
     validate(text, split, baseline)
     print('VCU: AArch32 and AArch64, native tables, ' +
@@ -168,6 +198,7 @@ if __name__ == '__main__':
     for key in 'pair stage bundle target peer vcu fixture llvm busybox log'.split():
         parser.add_argument(key, type=Path)
     parser.add_argument('--baseline', action='store_true', help='reproduce the original 0xa100 timeout')
+    parser.add_argument('--lifecycle', action='store_true', help='test AVC control messages with guest-life')
     parser.add_argument('--transport-target', type=Path, help='compare the matching IOMMU-enabled VCU build')
     parser.add_argument('--service', type=Path, nargs=3, metavar=('ROM', 'RUNTIME', 'VNDK31'),
                         help='run the unmodified V753 daemon with extracted Android APEX roots')
