@@ -36,7 +36,8 @@ class DrmTest(unittest.TestCase):
             self.assertEqual(guest.keys() - target.keys(), {'drm_peer.c'})
             self.assertEqual(replay.keys() - target.keys(),
                              {'drm_replay.c', 'pq_replay.c', 'pq_replay.h', 'replay_aal.c', 'replay_ccorr.c',
-                              'replay_color.c', 'replay_gamma.c', 'replay_dither.c'})
+                              'replay_color.c', 'replay_gamma.c', 'replay_dither.c', 'kms_replay.h',
+                              'replay_ovl.c', 'replay_crtc.c'})
             self.assertTrue(target.items() <= replay.items())
             for key in target.keys() & guest.keys():
                 self.assertEqual(target[key], guest[key])
@@ -95,6 +96,17 @@ class DrmTest(unittest.TestCase):
                            ('HRT_UNLOADED', ''), (btf, 'c' * 64), ('HRT_MATCH', 'Inv ovl:99\nHRT_MATCH')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 drm_guest.validate_replay(good.replace(key, value, 1), btf)
+
+    def test_both_kms_clients_reproduce_the_pre_fix_atomic_error(self):
+        btf = 'c' * 64
+        good = btf + '  /sys/kernel/btf/x6833b_hrt_test\nKMS_STOP:buffers=0\nKMS_UNLOADED\n'
+        for bits in (32, 64):
+            good += f'KMS_BASELINE:bits={bits} linear=ok legacy_alpha=missing premult=EINVAL\n'
+        drm_guest.validate_kms(good, btf)
+        for old, new in [('bits=32', 'bits=64'), ('EINVAL', 'ok'), ('buffers=0', 'buffers=1'),
+                         ('KMS_UNLOADED', ''), (btf, 'b' * 64), ('linear=ok', 'linear=EINVAL')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                drm_guest.validate_kms(good.replace(old, new, 1), btf)
 
     def test_image_replaces_only_board_driver_and_its_checksum(self):
         key, sums = drm_image.MODULE, drm_image.SUMS

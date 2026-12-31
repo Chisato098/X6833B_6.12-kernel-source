@@ -14,6 +14,7 @@
 #include "mtk_disp_pq_helper.h"
 #include "platform/mtk_drm_6789.h"
 #include "pq_replay.h"
+#include "kms_replay.h"
 
 enum engine { COLOR, CCORR, AAL, GAMMA, DITHER, OUTPUT };
 
@@ -108,6 +109,8 @@ s32 replay_pkt_write(struct cmdq_pkt *pkt, struct cmdq_base *base, dma_addr_t ad
 	struct replay_packet *p = packet(pkt);
 	u32 engine = (addr >> 16) - 1, offset = addr & 0xffff;
 
+	if (pkt == &replay_ovl_packet)
+		return replay_ovl_write(addr, value, mask);
 	if (engine >= OUTPUT || (offset & 3) || offset >= sizeof(regs[0]) ||
 	    p->count >= ARRAY_SIZE(p->writes)) {
 		error = -ERANGE;

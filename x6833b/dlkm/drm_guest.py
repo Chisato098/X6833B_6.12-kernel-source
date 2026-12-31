@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import struct
 import tempfile
 
 from elftools.elf.elffile import ELFFile
@@ -100,12 +101,42 @@ def validate_picture(text, btf, led_btf=None):
     return len(expected)
 
 
+def validate_kms(text, btf):
+    require(re.findall('^KMS_BASELINE:bits=(32|64) linear=ok legacy_alpha=missing premult=EINVAL$', text, re.M)
+            == ['32', '64'] and re.findall(r'KMS_STOP:buffers=(\d+)', text) == ['0'] and
+            text.count('KMS_UNLOADED') == 1 and btf + '  /sys/kernel/btf/x6833b_hrt_test\n' in text and
+            not re.search('DRM_FAIL|X6833B-LAB-FAIL|Unknown symbol|disagrees about version|invalid module format|'
+                          'module verification failed', text, re.I), 'KMS baseline mismatch')
+
+
 def code(path):
     """Compare instructions before linking; module-name strings change relocation offsets."""
     with path.open('rb') as stream:
         text = ELFFile(stream).get_section_by_name('.text')
         require(text and text.data_size, 'missing code: ' + str(path))
         return text.data()
+
+
+def callback(path, name):
+    """Compare code even when the lab bindings move local BL targets within .text."""
+    with path.open('rb') as stream:
+        elf = ELFFile(stream)
+        table = elf.get_section_by_name('.symtab')
+        fn, = table.get_symbol_by_name(name) or []
+        index, start, size = (fn[k] for k in ('st_shndx', 'st_value', 'st_size'))
+        text = elf.get_section(index)
+        require(text.name == '.text' and 0 < size <= text.data_size - start and
+                size % 4 == 0 and elf['e_machine'] == 'EM_AARCH64', 'bad function ' + name)
+        targets = {s['st_value']: s.name for s in table.iter_symbols()
+                   if s['st_shndx'] == index and s['st_info']['type'] == 'STT_FUNC' and s['st_size']}
+        result = []
+        for off, (word,) in enumerate(struct.iter_unpack('<I', text.data()[start:start + size])):
+            if word >> 26 == 0x25 and word != 0x94000000:  # BL with a resolved imm26
+                delta = (word & 0x1ffffff) - (word & 0x2000000)
+                result.append(targets[start + 4 * (off + delta)])
+            else:
+                result.append(word)
+        return result
 
 
 def mode_bytes(path, name):
@@ -138,8 +169,10 @@ def replay_files(stage, peer):
     return files
 
 
-def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None, leds=None):
+def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None, leds=None,
+            modeset=False):
     require(not picture or replay, 'the picture test needs the MT6789 replay and its providers')
+    require(not modeset or (replay and not picture), 'the KMS replay needs its own virtual display')
     require(not leds or picture, 'the LED test requires a picture replay')
     led_btf = None
     board, virtual = (json.loads((root / 'build.json').read_text()) for root in (target, peer))
@@ -155,7 +188,14 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
     objects = ['x6833b_drm.o', 'x6833b_pq.o']
     if replay:
         objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o',
-                    'mtk_dsi.o', 'mtk_disp_pq_helper.o']
+                    'mtk_dsi.o', 'mtk_disp_pq_helper.o', 'mtk_drm_plane.o', 'mtk_drm_fb.o']
+    if modeset:
+        for name in ('mtk_ovl_layer_config', 'mtk_drm_crtc_set_property', 'mtk_drm_crtc_get_property',
+                     'mtk_drm_crtc_duplicate_state'):
+            src, test_obj = (('mtk_disp_ovl.o', 'replay_ovl.o') if name == 'mtk_ovl_layer_config'
+                             else ('mtk_drm_crtc.o', 'replay_crtc.o'))
+            require(callback(target / src, name) == callback(peer / test_obj, name),
+                    'board/guest KMS callback mismatch: ' + name)
     for name in objects:
         require(code(target / name) == code(peer / name), 'board/guest code mismatch: ' + name)
     if replay:
@@ -172,6 +212,9 @@ test ! -e /sys/module/x6833b_hrt_test
 test ! -e /sys/class/drm/card0
 echo HRT_UNLOADED
 '''
+        if modeset:
+            script = script.replace(REPLAY + '\n', REPLAY + ' modeset=1\n').replace(
+                '/client$bits replay', '/client$bits').replace('HRT_UNLOADED', 'KMS_UNLOADED')
         if picture:
             script = script.replace(REPLAY + '\n', REPLAY + ' picture=1\n').replace(
                 'for bits in', '''insmod /lib/modules/pwm-mtk-disp.ko
@@ -224,7 +267,8 @@ echo DRM_UNLOADED
 '''
     script = CLIENT + script + 'cat /tmp/clients\n'
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
-        files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), HERE / 'drm/client.c')})
+        source = HERE / 'drm' / ('kms_client.c' if modeset else 'client.c')
+        files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), source)})
         dtb = fixture / 'lab.dtb'
         if picture:
             from backlight_guest import pwm_tree
@@ -232,7 +276,10 @@ echo DRM_UNLOADED
             pwm_tree(fixture / 'lab.dtb', picture, dtb, 'mtk_leds')
         text = guest.run(pair / 'Image', dtb, busybox, script, files, log,
                          registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
-    if picture:
+    if modeset:
+        validate_kms(text, virtual['split_btf'][REPLAY])
+        print('KMS baseline: both ABIs accept linear and reject the V898 modifier')
+    elif picture:
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)
         print(f'PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, {count} measured virtual PWM states')
     elif replay:
@@ -249,5 +296,6 @@ if __name__ == '__main__':
         parser.add_argument(name, type=Path)
     parser.add_argument('--replay', type=Path, metavar='STAGE', help='use the HRT fixture with TEST9 providers')
     parser.add_argument('--picture', type=Path, metavar='DTB', help='replay MT6789 PQ with the merged LED node')
+    parser.add_argument('--modeset', action='store_true', help='run real DRM atomic operations against a RAM OVL')
     parser.add_argument('--leds', type=Path, help='exercise the X6833B LED provider, suspend and rebind')
     execute(**vars(parser.parse_args()))

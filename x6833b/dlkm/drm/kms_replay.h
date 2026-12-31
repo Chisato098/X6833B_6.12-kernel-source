@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef X6833B_KMS_REPLAY_H
+#define X6833B_KMS_REPLAY_H
+
+struct drm_device;
+struct drm_mode_create_dumb;
+struct drm_file;
+struct drm_crtc;
+struct drm_plane;
+struct drm_display_mode;
+struct mtk_plane_state;
+struct cmdq_pkt;
+
+int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode);
+int replay_dumb_create(struct drm_file *file, struct drm_device *dev,
+		       struct drm_mode_create_dumb *args);
+int replay_read_ovl(struct drm_device *dev, void *data, struct drm_file *file);
+int replay_ovl_write(dma_addr_t addr, u32 value, u32 mask);
+void replay_plane_update(struct drm_crtc *crtc, struct drm_plane *plane,
+			 struct mtk_plane_state *state);
+void replay_plane_disable(struct drm_crtc *crtc, struct drm_plane *plane,
+			  struct mtk_plane_state *state);
+extern struct cmdq_pkt replay_ovl_packet;
+
+#endif

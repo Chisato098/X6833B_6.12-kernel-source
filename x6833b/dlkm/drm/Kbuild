@@ -62,10 +62,16 @@ obj-m := x6833b_hrt_test.o
 replay-engines := aal ccorr color gamma dither
 # Bind static driver callbacks without modifying the production source files.
 replay-object = $(if $(filter $(patsubst %,mtk_disp_%.o,$(replay-engines)),$1),$(subst mtk_disp_,replay_,$1),$1)
-x6833b_hrt_test-y := $(foreach unit,$(mediatek-drm-y),$(call replay-object,$(unit))) \
-	drm_replay.o pq_replay.o
+x6833b_hrt_test-y := $(foreach unit,$(filter-out mtk_disp_ovl.o mtk_drm_crtc.o,\
+	$(mediatek-drm-y)),$(call replay-object,$(unit))) \
+	drm_replay.o pq_replay.o replay_ovl.o replay_crtc.o
 $(foreach engine,$(replay-engines),$(eval CFLAGS_replay_$(engine).o += \
 	-include $(src)/mtk_disp_$(engine).c -DREPLAY_$(engine)))
+CFLAGS_replay_ovl.o += -include $(src)/mtk_disp_ovl.c
+CFLAGS_replay_crtc.o += -include $(src)/mtk_drm_crtc.c
+# Bind the board plane callbacks to a single OVL instead of the real DDP path.
+CFLAGS_mtk_drm_plane.o += -Dmtk_drm_crtc_plane_update=replay_plane_update \
+	-Dmtk_drm_crtc_plane_disable=replay_plane_disable
 # Only the lab module substitutes the packet transport. Keep the real frame
 # preparation, component dispatch, LED subsystem, PWM and completion callbacks.
 replay-pkt := create destroy write write_value_addr_reuse reuse_value wait_no_clear \

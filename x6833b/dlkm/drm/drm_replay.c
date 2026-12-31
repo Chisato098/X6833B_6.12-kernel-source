@@ -15,9 +15,12 @@
 #include "x6833b_drm.h"
 #include "mtk_disp_pq_helper.h"
 #include "pq_replay.h"
+#include "kms_replay.h"
 
 static bool picture;
 module_param(picture, bool, 0400);
+static bool modeset;
+module_param(modeset, bool, 0400);
 static struct platform_device *pdev;
 static struct drm_device *display;
 static struct mtk_drm_private board;
@@ -171,6 +174,21 @@ static const struct drm_driver driver = {
 	.num_ioctls = ARRAY_SIZE(requests),
 };
 
+static const struct drm_ioctl_desc kms_requests[] = {
+	DRM_IOCTL_DEF_DRV(MTK_DUMMY_CMD_ON, replay_read_ovl, DRM_MASTER),
+};
+
+static const struct drm_driver kms = {
+	.name = "x6833b-kms",
+	.desc = "X6833B MT6789 software KMS test",
+	.major = 1,
+	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
+	.fops = &fops,
+	.dumb_create = replay_dumb_create,
+	.ioctls = kms_requests,
+	.num_ioctls = ARRAY_SIZE(kms_requests),
+};
+
 static int __init start_replay(void)
 {
 	const char *model;
@@ -179,10 +197,12 @@ static int __init start_replay(void)
 	if (of_property_read_string(of_root, "model", &model) || strcmp(model, "linux,dummy-virt") ||
 	    !of_device_is_compatible(of_root, "linux,dummy-virt"))
 		return -ENODEV;
+	if (modeset && picture)
+		return -EINVAL;
 	pdev = platform_device_register_simple("x6833b-hrt", -1, NULL, 0);
 	if (IS_ERR(pdev))
 		return PTR_ERR(pdev);
-	display = drm_dev_alloc(&driver, &pdev->dev);
+	display = drm_dev_alloc(modeset ? &kms : &driver, &pdev->dev);
 	if (IS_ERR(display)) {
 		ret = PTR_ERR(display);
 		goto fail;
@@ -190,7 +210,7 @@ static int __init start_replay(void)
 	ret = drmm_mode_config_init(display);
 	if (ret)
 		goto put;
-	/* No KMS operations are exposed. The rules enumerate this one CRTC. */
+	/* The layering and KMS tests share the same platform and timings. */
 	display->dev_private = &board;
 	board.data = &mt6789_mmsys_driver_data;
 	board.drm = display;
@@ -205,14 +225,22 @@ static int __init start_replay(void)
 	mutex_init(&board.lyeblob_list_mutex);
 	mutex_init(&board.commit.lock);
 	INIT_LIST_HEAD(&board.lyeblob_head);
+	primary.path_data = board.data->main_path_data;
+	primary.avail_modes_num = ARRAY_SIZE(hx_modes);
+	primary.avail_modes = hx_modes;
+	if (modeset) {
+		ret = replay_kms_init(display, &hx_modes[0]);
+		if (!ret)
+			ret = drm_dev_register(display, 0);
+		if (ret)
+			goto put;
+		return 0;
+	}
 	primary.base.dev = display;
 	primary.base.state = &state.base;
 	state.base.crtc = &primary.base;
 	state.base.adjusted_mode = hx_modes[0];
 	state.base.mode = hx_modes[0];
-	primary.path_data = board.data->main_path_data;
-	primary.avail_modes_num = ARRAY_SIZE(hx_modes);
-	primary.avail_modes = hx_modes;
 	ret = check_modes();
 	if (ret)
 		goto put;
@@ -242,11 +270,14 @@ fail:
 static void __exit stop_replay(void)
 {
 	drm_dev_unregister(display);
-	if (picture)
+	if (modeset)
+		pr_notice("KMS_STOP:buffers=%d\n", display->mode_config.num_fb);
+	else if (picture)
 		replay_pq_stop();
 	else
 		check_frames();
-	list_del(&primary.base.head);
+	if (!modeset)
+		list_del(&primary.base.head);
 	drm_dev_put(display);
 	platform_device_unregister(pdev);
 }
