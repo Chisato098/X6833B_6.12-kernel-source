@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+ifeq ($(X6833B_PERIPHERAL),haptic)
+obj-m += aw862xx_haptic.o
+aw862xx_haptic-y := aw8624.o aw862xx.o haptic_nv.o
+endif
+ifeq ($(X6833B_PERIPHERAL),cal)
+obj-m += camera_eeprom.o
+camera_eeprom-y := x6833b_eeprom.o eeprom_i2c_common_driver.o eeprom_utils.o
+endif
