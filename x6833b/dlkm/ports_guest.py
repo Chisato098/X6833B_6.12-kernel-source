@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise a selected vendor_dlkm port on the exact TEST12 provider closure."""
+"""Exercise a selected vendor_dlkm port on the exact TEST13 provider closure."""
 import argparse
 import json
 from pathlib import Path
@@ -116,7 +116,7 @@ def check_frames(text, btf):
 def display_providers(drm):
     paths = {n: drm.with_name(n) for n in TARGETS}
     require(drm.name == DRM and all(not p.is_symlink() and p.is_file() and digest(p) == TARGETS[n]
-                                    for n, p in paths.items()), 'expected both TEST12 display providers')
+                                    for n, p in paths.items()), 'expected both TEST13 display providers')
     return paths
 
 

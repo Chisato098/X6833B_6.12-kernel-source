@@ -12,7 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
 from build import digest
-from display_image import TARGETS, TEST12, identity
+from display_image import TARGETS, TEST13, identity
 import guest
 from package import expected_dependencies
 from pair import IMAGE_SHA, NOTE, REPACK, require, sha
@@ -146,7 +146,7 @@ def identities(stage, manifest):
             if section and not elf.get_section_by_name('.BTF.base'):
                 btf[key] = sha(section.data())
     require(len(notes) == len(set(notes.values())) == 356 and len(btf) == 37,
-            'unexpected TEST12 build ID or BTF inventory')
+            'unexpected TEST13 build ID or BTF inventory')
     return (''.join(f'{h}  /sys/module/{key}/notes/.note.gnu.build-id\n' for key, h in notes.items()) +
             ''.join(f'{h}  /sys/kernel/btf/{key}\n' for key, h in btf.items()))
 
@@ -184,7 +184,7 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     report = json.loads((wrapped / 'verified.json').read_text())
     require(len(source) == 174 and image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
             and digest(pair / 'Image') == IMAGE_SHA and digest(vendor_boot) == manifest['vendor_boot_sha256']
-            == TEST12, 'wrong guest inputs')
+            == TEST13, 'wrong guest inputs')
     records = REPACK['unpack'](vendor_boot.read_bytes())[0]
     display = {n: identity(records['lib/modules/' + n][1]) for n in TARGETS}
     require({n: v['sha256'] for n, v in display.items()} == TARGETS and display == manifest['display'] and

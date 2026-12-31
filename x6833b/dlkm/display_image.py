@@ -23,8 +23,8 @@ MERGED = '9f0c9d09604fc349b48f194a25252223cca94937882855c63d7ee0a2eeccc373'
 DRM_NOTE = 'f1a7bd10482f61735fc4f970642b6951bb5bc5a751d5aeda609fa1b709edd8f5'
 # Stock-stage and peripheral guests are pinned to the same two stripped
 # providers. A new display build can be evaluated before revising these pins.
-TEST12 = '6a070c20d1bf0d4c83660e5ce589ea03cfa270f7e8cb24658500652fdc5430b0'
-TARGETS = {DRM: 'a53a088eb79bb2f03c73768671b306fcb22c1ebcc68e61f9c5edde6f45aae7ec',
+TEST13 = 'ff3dec468eb58b775485f6bd546093b10d2d3829d3ef0eb844ed5efe7f90258f'
+TARGETS = {DRM: 'd9bbe4283efb1435fe44a98432d90cfc289f3c0a4aabf0951e75fc0fa986c421',
            LED: '94e325120d23ec17079ed2a60dbea39e64be55bc911fe36494d8b1ec32b24f58'}
 
 
@@ -48,8 +48,8 @@ case "$(sha256sum /sys/module/leds_mtk/notes/.note.gnu.build-id 2>/dev/null)" in
 esac
 echo "Recovery: $node BL=$level DRM=$drm LED=$provider"'''
     text = script.decode()
-    for old, new in [('TEST11 / OrangeFox', 'TEST12 / OrangeFox'), (DRM_NOTE, ids[DRM]['note_sha256']),
-                     ('drm=TEST10', 'drm=TEST12'), ('echo "Recovery: $node BL=$level DRM=$drm"', identify),
+    for old, new in [('TEST11 / OrangeFox', 'TEST13 / OrangeFox'), (DRM_NOTE, ids[DRM]['note_sha256']),
+                     ('drm=TEST10', 'drm=TEST13'), ('echo "Recovery: $node BL=$level DRM=$drm"', identify),
                      ('/X6833B HRT:', '/X6833B legacy AAL: received/ {aal++}\n        /X6833B HRT:'),
                      ('print "mode="', 'print "AAL=" aal+0\n             print "mode="')]:
         require(text.count(old) == 1, 'unexpected diagnostic field: ' + old)
@@ -118,7 +118,7 @@ def assemble(test11, bundle, drm, leds, overlay, strip, avbtool, output):
     base = test11.read_bytes()
     require(sha(base) == TEST11, 'expected original TEST11')
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
-        root = Path(tmp) / 'test12'
+        root = Path(tmp) / 'test13'
         root.mkdir()
         modules = {DRM: strip_target(bundle, drm, strip, root)}
         led = led_lab.checked(bundle, leds)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Reconcile all X6833B stock vendor_dlkm requests with the TEST12 first stage."""
+"""Reconcile all X6833B stock vendor_dlkm requests with the TEST13 first stage."""
 import argparse
 from collections import Counter
 import gzip
@@ -13,7 +13,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 from baseline import checked
 from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, board_sources, digest, image_btf
-from display_image import TARGETS, TEST12, identity
+from display_image import TARGETS, TEST13, identity
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
 from test9_stage import (ANDROID, DLKM, REPORT, SIGNATURE, check_versions, norm, read_symvers,
@@ -151,7 +151,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
             'incorrect kernel bundle')
     btf = sha(image_btf(image))
     vendor = vendor_boot.read_bytes()
-    require(sha(vendor) == TEST12, 'expected TEST12')
+    require(sha(vendor) == TEST13, 'expected TEST13')
     files, platform = recovery_files(vendor)
     require(platform == base['platform'] and TARGETS.keys() <= set(base['vendor_boot']) and
             files['modules.load'] == files['modules.load.recovery'] and

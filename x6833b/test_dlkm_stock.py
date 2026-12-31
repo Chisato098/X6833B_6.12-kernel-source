@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""TEST12 production stages must stay separate from the QEMU modules."""
+"""TEST13 production stages must stay separate from the QEMU modules."""
 import json
 from pathlib import Path
 import shutil
@@ -126,15 +126,15 @@ class StockStageTest(unittest.TestCase):
                 for contents in (None, b'old'):
                     if contents:
                         led.write_bytes(contents)
-                    with self.assertRaisesRegex(ValueError, 'both TEST12'):
+                    with self.assertRaisesRegex(ValueError, 'both TEST13'):
                         ports_guest.display_providers(drm)
                 led.write_bytes(b'led')
                 self.assertEqual(ports_guest.display_providers(drm), paths)
-                with self.assertRaisesRegex(ValueError, 'both TEST12'):
+                with self.assertRaisesRegex(ValueError, 'both TEST13'):
                     ports_guest.display_providers(led)
                 moved = led.rename(root / 'different.ko')
                 led.symlink_to(moved)
-                with self.assertRaisesRegex(ValueError, 'both TEST12'):
+                with self.assertRaisesRegex(ValueError, 'both TEST13'):
                     ports_guest.display_providers(drm)
 
     def test_staging_recomputes_sources_and_provider_set(self):

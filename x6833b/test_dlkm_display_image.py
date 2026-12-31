@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""TEST12 updates are limited to two module payloads, their manifest and the optional diagnostic."""
+"""TEST13 updates from TEST11 are limited to DRM, LED, their manifest and the optional diagnostic."""
 from pathlib import Path
 import sys
 import unittest
@@ -17,7 +17,8 @@ class DisplayImageTest(unittest.TestCase):
         script = (DLKM / 'cek11').read_bytes()
         text = display.diagnostic(script, ids).decode()
         for marker in ('d' * 64, 'b' * 64, '/sys/module/leds_mtk/notes/.note.gnu.build-id',
-                       'DRM=$drm LED=$provider', 'print "AAL="', 'TEST12 / OrangeFox', 'sh /cek11'):
+                       'DRM=$drm LED=$provider', 'print "AAL="', 'TEST13 / OrangeFox', 'sh /cek11',
+                       'drm=TEST13', 'provider=TEST12'):
             self.assertEqual(text.count(marker), 1)
         for marker in ('TEST10', 'TEST11', display.DRM_NOTE, 'mount ', 'curl ', 'insmod ', 'setprop '):
             self.assertNotIn(marker, text)

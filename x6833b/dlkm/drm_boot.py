@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Check TEST10/11/12 extracted early modules and OrangeFox tools in a diskless virt guest."""
+"""Check TEST10/11/13 extracted early modules and OrangeFox tools in a diskless virt guest."""
 import argparse
 import json
 from pathlib import Path
@@ -119,7 +119,7 @@ def execute(boot, test9, build, pair, stage, bundle, fixture, busybox, log, test
     if test11 or display:
         pwm.check_pwm(text, 'mtk_leds', bool(display))
         pwm.check_report(text, bool(display))
-        print('TEST12' if display else 'TEST11', 'stock LED path, eight PWM states and optional OrangeFox report verified')
+        print('TEST13' if display else 'TEST11', 'stock LED path, eight PWM states and optional OrangeFox report verified')
     print(f'{count:,} symbol versions, both resolvers, 215 checksums, 186/186 early, live DRM ID and BTF')
 
 
