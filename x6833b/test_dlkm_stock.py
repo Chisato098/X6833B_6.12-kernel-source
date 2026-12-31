@@ -80,6 +80,25 @@ load_module /late/failed.ko
             stock_guest.split_count(manifest)
         manifest['split_btf'][gpu_lab.MALI + '.ko'] = 'hash'
         self.assertEqual(stock_guest.split_count(manifest), 39)
+        for name in ('mtk-vcu.ko', 'mtk-vcodec-enc.ko'):
+            manifest['split_btf'][name] = 'hash'
+            with self.assertRaisesRegex(ValueError, 'incomplete VCU'):
+                stock_guest.split_count(manifest)
+        manifest['split_btf']['mtk-vcodec-dec.ko'] = 'hash'
+        self.assertEqual(stock_guest.split_count(manifest), 41)
+        for name in stock.GPU.values():
+            del manifest['split_btf'][name + '.ko']
+        with self.assertRaisesRegex(ValueError, 'incomplete VCU'):
+            stock_guest.split_count(manifest)
+
+    def test_video_builds_cannot_stage_guest_or_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for key in ('vcu', 'codec'):
+                for mode in ('guest', 'guest-base', 'base'):
+                    (path / 'build.json').write_text(json.dumps({key: mode}))
+                    with self.assertRaisesRegex(ValueError, 'only production video'):
+                        stock.production(path, path, key, 'hash', 'release')
 
     def test_each_live_snapshot_has_the_exact_production_order(self):
         manifest = dict(vendor_boot=['leds-mtk.ko', 'mediatek-drm.ko'], vendor_dlkm=['scp.ko', 'audio_ipi.ko'],

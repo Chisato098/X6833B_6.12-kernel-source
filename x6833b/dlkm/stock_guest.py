@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 import backlight_guest as pwm
 from build import digest, module_versions
 import board_dt
-from display_image import MERGED, RELEASES, TARGETS, TEST13, identity
+from display_image import MERGED, RELEASES, TARGETS, TEST13, TEST15, identity
 import fox_report
 import guest
 from package import expected_dependencies
@@ -22,8 +22,11 @@ import phone_guest
 from ports_guest import FPS_SYSFS
 from remote import Remote
 from scp_guest import PEER_BOOT, peer_files, tree_file, validate
-from stock_stage import DLKM, GPU, GROUPS, norm
+from stock_stage import DLKM, GPU, GROUPS, VIDEO, norm
 from wrap import CAPACITY
+
+VIDEO_DLKM = '99bad41e7eada5903e3ca5b648c29dc32fb82851e8a912e78027f1d3121aebdc'
+VIDEO_STAGE = '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7'
 
 SETUP = '''
 exec 3>&1
@@ -156,7 +159,11 @@ def split_count(manifest):
     expected = {name + '.ko' for name in GPU.values()}
     included = expected.intersection(manifest['split_btf'])
     require(not included or included == expected, 'incomplete GPU build pair')
-    return 37 + len(included)
+    video = set.union(*VIDEO.values())
+    active = video.intersection(manifest['split_btf'])
+    require(not active or (active == video and included == expected), 'incomplete VCU and codec set')
+    # The prior VCU already carried split BTF. The two codecs did not.
+    return 37 + len(included) + (2 if active else 0)
 
 
 def identities(stage, manifest):
@@ -233,7 +240,11 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
             and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
             and first in RELEASES and digest(merged) == (MERGED if first == TEST13 else board_dt.MERGED),
             'wrong guest inputs')
-    if first != TEST13:
+    if split_count(manifest) == 41:
+        require(first == TEST15 and report['sha256'] == VIDEO_DLKM and
+                digest(stage / 'stages.json') == VIDEO_STAGE and manifest['symbol_versions'] == 20214,
+                'wrong V753 video trial')
+    elif first != TEST13:
         require(report['sha256'] == fox_report.DLKM and split_count(manifest) == 39 and
                 manifest['symbol_versions'] == 20211, 'incomplete GPU pair')
     records = REPACK['unpack'](vendor_boot.read_bytes())[0]
