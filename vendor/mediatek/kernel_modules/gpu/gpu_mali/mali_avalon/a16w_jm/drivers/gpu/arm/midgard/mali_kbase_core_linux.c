@@ -244,10 +244,17 @@ static void get_rec_addr(void)
 	rec_phys_addr = sspm_reserve_mem_get_phys(GPU_MEM_ID);
 	rec_virt_addr = sspm_reserve_mem_get_virt(GPU_MEM_ID);
 	rec_size = sspm_reserve_mem_get_size(GPU_MEM_ID);
+#ifdef X6833B_GPU_QOS
+	/* MT6789 JM has one 4 KiB status record. Do not reuse a prior map. */
+	gpu_info_ref = NULL;
+	if (!rec_phys_addr || !rec_virt_addr || rec_size != SZ_4K)
+		return;
+#else
 	pr_info("[GPU_QOS] DRAM physical memory addr= %x\n",
 		(unsigned int)rec_phys_addr);
 	pr_info("[GPU_QOS] DRAM virtual memory addr= %x size= %llu\n",
 		(unsigned int)rec_virt_addr, rec_size);
+#endif
 
 	if (rec_virt_addr) {
 		/* clear */
@@ -269,10 +276,23 @@ static int mtk_bandwith_resource_init(struct kbase_device *kbdev)
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SSPM_SUPPORT)
 	get_rec_addr();
 
-	if(gpu_info_ref == NULL) {
+	if (!gpu_info_ref) {
+#ifdef X6833B_GPU_QOS
+		/*
+		 * kbase_device_init() has already registered mali0. The JM
+		 * submission path checks v1 before reporting jobs to SSPM.
+		 * Missing telemetry must not unbind a working GPU or send a
+		 * zero address to firmware.
+		 */
+		kbdev->v1 = NULL;
+		kbdev->job_status_addr.phyaddr = 0;
+		dev_warn(kbdev->dev, "X6833B: SSPM GPU QoS unavailable, keeping JM active\n");
+		return 0;
+#else
 		err = -1;
 		pr_info("%s: [GPU_QOS] get sspm reserved memory fail\n", __func__);
 		return err;
+#endif
 	}
 	kbdev->v1 = gpu_info_ref;
 	kbdev->v1->version = 1;
@@ -7179,7 +7199,8 @@ static int kbase_platform_device_probe(struct platform_device *pdev)
 		mutex_unlock(&kbdev->pm.lock);
 #endif
 	}
-	dev_err(kbdev->dev, "kbase_platform_device_probe [end] err = %d \n", err);
+	/* kbdev was released on the device-init error path. */
+	dev_info(&pdev->dev, "kbase_platform_device_probe [end] err = %d\n", err);
 
 	return err;
 }

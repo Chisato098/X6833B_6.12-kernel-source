@@ -110,7 +110,10 @@ def build(args):
         if args.vcu == 'guest':
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
-    if args.leds:
+    if args.gpu:
+        import gpu_lab
+        sources, providers, expected = gpu_lab.prepare(src, out, args.gpu)
+    elif args.leds:
         import led_lab
         sources, providers, expected = led_lab.prepare(src)
     elif args.drm:
@@ -145,7 +148,7 @@ def build(args):
     # External Kbuild leaves absolute paths in __FILE__, allocation tags
     # and DWARF. These also change the ELF build ID before --strip-debug.
     # Only remap compiler paths: keep the original filenames and module ABI.
-    if args.board or args.ports or args.leds or args.drm:
+    if args.board or args.ports or args.leds or args.drm or args.gpu:
         flags = [f'-fdebug-prefix-map={src}=/x6833b/kernel',
                  f'-fdebug-prefix-map={gki}=/x6833b/gki',
                  f'-ffile-prefix-map={out}=/x6833b/dlkm']
@@ -171,6 +174,8 @@ def build(args):
         cmd.append('X6833B_LEDS=' + args.leds)
     if args.ports:
         cmd.append('X6833B_PORTS=' + args.ports)
+    if args.gpu:
+        cmd.append('X6833B_GPU=' + args.gpu)
     subprocess.run(cmd + ['modules'], env=env, check=True)
     modules = [out / (Path(l).stem + '.ko') for l in (out / 'modules.order').read_text().splitlines()]
     if {m.stem for m in modules} != expected or len(modules) != len(expected):
@@ -218,6 +223,9 @@ def build(args):
     if args.ports:
         report['ports'] = args.ports
         report['contract'] = ports.verify(bundle, out, args.ports)
+    if args.gpu:
+        report['gpu'] = args.gpu
+        report['contract'] = gpu_lab.verify(bundle, out, args.gpu)
     if args.leds:
         report['leds'] = args.leds
         report['contract'] = led_lab.verify(bundle, out, args.leds)
@@ -234,6 +242,8 @@ if __name__ == '__main__':
     mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
     mode.add_argument('--leds', choices=('base', 'target'), help='build the MTK LED core for the X6833B PWM driver')
+    mode.add_argument('--gpu', choices=('sspm-base', 'sspm', 'mali-base', 'mali', 'peer', 'model', 'model-base'),
+                      help='MT6789 SSPM and Mali JM providers or QEMU fixtures')
     mode.add_argument('--drm', choices=('base', 'target', 'guest', 'replay'),
                       help='isolated DRM reference, MT6789 translator, virtual DRM or HRT fixture')
     mode.add_argument('--ports', choices=('fps-base', 'fps', 'fps-test', 'pnp', 'perf', 'perf-test',

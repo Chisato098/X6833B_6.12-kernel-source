@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-2.0-only
+DEVICE_MODULES_PATH := $(srctree)/kernel_device_modules-6.12
+mtk := $(DEVICE_MODULES_PATH)/drivers/misc/mediatek
+gpu := $(DEVICE_MODULES_PATH)/drivers/gpu/mediatek
+ccflags-y += -I$(src) -I$(DEVICE_MODULES_PATH)/include \
+	-I$(mtk)/tinysys_scmi -I$(mtk)/sspm/v3 -I$(mtk)/sspm \
+	-I$(mtk)/include -I$(mtk)/include/mt-plat
+
+ifneq ($(filter sspm-base sspm,$(X6833B_GPU)),)
+obj-m := sspm_v3.o
+sspm_v3-y := sspm_helper.o sspm_logger_impl.o sspm_plt.o sspm_reservedmem.o \
+	sspm_sysfs.o sspm_timesync.o
+ifeq ($(X6833B_GPU),sspm)
+ccflags-y += -DX6833B_SSPM
+endif
+else ifneq ($(filter mali-base mali model-base model,$(X6833B_GPU)),)
+include $(src)/ddk.mk
+obj-m := mali_kbase_mt6789_a16w_jm.o
+ccflags-y += $(ddk-flags) $(ddk-headers) -I$(src)/platform/mt6789 \
+	-I$(src)/platform/mtk_platform_common -I$(src)/arm-include \
+	-I$(src)/arbitration -I$(srctree)/drivers/devfreq -I$(gpu)/ged/include -I$(gpu)/gpufreq/v2_legacy \
+	-I$(gpu)/gpufreq/v2_legacy/include -I$(gpu)/gpufreq -I$(gpu)/mt-plat \
+	-I$(gpu)/gpu_bm -I$(mtk)/perf_common -I$(mtk)/trusted_mem/public \
+	-D__ANDROID_COMMON_KERNEL__ -DCONFIG_MTK_GPU_LEGACY=1 \
+	-DMALI_NO_MGM_PRELOAD -DMALI_UNIT_TEST=0 -DMALI_HAS_CL=0 -DMALI_HAS_GLES=0 \
+	-DMALI_CUSTOMER_RELEASE=0 -DMALI_KERNEL_TEST_API=0 \
+	-DCONFIG_MTK_TINYSYS_SSPM_SUPPORT_MODULE=1 -DCONFIG_MTK_TINYSYS_SSPM_V3=1 \
+	-DCONFIG_MTK_GPU_COMMON_DVFS_SUPPORT=1 -DCONFIG_MTK_GPUFREQ_V2=1 \
+	-DCONFIG_MTK_GPU_SUPPORT_MODULE=1 -DCONFIG_MTK_AEE_FEATURE_MODULE=1 \
+	-DCONFIG_MTK_AEE_IPANIC_MODULE=1 -DCONFIG_MTK_PERF_TRACKER=1 \
+	-DCONFIG_MTK_TRUSTED_MEMORY_SUBSYSTEM_MODULE=1 -DCONFIG_MTK_GZ_KREE=1
+ifneq ($(filter mali model,$(X6833B_GPU)),)
+ccflags-y += -DX6833B_GPU_QOS
+endif
+ifneq ($(filter model-base model,$(X6833B_GPU)),)
+ccflags-y += -DCONFIG_MALI_NO_MALI_DEFAULT_GPU=\"tNAx\"
+endif
+else ifeq ($(X6833B_GPU),peer)
+obj-m := tinysys-scmi.o virt-gpu-mem.o
+tinysys-scmi-y := virt-sspm.o
+ccflags-y += -I$(mtk)/qos
+else
+$(error Unknown X6833B_GPU group)
+endif

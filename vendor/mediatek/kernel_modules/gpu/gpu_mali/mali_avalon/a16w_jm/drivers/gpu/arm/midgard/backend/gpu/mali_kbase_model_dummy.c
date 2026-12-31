@@ -273,7 +273,8 @@ static const struct control_reg_values_t all_control_reg_values[] = {
 	},
 	{
 		.name = "tNAx",
-		.gpu_id = GPU_ID2_MAKE(9, 0, 8, 1, 0, 0, 0),
+		/* G57 r0p1: product 3, as matched by GPU_ID_PRODUCT_TNAX. */
+		.gpu_id = GPU_ID2_MAKE(9, 0, 9, 3, 0, 1, 0),
 		.as_present = 0xFF,
 		.thread_max_threads = 0x180,
 		.thread_max_workgroup_size = 0x180,
@@ -1325,6 +1326,7 @@ void midgard_model_write_reg(void *h, u32 addr, u32 value)
 		case GPU_COMMAND_PRFCNT_SAMPLE:
 			midgard_model_dump_prfcnt();
 			dummy->prfcnt_sample_completed = 1;
+			break;
 #endif /* !MALI_USE_CSF */
 		default:
 			break;

@@ -1,6 +1,7 @@
 load("//build/bazel_mgk_rules:mgk_ddk_ko.bzl", "define_mgk_ddk_ko")
 load("//build/kernel/kleaf:kernel.bzl", "ddk_headers")
 load("@mgk_info//:kernel_version.bzl", "kernel_version")
+load("//kernel_device_modules-6.12:mt6789_providers.bzl", "SSPM_DEFINES")
 
 package(
     default_visibility = [
@@ -42,6 +43,7 @@ define_mgk_ddk_ko(
           "//kernel_device_modules-{}/drivers/misc/mediatek/tinysys_scmi:ddk_public_headers".format(kernel_version),
     ],
     includes = ["."],
+    local_defines = SSPM_DEFINES,
     hdrs = glob(["**/*.h"]),
     copts = [
         "-I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/tinysys_scmi",

@@ -42,6 +42,62 @@ static phys_addr_t sspm_mem_base_phys;
 static phys_addr_t sspm_mem_base_virt;
 static phys_addr_t sspm_mem_size;
 
+#ifdef X6833B_SSPM
+/*
+ * LK reserves one block for both firmware and AP data. The block itself
+ * is not a shared buffer. Only use the window supplied by the 5.10 fixup,
+ * inside the matching no-map reservation, with the stock partition table.
+ */
+static int x6833b_sspm_window(struct device_node *np, u32 *start, u32 *size)
+{
+	struct device_node *reserved __free(device_node) = NULL;
+	struct reserved_mem *region = NULL;
+	u32 addr, len;
+
+	if (!of_machine_is_compatible("mediatek,MT6789") ||
+	    of_property_match_string(of_root, "model-external-name", "Infinix X6833B") != 0 ||
+	    !of_property_present(np, "sspm_res_ram_start"))
+		return -ENOENT;
+	if (of_property_count_u32_elems(np, "sspm_res_ram_start") != 1 ||
+	    of_property_read_u32(np, "sspm_res_ram_start", &addr))
+		return -EINVAL;
+	if (!addr)
+		return -ENOENT;
+	if (of_property_count_u32_elems(np, "sspm_res_ram_size") != 1 ||
+	    of_property_read_u32(np, "sspm_res_ram_size", &len) ||
+	    len != 0x110000 || !PAGE_ALIGNED(addr) || addr > U32_MAX - (len - 1) ||
+	    of_property_present(np, "sspm-mem-tbl"))
+		return -EINVAL;
+
+	reserved = of_find_node_by_path("/reserved-memory");
+	if (!reserved)
+		return -EINVAL;
+	for_each_available_child_of_node_scoped(reserved, child) {
+		const char *num = str_has_prefix(child->name, "mblock-") ?
+				  child->name + strlen("mblock-") : NULL;
+		size_t digits;
+
+		if (!num)
+			continue;
+		digits = strspn(num, "0123456789");
+		if (!digits || strcmp(num + digits, "-SSPM-reserved"))
+			continue;
+		if (region || !of_property_present(child, "no-map") ||
+		    of_property_present(child, "reusable"))
+			return -EINVAL;
+		region = of_reserved_mem_lookup(child);
+		if (!region || region->size != 0x180000 || addr < region->base ||
+		    addr - region->base > region->size - len)
+			return -EINVAL;
+	}
+	if (!region)
+		return -EINVAL;
+	*start = addr;
+	*size = len;
+	return 0;
+}
+#endif
+
 static void sspm_reserve_memory_ioremap(struct platform_device *pdev)
 {
 	struct device_node *rmem_node;
@@ -62,6 +118,21 @@ static void sspm_reserve_memory_ioremap(struct platform_device *pdev)
 		return;
 	}
 
+#ifdef X6833B_SSPM
+	switch (x6833b_sspm_window(pdev->dev.of_node, &res_ram_start, &res_ram_size)) {
+	case 0:
+		sspm_mem_base_phys = res_ram_start;
+		sspm_mem_size = res_ram_size;
+		pr_info("[SSPM] X6833B LK shared window verified\n");
+		return;
+	case -ENOENT:
+		break;
+	default:
+		pr_err("[SSPM] invalid X6833B LK shared window\n");
+		return;
+	}
+#endif
+
 	/* Get reserved memory */
 	rmem_node = of_find_compatible_node(NULL, NULL, SSPM_MEM_RESERVED_KEY);
 	if (!rmem_node) {
@@ -70,6 +141,7 @@ static void sspm_reserve_memory_ioremap(struct platform_device *pdev)
 	}
 
 	rmem = of_reserved_mem_lookup(rmem_node);
+	of_node_put(rmem_node);
 	if (!rmem) {
 		pr_err("[SSPM] cannot lookup reserved memory\n");
 		return;
@@ -166,19 +238,18 @@ int sspm_reserve_memory_init(void)
 #endif
 	}
 
-    /* Phy memory */
+	/* Do not publish any address until the complete table fits and maps. */
 	accumlate_memory_size = 0;
 	for (id = 0; id < NUMS_MEM_ID; id++) {
-		sspm_reserve_mblock[id].start_phys = sspm_mem_base_phys +
-							accumlate_memory_size;
-
+		if (sspm_reserve_mblock[id].size > sspm_mem_size - accumlate_memory_size)
+			return -EINVAL;
 		accumlate_memory_size += sspm_reserve_mblock[id].size;
 	}
 
-    /* Virt memory */
-	accumlate_memory_size = 0;
 	sspm_mem_base_virt = (phys_addr_t)(uintptr_t)
 			ioremap_wc(sspm_mem_base_phys, sspm_mem_size);
+	if (!sspm_mem_base_virt)
+		return -ENOMEM;
 
 #ifdef DEBUG
 	pr_info("[SSPM]reserve mem: virt:0x%llx - 0x%llx (0x%llx)\n",
@@ -187,16 +258,14 @@ int sspm_reserve_memory_init(void)
 			sspm_mem_size);
 #endif
 
+	accumlate_memory_size = 0;
 	for (id = 0; id < NUMS_MEM_ID; id++) {
+		sspm_reserve_mblock[id].start_phys = sspm_mem_base_phys +
+							accumlate_memory_size;
 		sspm_reserve_mblock[id].start_virt = sspm_mem_base_virt +
 							accumlate_memory_size;
 		accumlate_memory_size += sspm_reserve_mblock[id].size;
 	}
-	/* the reserved memory should be larger then expected memory
-	 * or sspm_reserve_mblock does not match dts
-	 */
-
-	BUG_ON(accumlate_memory_size > sspm_mem_size);
 
 #ifdef DEBUG
 	for (id = 0; id < NUMS_MEM_ID; id++) {

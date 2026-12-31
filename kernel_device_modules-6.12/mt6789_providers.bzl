@@ -41,7 +41,10 @@ AUDIO_IPI_DEPS = [
 
 # The X6833B Mali node has no physical-memory-group-manager phandle.
 # Kbase still checks the DT at probe time and supplies its native manager.
-KBASE_DEFINES = ["MALI_NO_MGM_PRELOAD"] if _X6833B else []
+KBASE_DEFINES = ["MALI_NO_MGM_PRELOAD", "X6833B_GPU_QOS"] if _X6833B else []
+
+# Accept the MT6789 5.10 shared-memory properties when supplied by LK.
+SSPM_DEFINES = ["X6833B_SSPM"] if _X6833B else []
 
 # X6833B uses the MT6366 clock buffer child of the mt6397 MFD. The MT6685
 # and MT6687 PMIC drivers are absent from this board's boot ramdisk.

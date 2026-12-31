@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise SSPM memory discovery and the Mali JM probe in diskless QEMU virt."""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from build import digest
+import gpu_lab
+import guest
+from pair import IMAGE_SHA, SYM_SHA, require
+import runtime
+from test9_stage import ANDROID, REPORT, check_versions, norm, read_symvers
+
+VALID = ('legacy', 'native', 'both', 'reserved', 'renumbered')
+INVALID = ('absent', 'zero', 'unaligned', 'too-small', 'out-of-range', 'overflow', 'cells',
+           'mapped', 'ambiguous', 'unrelated', 'size', 'mem-table', 'foreign', 'short-native')
+MALI = gpu_lab.MALI + '.ko'
+SSPM = gpu_lab.SSPM + '.ko'
+SCMI = 'tinysys-scmi.ko'
+CHECK = 'virt-gpu-mem.ko'
+
+
+def tree(base, case, path, model):
+    require(case in VALID + INVALID, 'unknown SSPM fixture')
+    dts = subprocess.check_output(['dtc', '-q', '-I', 'dtb', '-O', 'dts', base], text=True)
+    require('model = "linux,dummy-virt";' in dts and 'sram@70000000 {' in dts and
+            dts.count('reserved-memory {') == 1, 'need the diskless virt tree')
+    if case == 'foreign':
+        dts = dts.replace('Infinix X6833B', 'other')
+    addr = {'zero': '0', 'unaligned': '0x7106ffff', 'out-of-range': '0x71071000',
+            'overflow': '0xfffff000', 'cells': '0x71070000 0', 'both': '0x71071000'}.get(case, '0x71070000')
+    legacy = ''
+    if case not in ('absent', 'native', 'reserved', 'short-native'):
+        length = '0x100000' if case == 'too-small' else '0x110000'
+        legacy = f'sspm_res_ram_start = <{addr}>; sspm_res_ram_size = <{length}>;'
+    if case == 'mem-table':
+        legacy += ' sspm-mem-tbl = <7 0x1000>;'
+    phys = '0x71070000' if case in ('native', 'both', 'short-native') else '0'
+    size = '0x100000' if case == 'short-native' else '0x110000'
+    label = {'unrelated': 'mblock-17-SCP-reserved', 'renumbered': 'mblock-8-SSPM-reserved'}.get(
+        case, 'mblock-17-SSPM-reserved')
+    block = '0x180000' if case != 'size' else '0x190000'
+    nomap = 'no-map;' if case != 'mapped' else ''
+    ram = f'{label} {{ reg = <0 0x71000000 0 {block}>; {nomap} }};'
+    if case == 'ambiguous':
+        ram += 'mblock-18-SSPM-reserved { reg = <0 0x71400000 0 0x180000>; no-map; };'
+    if case == 'reserved':
+        ram = '''sspm-shared { compatible = "mediatek,reserve-memory-sspm_share";
+                  reg = <0 0x71070000 0 0x110000>; no-map; };'''
+    dts = dts.replace('sram@70000000 {', ram + '\nsram@70000000 {', 1)
+    dts = dts.replace('/ {', '/ {\n x6833b,sspm-ram;', 1)
+    extra = '''
+        virt-scmi { scmi-plt = <5>; scmi-qos = <1>; };
+        sspm@700d0000 {
+            compatible = "mediatek,sspm";
+            reg = <0 0x700d0000 0 0x30000>, <0 0x70110000 0 0x10000>, <0 0x70150000 0 0x80>;
+            reg-names = "sspm_base", "cfgreg", "mbox_share";
+            interrupts = <0 161 4>;
+            interrupt-names = "ipc";
+            sspm-res-ram-start = <@PHYS@>;
+            sspm-res-ram-size = <@SIZE@>;
+            sspm-share-region-base = <0x20000>;
+            sspm-share-region-size = <0x10000>;
+            @LEGACY@
+        };
+    '''.replace('@PHYS@', phys).replace('@SIZE@', size).replace('@LEGACY@', legacy)
+    if model:
+        extra += '''
+        gpufreq_wrapper {
+            compatible = "mediatek,gpufreq_wrapper";
+            gpufreq-version = <2>;
+            gpufreq-bringup = <1>;
+            dual-buck = <0>;
+            gpueb-support = <0>;
+        };
+        ged { compatible = "mediatek,ged"; };
+        qos@70160000 {
+            compatible = "mediatek,mt6893-qos";
+            mediatek,qos_enable = <1>;
+            reg = <0 0x70160000 0 0x100>;
+            legacy-support-v1;
+        };
+        mali@70180000 {
+            compatible = "mediatek,mali", "arm,mali-valhall";
+            reg = <0 0x70180000 0 0x4000>;
+            interrupts = <0 162 4>, <0 163 4>, <0 164 4>, <0 165 4>, <0 166 4>;
+            interrupt-names = "GPU", "MMU", "JOB", "EVENT", "PWR";
+            #cooling-cells = <2>;
+        };
+        '''
+    subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', path, '-'], check=True,
+                   input=(dts[:dts.rindex('};')] + extra + '};\n').encode())
+
+
+def checked(directory, mode, bundle):
+    data = json.loads((directory / 'build.json').read_text())
+    require(data.get('gpu') == mode and data['image'] == IMAGE_SHA and data['kernel_symvers'] == SYM_SHA and
+            data['contract'] == gpu_lab.verify(bundle, directory, mode) and
+            all(digest(directory / n) == h for n, h in data['modules'].items()), 'wrong ' + mode + ' build')
+    return data
+
+
+def providers(bundle, stage, peer, sspm, model):
+    paths = {SCMI: peer / SCMI, SSPM: sspm / SSPM}
+    if model:
+        manifest = json.loads((stage / 'stages.json').read_text())
+        available = {}
+        for part in ('vendor_boot', 'vendor_dlkm'):
+            for name in manifest[part]:
+                rel = part + '/lib/modules/' + name
+                require(digest(stage / rel) == manifest['sha256'][rel], 'stale provider ' + name)
+                available[name] = stage / rel
+        available.update(paths)
+        available[MALI] = model / MALI
+        mods = {norm(n): REPORT['read_module'](p) for n, p in available.items()}
+        needed = ANDROID['ordered'](mods, [norm(MALI)])
+        keys = [k for k in mods if k in needed]
+        require(ANDROID['ordered'](mods, keys) == keys, 'incorrect GPU provider order')
+        paths = {mods[k].path.name: mods[k].path for k in keys}
+    paths[CHECK] = peer / CHECK
+    versions, errors = check_versions([REPORT['read_module'](p) for p in paths.values()],
+                                      read_symvers(bundle / 'vmlinux.symvers'))
+    require(not errors, str(errors[:5]))
+    return {'lib/modules/' + n: p for n, p in paths.items()}, versions
+
+
+def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False):
+    require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
+            bool(stage) == bool(model) and (not baseline or case == 'legacy'), 'invalid guest arguments')
+    checked(peer, 'peer', bundle)
+    tail = '-base' if baseline else ''
+    btf = checked(sspm, 'sspm' + tail, bundle)['split_btf']
+    if model:
+        btf.update(checked(model, 'model' + tail, bundle)['split_btf'])
+    valid = int(case in VALID and not baseline)
+    files, count = providers(bundle, stage, peer, sspm, model)
+    script = runtime.START + 'echo 7 >/proc/sys/kernel/printk\ncd /lib/modules\n'
+    # Keep BTF checks out of the asynchronous driver probe's console output.
+    script += 'btf() { sha256sum "/sys/kernel/btf/$1" >>/tmp/live-btf; }\n'
+    for f in files:
+        name = Path(f).name
+        if name == CHECK:
+            continue
+        script += 'insmod ' + name + '\n'
+        if name in btf:
+            script += 'btf ' + norm(name) + '\n'
+        if name == SSPM:
+            script += f'insmod {CHECK} valid={valid}\n'
+            if valid:
+                script += 'test "$(cat /sys/class/misc/sspm/sspm_alive)" = Alive\n'
+            else:
+                script += 'test ! -e /sys/class/misc/sspm\n'
+            script += f'echo SSPM_VALID:{valid}\n'
+    if model:
+        script += '''for i in $(seq 1 300); do
+    if dmesg | grep -qF 'kbase_platform_device_probe [end]'; then break; fi
+    usleep 20000
+done
+'''
+        if baseline:
+            script += '''test ! -e /sys/bus/platform/devices/70180000.mali/driver
+test -e /sys/class/misc/mali0/dev
+echo MALI_ORPHAN
+'''
+        else:
+            script += '''test -e /sys/bus/platform/devices/70180000.mali/driver
+misc mali0
+echo MALI_BOUND
+'''
+        if valid:
+            script += '''grep -qx 'version: 1' /proc/mgq/job_status
+for i in $(seq 1 100); do
+    if [ "$(cat /sys/module/tinysys_scmi/parameters/gpu)" = 1 ]; then break; fi
+    usleep 10000
+done
+test "$(cat /sys/module/virt_gpu_mem/parameters/record)" = ok
+echo GPU_RECORD_OK
+'''
+        else:
+            script += 'test ! -e /proc/mgq/job_status\n'
+    script += '''echo 3 >/proc/sys/kernel/printk
+cat /tmp/live-btf
+cd /sys/module/tinysys_scmi/parameters
+echo "SCMI:$(cat platform):$(cat qos):$(cat bind):$(cat gpu):$(cat errors)"
+'''
+    with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
+        dtb = Path(tmp) / 'virt.dtb'
+        tree(fixture / 'lab.dtb', case, dtb, model)
+        text = guest.run(pair / 'Image', dtb, busybox, script, files, log, timeout=300,
+                         registers=fixture / 'sram.bin', firmware=pair / 'tfa.bin')
+    expect = [f'SSPM_VALID:{valid}', f'SCMI:{valid}:{int(bool(model))}:{valid if model else 0}:'
+              f'{valid if model else 0}:0']
+    if model:
+        expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
+        if valid:
+            expect += ['GPU_RECORD_OK']
+        status = -1 if baseline else 0
+        require(f'kbase_platform_device_probe [end] err = {status}' in text and
+                ('mtk_qos: qos_bound_enabled=1' in text) == bool(valid) and
+                ('probe with driver mali failed' in text) == baseline and
+                ('keeping JM active' in text) == (not valid and not baseline), 'unexpected Mali probe state')
+    require(all(text.splitlines().count(s) == 1 for s in expect) and
+            all(h + '  /sys/kernel/btf/' + norm(n) + '\n' in text for n, h in btf.items()) and
+            text.count('X6833B LK shared window verified') == int(valid and case in ('legacy', 'renumbered')) and
+            ('[SSPM] Reserved Memory Failed' in text) == (not valid) and
+            not re.search('Unknown symbol|BTF mismatch|disagrees about version|module verification failed', text),
+            'incomplete guest checks: ' + str(log))
+    print(case, len(files), 'modules,', count, 'versions;', *expect)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in 'pair bundle fixture busybox log sspm peer'.split():
+        parser.add_argument(key, type=Path)
+    parser.add_argument('case', choices=VALID + INVALID)
+    parser.add_argument('--stage', type=Path)
+    parser.add_argument('--model', type=Path)
+    parser.add_argument('--baseline', action='store_true')
+    execute(**vars(parser.parse_args()))
