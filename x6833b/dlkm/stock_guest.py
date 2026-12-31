@@ -12,7 +12,8 @@ from elftools.elf.elffile import ELFFile
 
 import backlight_guest as pwm
 from build import digest, module_versions
-from display_image import AFBC_RELEASES, RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, TEST21, identity, merged_hash
+from display_image import (AFBC_RELEASES, RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, TEST21,
+                           TEST22, identity, merged_hash)
 import fox_report
 import guest
 from package import expected_dependencies
@@ -24,7 +25,9 @@ from scp_guest import PEER_BOOT, peer_files, tree_file, validate
 from stock_stage import DLKM, GPU, GROUPS, VIDEO, norm
 from wrap import CAPACITY
 
+FULL = '2018fc760d11e295962e6edb3931c223ff08cda9af796ed71f0cad9ba4cd7785'
 VIDEO_STAGES = {
+    (TEST22, FULL): '708d1a93b65cdeb96af9536867c061cfbcb107d85a592d895ab3689ba280b6cc',
     (TEST15, fox_report.VIDEO_DLKM): '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7',
     (TEST17, fox_report.VIDEO_DLKM): '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
     (TEST19, fox_report.VIDEO_DLKM): 'f3352d7c617a7113497eae7cb1e1972731639ac2bd1dda26ab3f4a70a3186393',
@@ -55,7 +58,7 @@ ln -s /vendor_dlkm/lib/modules /vendor/lib/modules
 cd /vendor/lib/modules
 sha256sum -c /sums >/dev/null
 set -- *.ko
-test $# = 170
+test $# = @COUNT@
 for resolver in toolbox toolbox_ramdisk; do
     ln -sf "$resolver" /system/bin/modprobe
     /system/bin/modprobe -D -d . "$@" >/tmp/deps
@@ -101,7 +104,9 @@ echo READY-NO:deferred
 
 def actions(manifest, resolver, radio=False):
     early = 'modules.load.recovery' if resolver == 'toolbox' else 'modules.load'
-    script = f'ln -sf {resolver} /system/bin/modprobe\nearly_list={early}\n' + SETUP
+    resident = manifest.get('resident', [])
+    script = f'ln -sf {resolver} /system/bin/modprobe\nearly_list={early}\n'
+    script += SETUP.replace('@COUNT@', str(170 + len(resident)))
     script += f'ln -sf {resolver} /system/bin/modprobe\n'
     if radio:
         script += RADIO_CONTROL
@@ -144,6 +149,20 @@ echo RC-OK
 '''
     script += '/system/bin/modprobe -d . ' + ' '.join(manifest['optional']) + '\n'
     script += 'echo OPTIONAL-OK\n'
+    if resident:
+        # Resolve stock requests from the new root with no /lib/modules paths.
+        # Keep the original insertion order and check resident build IDs below.
+        # Use 6.12 dependency order: FPSGO now imports CM. In the old 5.10
+        # order a single libmodprobe skips both already-seen CM alias targets
+        # and reports EEXIST for the two subsequent noncanonical requests.
+        by_provider = {v['provider']: n for n, v in manifest['stock'].items() if v['stage'] != 'built-in'}
+        stock = [by_provider[n] for phase in GROUPS for n in manifest[phase] if n in by_provider]
+        require(len(stock) == 200 and len(resident) == 38, 'wrong stock or early request count')
+        script += 'for name in ' + ' '.join(resident) + '''; do
+    cmp "$name" "/lib/modules/$name"
+done
+'''
+        script += '/system/bin/modprobe -a -d . ' + ' '.join(stock) + '\necho STOCK:200\n'
     # Use fresh resolver state for each spelling. A single libmodprobe instance
     # skips alias targets already seen by the same process.
     script += 'for name in ' + ' '.join(manifest['stock_aliases']) + '''; do
@@ -241,7 +260,9 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     image = wrapped / 'vendor_dlkm.img'
     report = json.loads((wrapped / 'verified.json').read_text())
     first = digest(vendor_boot)
-    require(len(source) == 174 and image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
+    full = report['sha256'] == FULL
+    require(len(source) == (212 if full else 174) and bool(manifest.get('resident')) == full and
+            image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
             and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
             and first in RELEASES and digest(merged) == merged_hash(first),
             'wrong guest inputs')
@@ -293,7 +314,7 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     check_stages(text, manifest)
     radio_check(text, stage / DLKM['PREFIX'], radio)
     btf = split_count(manifest)
-    require(text.count(indexes + '  /tmp/deps\n') == 2 and
+    require(text.count(indexes + '  /tmp/deps\n') == 2 and text.count('STOCK:200\n') == int(full) and
             re.findall(r'^ALIAS:(\S+)$', text, re.M) == list(manifest['stock_aliases']) and
             set(re.findall(r'^name\s+: (lzo(?:-rle)?)$', text, re.M)) == {'lzo', 'lzo-rle'} and
             all(text.count(n + '\n') == 1 for n in ('EARLY-OK', 'AUTO-OK', 'RC-OK', 'OPTIONAL-OK',
