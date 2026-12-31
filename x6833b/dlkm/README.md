@@ -1,5 +1,65 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST22: OrangeFox, VBIF28, PN553 and module inventory
+
+The phone booted Android with a working display on TEST19. TEST22 starts
+from that exact vendor boot image. It leaves PQ in relay mode and keeps
+the TEST19 panel, timings, modules and charging limits. TEST21's MMQoS
+change is separate. **TEST22 is a diagnostic build. Do not test charging
+until the temperature and capacity readings have been checked on hardware.**
+Use only with backups, working rollback, the matching unlocked X6833B
+slot A, the TEST18 kernel and the original V753 DTBO. Its AVB `NONE`
+footers establish local integrity only. TEST18 runs SELinux permissively.
+
+| Image | SHA-256 |
+| --- | --- |
+| [TEST22 vendor_boot, 67,108,864 bytes](https://gofile.io/d/l6A5bKp9) | `ffd0e3eb94f0cae532340b94c2bc75047ca4d86801770a12ccca08a97bc857de` |
+| [TEST22 vendor_dlkm, 37,847,040 bytes](https://gofile.io/d/z7llaKJd) | `2018fc760d11e295962e6edb3931c223ff08cda9af796ed71f0cad9ba4cd7785` |
+
+The recovery scripts now accept the exact TEST18 release and build ID in
+addition to the original TEST9 pair. Slot, SD, module, mapping and version
+checks still apply. A QEMU test of the scripts does not establish that the
+phone's trusted services can decrypt data. Preserve userdata and metadata.
+Restore the previous pair from the device backup if it fails.
+
+`board_image.py` adds `regulator-always-on` to VBIF28 and enables the PN553
+node before applying the ROM overlay. Both overlay tools agreed on the
+changes. The QEMU regulator and I2C tests cover the software paths; measure
+battery readings and test the NFC radio on the phone separately.
+
+`resident.py` verifies 202 original objects, packages 200 modular providers
+and eight helpers and leaves both LZO algorithms built into Linux. The 38
+providers needed during early boot are byte-identical in both locations and
+remain outside the automatic late list. Keep the 6.12 order: FPSGO now pulls
+in CM, so replaying the 5.10 order makes Android skip two alias targets.
+Both Android loaders in QEMU matched 356 live build IDs and resolved all
+200 stock module requests. `stock_audit.py` checked 20,214 current imports;
+of 1,919 original export names, 1,452 remain on the corresponding provider,
+one moved, and 466 are absent across 40 modules. The old consumers of 236 of
+those names are listed in the audit. This is incomplete OEM compatibility.
+In particular, the ISP6S driver still selects a different sensor project.
+
+Build the TEST20 codec pair and use `stock_stage.py` with the TEST22 image
+as the first stage. Then, from the lab directory, with `$D` pointing here:
+
+```sh
+python3 "$D/board_image.py" "$TEST19" "$OVERLAY" "$TOOLS/bin" TEST22
+# Run the normal stock_stage.py recipe here with TEST22/vendor_boot.img.
+python3 "$D/resident.py" "$STOCK_MODULES" TEST22/vendor_boot.img base22 stage22
+python3 "$D/erofs.py" stage22 all22.erofs "$TOOLS/bin" "$PAIR/Image" "$VIRT/lab.dtb" "$BUSYBOX"
+python3 "$D/wrap.py" all22.erofs "$TOOLS" wrap22
+python3 "$D/cek22.py" TEST22/vendor_boot.img cek22.sh
+# After stock_guest.py runs on both resolvers, including --diagnostic:
+python3 "$D/stock_audit.py" "$STOCK_MODULES" stage22 "$BUNDLE/vmlinux.symvers" toolbox.log ramdisk.log audit22
+```
+
+Run `adb shell sh -s < cek22.sh` on the host while Android is booted and
+again at the first OrangeFox boot. The standalone report checks the current
+power supply, mounts and device nodes. In recovery it also summarizes the
+previous boot's pstore with fixed labels and counters. A `?` can mean the
+caller could not read the field. Share the summary only. The script does
+not mount a partition, enable charging or access private user files.
+
 ## TEST20 VCU trial
 
 First collect the [TEST19 display result](#test19-display-overlay-trial)
