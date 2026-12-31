@@ -175,6 +175,8 @@ static const struct drm_driver driver = {
 };
 
 static const struct drm_ioctl_desc kms_requests[] = {
+	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE, mtk_layering_rule_ioctl, DRM_AUTH | DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MTK_GET_DISPLAY_CAPS, mtk_drm_get_display_caps_ioctl, 0),
 	DRM_IOCTL_DEF_DRV(MTK_DUMMY_CMD_ON, replay_read_ovl, DRM_MASTER),
 };
 
@@ -188,6 +190,35 @@ static const struct drm_driver kms = {
 	.ioctls = kms_requests,
 	.num_ioctls = ARRAY_SIZE(kms_requests),
 };
+
+/* Read the phone's display options through the BSP parser. The guest node
+ * contains only the two property arrays, without a compatible or any MMIO.
+ */
+static int kms_options(void)
+{
+	static struct device source;
+	struct mtk_drm_helper *parsed = NULL;
+
+	source.of_node = of_find_node_by_path("/x6833b-kms");
+	if (!source.of_node)
+		return -ENODEV;
+	mtk_drm_helper_init(&source, &parsed);
+	of_node_put(source.of_node);
+	source.of_node = NULL;
+	if (!parsed)
+		return -ENOMEM;
+	memcpy(options, parsed, sizeof(options));
+	kfree(parsed);
+	if (!options[MTK_DRM_OPT_SPHRT].val || !options[MTK_DRM_OPT_OVL_EXT_LAYER].val ||
+	    !options[MTK_DRM_OPT_PRESENT_FENCE].val || !options[MTK_DRM_OPT_USE_CMDQ].val ||
+	    !options[MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK].val || !options[MTK_DRM_OPT_RPO].val ||
+	    options[MTK_DRM_OPT_PRIM_DUAL_PIPE].val || options[MTK_DRM_OPT_MML_PRIMARY].val ||
+	    options[MTK_DRM_OPT_VIRTUAL_DISP].val || !options[MTK_DRM_OPT_MMQOS_SUPPORT].val)
+		return -EINVAL;
+	/* The guest has no interconnect. Use the same fallback as the HRT test. */
+	options[MTK_DRM_OPT_MMQOS_SUPPORT].val = 0;
+	return 0;
+}
 
 static int __init start_replay(void)
 {
@@ -228,12 +259,21 @@ static int __init start_replay(void)
 	primary.path_data = board.data->main_path_data;
 	primary.avail_modes_num = ARRAY_SIZE(hx_modes);
 	primary.avail_modes = hx_modes;
+	mutex_init(&primary.mml_cfg_dc_lock);
+	INIT_LIST_HEAD(&primary.lyeblob_head);
 	if (modeset) {
-		ret = replay_kms_init(display, &hx_modes[0]);
-		if (!ret)
-			ret = drm_dev_register(display, 0);
+		ret = kms_options();
 		if (ret)
 			goto put;
+		ret = replay_kms_init(display, &hx_modes[0]);
+		if (ret)
+			goto put;
+		mtk_layering_rule_init(display);
+		ret = drm_dev_register(display, 0);
+		if (ret) {
+			replay_kms_stop(display);
+			goto put;
+		}
 		return 0;
 	}
 	primary.base.dev = display;
@@ -244,8 +284,6 @@ static int __init start_replay(void)
 	ret = check_modes();
 	if (ret)
 		goto put;
-	mutex_init(&primary.mml_cfg_dc_lock);
-	INIT_LIST_HEAD(&primary.lyeblob_head);
 	list_add(&primary.base.head, &display->mode_config.crtc_list);
 	mtk_layering_rule_init(display);
 	if (picture) {
@@ -270,9 +308,10 @@ fail:
 static void __exit stop_replay(void)
 {
 	drm_dev_unregister(display);
-	if (modeset)
+	if (modeset) {
+		replay_kms_stop(display);
 		pr_notice("KMS_STOP:buffers=%d\n", display->mode_config.num_fb);
-	else if (picture)
+	} else if (picture)
 		replay_pq_stop();
 	else
 		check_frames();

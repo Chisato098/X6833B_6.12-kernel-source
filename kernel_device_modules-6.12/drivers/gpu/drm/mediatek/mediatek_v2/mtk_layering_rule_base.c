@@ -5290,6 +5290,14 @@ static int layering_rule_start(struct drm_mtk_layering_info *disp_info_user,
 		l_rule_ops->fbdc_adjust_layout(&layering_info,
 					       ADJUST_LAYOUT_OVERLAP_CAL);
 	overlap_num = calc_hrt_num(dev, &layering_info, lyeblob_ids);
+#ifdef X6833B_DRM_LEGACY
+	/* The 5.10 HWC reuses the returned destination for scanout. Keep
+	 * AFBC alignment and prefetch padding local to the overlap estimate,
+	 * including when the GPU cache does not request another grouping.
+	 */
+	if (debug_mode == X6833B_PREPARED_LAYERS && l_rule_ops->fbdc_restore_layout)
+		l_rule_ops->fbdc_restore_layout(&layering_info, ADJUST_LAYOUT_OVERLAP_CAL);
+#endif
 	layering_info.hrt_weight = overlap_num;
 	DDPINFO("overlap_num %u of frame %u\n", layering_info.hrt_weight,
 		layering_info.frame_idx[HRT_PRIMARY]);

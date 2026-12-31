@@ -37,7 +37,7 @@ class DrmTest(unittest.TestCase):
             self.assertEqual(replay.keys() - target.keys(),
                              {'drm_replay.c', 'pq_replay.c', 'pq_replay.h', 'replay_aal.c', 'replay_ccorr.c',
                               'replay_color.c', 'replay_gamma.c', 'replay_dither.c', 'kms_replay.h',
-                              'replay_ovl.c', 'replay_crtc.c'})
+                              'replay_ovl.c', 'replay_crtc.c', 'replay_drv.c'})
             self.assertTrue(target.items() <= replay.items())
             for key in target.keys() & guest.keys():
                 self.assertEqual(target[key], guest[key])
@@ -113,17 +113,25 @@ class DrmTest(unittest.TestCase):
     def test_kms_requires_full_alpha_and_native_checks_for_both_abis(self):
         btf = 'e' * 64
         good = btf + '  /sys/kernel/btf/x6833b_hrt_test\nKMS_STOP:buffers=0\nKMS_UNLOADED\n'
+        good += 'KMS_HRT:applied=16 released=16 errors=0\n'
         for bits in (32, 64):
-            good += (f'KMS_REJECT:bits={bits} ranges=2 modifiers=5 protected=2\n'
+            good += (f'KMS_PANEL:bits={bits} modes=3 planes=15 caps=0x9047\n'
+                     f'KMS_REJECT:bits={bits} ranges=2 modifiers=5 protected=2\n'
                      f'KMS_FADE:bits={bits} levels=256 readbacks=16 layers=2 retained=1\n'
-                     f'KMS_COLORS:bits={bits} formats=9 dim=1 native=1\n')
+                     f'KMS_COLORS:bits={bits} formats=9 dim=1 native=1\n'
+                     f'KMS_ROUTE:bits={bits} frames=8 afbc=4 ext=2 fences=24 modes=3\n')
         drm_guest.validate_kms(good, btf)
         for key in ('bits=32', 'bits=64', 'levels=256', 'modifiers=5', 'protected=2', 'ranges=2',
+                    'modes=3', 'planes=15', 'caps=0x9047', 'applied=16', 'released=16', 'errors=0',
+                    'frames=8', 'afbc=4', 'ext=2', 'fences=24',
                     'retained=1', 'readbacks=16', 'native=1', 'formats=9', 'dim=1', 'buffers=0', btf):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 drm_guest.validate_kms(good.replace(key, 'wrong', 1), btf)
         with self.assertRaises(ValueError):
             drm_guest.validate_kms(good, btf, baseline=True)
+        for error in ('lyeblob lost ID', 'NULL comp error', 'wrong fbdc input', 'empty crtc state'):
+            with self.subTest(error=error), self.assertRaises(ValueError):
+                drm_guest.validate_kms(good + error, btf)
 
     def test_image_replaces_only_board_driver_and_its_checksum(self):
         key, sums = drm_image.MODULE, drm_image.SUMS

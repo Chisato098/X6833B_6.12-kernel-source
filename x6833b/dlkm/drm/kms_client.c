@@ -2,10 +2,10 @@
 /* Exercise the stock HWC atomic ABI on a QEMU KMS node, without libdrm. */
 #include <nolibc.h>
 #include <drm/drm_fourcc.h>
+#include "hwc_legacy.h"
 
 #define CHECK(x) do { if (!(x)) fail(__LINE__); } while (0)
 #define PTR(p) ((uint64_t)(uintptr_t)(p))
-#define BITS ((int)sizeof(void *) * 8)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PREMULT 0x0a00000000000001ULL
 #define ENABLE "PLANE_PROP_ALPHA_CON"
@@ -32,7 +32,7 @@ struct object {
 	char name[96][DRM_PROP_NAME_LEN];
 };
 
-static struct object display, layers[2];
+static struct object display, layers[15];
 
 static void read_props(struct object *o, uint32_t id, uint32_t type)
 {
@@ -110,8 +110,8 @@ static void check_formats(const struct object *o)
 }
 
 struct request {
-	uint32_t n, obj[3], count[3], index, prop[64];
-	uint64_t value[64];
+	uint32_t n, obj[4], count[4], index, prop[80];
+	uint64_t value[80];
 };
 
 static void add(struct request *r, const struct object *o, const char *name, uint64_t value)
@@ -137,7 +137,7 @@ static int commit(struct request *r, uint32_t flags)
 	return ioctl(fd, DRM_IOCTL_MODE_ATOMIC, &req);
 }
 
-static void bind_layer(struct request *r, int layer, uint32_t fb)
+static void place(struct request *r, int layer, uint32_t fb, const struct layer *l)
 {
 	struct object *o = &layers[layer];
 
@@ -145,17 +145,24 @@ static void bind_layer(struct request *r, int layer, uint32_t fb)
 	add(r, o, "CRTC_ID", fb ? crtc : 0);
 	if (!fb)
 		return;
-	add(r, o, "SRC_X", 0);
-	add(r, o, "SRC_Y", 0);
-	add(r, o, "SRC_W", WIDTH << 16);
-	add(r, o, "SRC_H", HEIGHT << 16);
-	add(r, o, "CRTC_X", 0);
-	add(r, o, "CRTC_Y", 0);
-	add(r, o, "CRTC_W", WIDTH);
-	add(r, o, "CRTC_H", HEIGHT);
-	add(r, o, "DATASPACE", 0);
-	add(r, o, "VPITCH", HEIGHT);
-	add(r, o, "COMPRESS", 0);
+	add(r, o, "SRC_X", l->sx << 16);
+	add(r, o, "SRC_Y", l->sy << 16);
+	add(r, o, "SRC_W", l->sw << 16);
+	add(r, o, "SRC_H", l->sh << 16);
+	add(r, o, "CRTC_X", l->x);
+	add(r, o, "CRTC_Y", l->y);
+	add(r, o, "CRTC_W", l->width);
+	add(r, o, "CRTC_H", l->height);
+	add(r, o, "DATASPACE", l->dataspace);
+	add(r, o, "VPITCH", l->compress ? 2464 : HEIGHT);
+	add(r, o, "COMPRESS", l->compress);
+}
+
+static void bind_layer(struct request *r, int layer, uint32_t fb)
+{
+	struct layer full = { .width = WIDTH, .height = HEIGHT, .sw = WIDTH, .sh = HEIGHT };
+
+	place(r, layer, fb, &full);
 }
 
 static int create_fb(uint32_t format, uint64_t modifier, uint32_t *id)
@@ -186,7 +193,49 @@ static uint32_t reg(uint32_t offset)
 	return offset;
 }
 
-static void discover(void)
+static void expect_reg(uint32_t offset, uint32_t want, int line)
+{
+	uint32_t value = reg(offset);
+
+	if (value != want) {
+		printf("OVL offset=%x want=%x seen=%x\n", offset, want, value);
+		fail(line);
+	}
+}
+
+#define EXPECT(reg, want) expect_reg(reg, want, __LINE__)
+
+static void check_panel(uint32_t connector)
+{
+	struct drm_mode_modeinfo modes[3];
+	struct drm_mode_get_connector c = { .connector_id = connector };
+	uint32_t caps[13] = {}, found = 0;
+
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c));
+	CHECK(c.connector_type == DRM_MODE_CONNECTOR_DSI && c.count_encoders == 1);
+	CHECK(c.count_modes == 3 && c.encoder_id && c.connection == 1);
+	c.count_props = 0;
+	c.count_encoders = 0;
+	c.modes_ptr = PTR(modes);
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) && c.count_modes == 3);
+	for (int i = 0; i < 3; i++) {
+		CHECK(modes[i].hdisplay == WIDTH && modes[i].vdisplay == HEIGHT);
+		CHECK(modes[i].htotal == 1248);
+		if (modes[i].vtotal == 2534 && modes[i].clock == 379491)
+			found |= 1;
+		if (modes[i].vtotal == 3379 && modes[i].clock == 379529)
+			found |= 2;
+		if (modes[i].vtotal == 5068 && modes[i].clock == 379491)
+			found |= 4;
+	}
+	CHECK(found == 7);
+	CHECK(!ioctl(fd, 0xc0346448U, caps));
+	CHECK(caps[0] == 0x6789 && caps[1] == 0x9047 && !caps[2]);
+	CHECK(caps[3] == 1200 && caps[4] == 4096);
+	printf("KMS_PANEL:bits=%d modes=3 planes=15 caps=0x9047\n", BITS);
+}
+
+static void discover(int before)
 {
 	static const char * const props[] = {
 		"OVERLAP_LAYER_NUM", "LAYERING_IDX", "PRESENT_FENCE", "SF_PRESENT_FENCE",
@@ -196,17 +245,25 @@ static void discover(void)
 		"MSYNC2_0_ENABLE", "OVL_DSI_SEQ",
 	};
 	struct drm_set_client_cap cap = { .capability = DRM_CLIENT_CAP_ATOMIC, .value = 1 };
-	struct drm_mode_card_res res = { .crtc_id_ptr = PTR(&crtc), .count_crtcs = 1 };
-	uint32_t ids[2];
-	struct drm_mode_get_plane_res pr = { .plane_id_ptr = PTR(ids), .count_planes = 2 };
+	uint32_t ids[ARRAY_SIZE(layers)], connector;
+	struct drm_mode_card_res res = { .crtc_id_ptr = PTR(&crtc), .count_crtcs = 1,
+		.connector_id_ptr = PTR(&connector), .count_connectors = 1 };
+	struct drm_mode_get_plane_res pr = {
+		.plane_id_ptr = PTR(ids), .count_planes = ARRAY_SIZE(ids),
+	};
 
 	CHECK(!ioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap));
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) && res.count_crtcs == 1 && crtc);
-	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) && pr.count_planes == 2);
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr));
+	CHECK(pr.count_planes == (before ? 2 : ARRAY_SIZE(layers)));
+	if (!before) {
+		CHECK(res.count_connectors == 1 && res.count_encoders == 1);
+		check_panel(connector);
+	}
 	read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
 	for (int i = 0; i < ARRAY_SIZE(props); i++)
 		CHECK(property(&display, props[i]));
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; i < pr.count_planes; i++)
 		read_props(&layers[i], ids[i], DRM_MODE_OBJECT_PLANE);
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &buffer));
 }
@@ -262,7 +319,6 @@ static void fade(uint32_t bg, uint32_t fg)
 	struct request pair = {}, update = {};
 	struct object *top = &layers[1];
 
-	add(&pair, &display, "LAYERING_IDX", 2);
 	add(&pair, &display, "OVL_DSI_SEQ", 7);
 	bind_layer(&pair, 0, bg);
 	add(&pair, &layers[0], ALPHA, 255);
@@ -275,7 +331,7 @@ static void fade(uint32_t bg, uint32_t fg)
 	CHECK(reg(0x30) == 0x010020ff && reg(0x44) == buffer.pitch);
 	CHECK(reg(0x50) == 0x02803100 && reg(0x64) == buffer.pitch);
 	read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
-	CHECK(get(&display, "LAYERING_IDX") == 2 && get(&display, "OVL_DSI_SEQ") == 7);
+	CHECK(!get(&display, "LAYERING_IDX") && get(&display, "OVL_DSI_SEQ") == 7);
 	add(&update, top, ALPHA, 0);
 	for (int i = 0; i < 256; i++) {
 		update.value[0] = i;
@@ -348,6 +404,152 @@ static void channels(uint32_t linear)
 	printf("KMS_COLORS:bits=%d formats=9 dim=1 native=1\n", BITS);
 }
 
+static void check_fb(uint32_t id, uint64_t modifier)
+{
+	struct drm_mode_fb_cmd2 fb = { .fb_id = id };
+	struct drm_gem_close put = {};
+
+	CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETFB2, &fb));
+	CHECK(fb.modifier[0] == modifier && fb.flags == DRM_MODE_FB_MODIFIERS);
+	CHECK(fb.handles[0] && !fb.modifier[1] && fb.pitches[0] == buffer.pitch);
+	put.handle = fb.handles[0];
+	CHECK(!ioctl(fd, DRM_IOCTL_GEM_CLOSE, &put));
+}
+
+/* MT6789 AFBC 1.2: 34 columns, 308 rows, header aligned to 1 KiB.
+ * The cropped region starts at (35,13); select the second half of tile 35.
+ */
+static void check_afbc(uint32_t base, uint32_t layer, int ext)
+{
+	uint32_t addr = base + (ext ? 0xfb0 : 0xf40 + layer * 0x20);
+	uint32_t header = ext ? 0xfd0 : addr + 4;
+	uint32_t con = base + (ext ? 0x330 : 0x30 + layer * 0x20);
+	uint32_t start = 0x10000000, tile = ext ? 35 : 0;
+
+	EXPECT(addr, start + 164 * 1024 + tile * 1024);
+	EXPECT(header, start + tile * 16);
+	EXPECT(header + 4, 34 * 16);
+	EXPECT(con + 8, ext ? ((900 << 16) | 1056) : ((HEIGHT << 16) | 1088));
+	EXPECT(con + 16, ext ? 0x110000 : 0x100000);
+	EXPECT(con + 20, buffer.pitch * 8);
+	EXPECT(con + 28, ext ? 0x03011d03 : 0x800);
+}
+
+static void route(uint32_t bg, uint32_t fg)
+{
+	static const unsigned int counts[] = { 3, 3, 3, 3, 2, 1, 3, 3 };
+	static const unsigned int modes[] = { 0, 1, 2, 1, 2, 0, 2, 0 };
+	static const unsigned int totals[] = { 2534, 3379, 5068 };
+	uint32_t first = BITS == 32 ? 1 : ARRAY_SIZE(counts) + 1;
+	uint32_t fences[3];
+
+	for (int i = 0; i < 3; i++)
+		fences[i] = reg(0x2000 + 4 * i);
+	for (int frame = 0; frame < ARRAY_SIZE(counts); frame++) {
+		struct drm_mode_crtc props = { .crtc_id = crtc };
+		struct layer data[3] = {}, original[3];
+		struct hwc_frame hrt = {
+			.layers = { data }, .mode = { 1 }, .count = { counts[frame] },
+			.mode_idx = { modes[frame] }, .list = frame & 1,
+			.head = { -1, -1, -1 }, .tail = { -1, -1, -1 },
+		};
+		struct request r = {};
+		uint32_t index = first + frame, n = counts[frame];
+		uint32_t flags = DRM_MODE_ATOMIC_ALLOW_MODESET;
+		int ext = frame == 1 || frame == 2;
+
+		for (int i = 0; i < n; i++) {
+			struct layer *l = &data[i];
+
+			l->format = i ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_XBGR8888;
+			l->ext = -1;
+			l->sw = l->width = WIDTH;
+			l->sh = l->height = ext && i ? 896 : HEIGHT;
+			l->compress = (i == 2 && frame <= 1) || (i == 1 && frame == 3) ||
+				      (!i && frame == 5);
+			if (ext && i == 2) {
+				l->width = l->sw = 1024;
+				l->y = 1400;
+				l->sx = 35;
+				l->sy = 13;
+			}
+		}
+		memcpy(original, data, sizeof(original));
+		CHECK(!ioctl(fd, LAYERS, &hrt));
+		printf("Frame %d index=%u n=%u weight=%u flags=%x\n", frame, hrt.index, n,
+		       hrt.weight, hrt.hrt_num);
+		CHECK(hrt.index == index && hrt.weight == (n - ext) * 400);
+		CHECK(hrt.head[0] == -1 && hrt.tail[0] == -1 && !hrt.head[3] && !hrt.tail[3]);
+		add(&r, &display, "LAYERING_IDX", hrt.index);
+		add(&r, &display, "OVERLAP_LAYER_NUM", hrt.hrt_num);
+		add(&r, &display, "PRESENT_FENCE", 100 + index);
+		add(&r, &display, "DISP_MODE_IDX", modes[frame]);
+		add(&r, &display, "OVL_DSI_SEQ", index);
+		for (int i = 0; i < n; i++) {
+			uint32_t fence = index * 10 + i;
+			const struct layer *in = &original[i], *out = &data[i];
+
+			CHECK(out->x == in->x && out->y == in->y && out->width == in->width &&
+			      out->height == in->height && out->compress == in->compress);
+			CHECK(out->sx == in->sx && out->sy == in->sy && out->sw == in->sw &&
+			      out->sh == in->sh && out->format == in->format);
+			CHECK(out->clip == (in->compress ? (ext ? 0x0103030d : 8) : 0));
+			CHECK(data[i].ovl == i && data[i].ext == (ext && i == 2 ? 1 : -1));
+			place(&r, i, i ? fg : bg, &data[i]);
+			if (i == 1 && frame == 6)
+				fence = ~0U;
+			if (i == 2 && frame == 7)
+				fence = 1;
+			add(&r, &layers[i], "NEXT_BUFF_IDX", fence);
+			add(&r, &layers[i], ENABLE, 1);
+			add(&r, &layers[i], ALPHA, i ? 100 * i + frame : 255);
+			add(&r, &layers[i], "IS_MML", 0);
+		}
+		if (frame && n < counts[frame - 1])
+			bind_layer(&r, n, 0);
+		CHECK(!commit(&r, flags | DRM_MODE_ATOMIC_TEST_ONLY));
+		for (int i = 0; i < 3; i++)
+			EXPECT(0x2000 + 4 * i, fences[i]);
+		CHECK(!commit(&r, flags));
+		CHECK(!ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &props) && props.mode_valid);
+		CHECK(props.mode.vtotal == totals[modes[frame]] && props.fb_id == bg);
+		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
+		CHECK(get(&display, "LAYERING_IDX") == index);
+		CHECK(get(&display, "PRESENT_FENCE") == 100 + index);
+		CHECK(get(&display, "DISP_MODE_IDX") == modes[frame]);
+		EXPECT(0x2c, n > 1 ? 3 : 1);
+		EXPECT(0x102c, n == 3 && !ext ? 1 : 0);
+		CHECK((reg(0x324) & 0x77) == (ext ? (frame == 1 ? 0x11 : 1) : 0));
+		CHECK((reg(0x24) & 0x30) == (frame == 3 ? 0x20 : frame == 5 ? 0x10 : 0));
+		CHECK((reg(0x1024) & 0xf0) == (!frame ? 0x10 : 0));
+		EXPECT(0x30, 0x010020ff);
+		if (n > 1)
+			EXPECT(0x50, 0x02803100 + 100 + frame);
+		if (n > 2)
+			EXPECT(ext ? 0x330 : 0x1030, 0x02803100 + 200 + frame);
+		if (ext) {
+			CHECK((reg(0x324) >> 16 & 0xf) == 1);
+			EXPECT(0x33c, 1400 << 16);
+			if (frame == 2) {
+				EXPECT(0xfb0, 0x10000000 + 13 * buffer.pitch + 35 * 4);
+				EXPECT(0x344, buffer.pitch);
+				EXPECT(0x338, (896 << 16) | 1024);
+			}
+		}
+		if (!frame || frame == 1 || frame == 3 || frame == 5)
+			check_afbc(!frame ? 0x1000 : 0, frame == 3, ext);
+		for (int i = 0; i < 3; i++) {
+			if (i < n && !(frame == 6 && i == 1) && !(frame == 7 && i == 2))
+				fences[i] = index * 10 + i;
+			EXPECT(0x2000 + 4 * i, fences[i]);
+			EXPECT(0x2074 + 4 * i, i < n);
+		}
+		check_fb(bg, 0);
+		check_fb(fg, PREMULT);
+	}
+	printf("KMS_ROUTE:bits=%d frames=8 afbc=4 ext=2 fences=24 modes=3\n", BITS);
+}
+
 int main(int argc, char **argv)
 {
 	struct request start = {}, next = {}, stop = {};
@@ -356,9 +558,9 @@ int main(int argc, char **argv)
 
 	fd = open("/dev/card0", O_RDWR);
 	CHECK(fd >= 0);
-	discover();
+	discover(before);
 	if (!before) {
-		for (int i = 0; i < 2; i++) {
+		for (int i = 0; i < ARRAY_SIZE(layers); i++) {
 			check_range(&layers[i], ALPHA, 255);
 			check_range(&layers[i], ENABLE, 1);
 			check_formats(&layers[i]);
@@ -384,6 +586,10 @@ int main(int argc, char **argv)
 		negative(fg);
 		fade(bg, fg);
 		channels(linear);
+		route(bg, fg);
+		add(&stop, &display, "LAYERING_IDX", 0);
+		bind_layer(&stop, 2, 0);
+		add(&stop, &layers[2], "alpha", 65535);
 	}
 	bind_layer(&stop, 1, 0);
 	add(&stop, &layers[1], "alpha", 65535);
@@ -391,6 +597,11 @@ int main(int argc, char **argv)
 	bind_layer(&stop, 0, 0);
 	CHECK(!commit(&stop, 0));
 	CHECK(!reg(0x2c));
+	if (!before) {
+		CHECK(!reg(0x102c) && !(reg(0x324) & 0x77));
+		for (int i = 0; i < 3; i++)
+			EXPECT(0x2074 + 4 * i, 0);
+	}
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &fg));
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &linear));
 	CHECK(!ioctl(fd, DRM_IOCTL_MODE_RMFB, &bg));

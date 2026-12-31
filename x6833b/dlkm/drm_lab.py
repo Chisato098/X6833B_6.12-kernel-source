@@ -53,7 +53,7 @@ def prepare(src, out, mode):
                                 '\nddk-warnings := ' + ' '.join(warnings) + '\n')
     if mode == 'replay':
         for name in ('drm_replay.c', 'pq_replay.c', 'pq_replay.h', 'kms_replay.h',
-                     'replay_ovl.c', 'replay_crtc.c'):
+                     'replay_ovl.c', 'replay_crtc.c', 'replay_drv.c'):
             files[name] = HERE / 'drm' / name
         for engine in PQ_ENGINES:
             files[f'replay_{engine}.c'] = HERE / 'drm/replay_component.c'

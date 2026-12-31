@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* QEMU only. Kbuild includes the board CRTC before this file. */
+#include <drm/drm_probe_helper.h>
+#include <drm/drm_simple_kms_helper.h>
 #include "mtk_drm_fb.h"
 #include "mtk_drm_gem.h"
 #include "kms_replay.h"
 
-static struct mtk_drm_plane planes[2];
+static struct mtk_drm_plane planes[OVL_LAYER_NR];
+static struct mtk_dsi output;
+static unsigned int frames, released, errors;
 
 static void free_buffer(struct drm_gem_object *obj)
 {
@@ -29,7 +33,9 @@ int replay_dumb_create(struct drm_file *file, struct drm_device *dev,
 	if (!buf)
 		return -ENOMEM;
 	args->pitch = ALIGN(args->width, 16) * 4;
-	args->size = PAGE_ALIGN(args->height * args->pitch);
+	/* Also reserve the MT6789 32x8 AFBC tiles and their 16-byte headers. */
+	args->size = PAGE_ALIGN(ALIGN(args->height, 8) * args->pitch +
+		ALIGN((args->pitch / 128) * DIV_ROUND_UP(args->height, 8) * 16, 1024));
 	buf->base.funcs = &buffer_funcs;
 	drm_gem_private_object_init(dev, &buf->base, args->size);
 	buf->dma_addr = 0x10000000;
@@ -39,29 +45,65 @@ int replay_dumb_create(struct drm_file *file, struct drm_device *dev,
 	return ret;
 }
 
-static int replay_commit(struct drm_device *dev, struct drm_atomic_state *state, bool nonblock)
+static void release_frame(struct drm_crtc *crtc, struct mtk_drm_lyeblob_ids *ids)
 {
-	int ret;
-
-	if (nonblock || state->async_update)
-		return -EOPNOTSUPP;
-	ret = drm_atomic_helper_prepare_planes(dev, state);
-	if (ret)
-		return ret;
-	ret = drm_atomic_helper_swap_state(state, true);
-	if (ret) {
-		drm_atomic_helper_unprepare_planes(dev, state);
-		return ret;
-	}
-	drm_atomic_helper_commit_planes(dev, state, DRM_PLANE_COMMIT_ACTIVE_ONLY);
-	drm_atomic_helper_cleanup_planes(dev, state);
-	return 0;
+	if (ids->ref_cnt != 1 || ids->ref_cnt_mask != BIT(0) || ids->free_cnt_mask != BIT(0))
+		errors++;
+	mtk_crtc_free_lyeblob_ids(crtc, ids);
+	mtk_crtc_free_ddpblob_ids(crtc, ids);
+	released++;
 }
 
-static const struct drm_mode_config_funcs replay_config = {
-	.fb_create = mtk_drm_mode_fb_create,
-	.atomic_check = drm_atomic_helper_check_planes,
-	.atomic_commit = replay_commit,
+/* The actual atomic check/commit, plane dispatch and GCE slot writes run.
+ * Replace hardware CRTC setup and IRQ completion with synchronous RAM I/O.
+ */
+static void replay_begin(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
+{
+	struct mtk_crtc_state *old = to_mtk_crtc_state(drm_atomic_get_old_crtc_state(atomic, crtc));
+	struct mtk_crtc_state *state = to_mtk_crtc_state(crtc->state);
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	struct mtk_drm_crtc *screen = to_mtk_crtc(crtc);
+	struct mtk_drm_lyeblob_ids *ids, *next;
+	unsigned int index = state->prop_val[CRTC_PROP_LYE_IDX];
+	bool found = false;
+
+	state->cmdq_handle = &replay_ovl_packet;
+	if (!index)
+		return;
+	mutex_lock(&priv->lyeblob_list_mutex);
+	list_for_each_entry_safe(ids, next, &screen->lyeblob_head, list) {
+		struct drm_property_blob *blob;
+
+		if (ids->lye_idx < index) {
+			release_frame(crtc, ids);
+			continue;
+		}
+		if (ids->lye_idx != index)
+			break;
+		found = true;
+		frames++;
+		blob = drm_property_lookup_blob(crtc->dev, ids->ddp_blob_id);
+		if (!blob || blob->length != sizeof(state->lye_state) ||
+		    memcmp(blob->data, &state->lye_state, sizeof(state->lye_state)) ||
+		    !ids->hrt_valid || !ids->frame_weight || !list_empty(&priv->lyeblob_head))
+			errors++;
+		drm_property_blob_put(blob);
+		mtk_crtc_get_plane_comp_state(crtc, old, state, state->cmdq_handle);
+		for (int i = 0; i < screen->layer_nr; i++) {
+			struct mtk_plane_state *ps = to_mtk_plane_state(planes[i].base.state);
+
+			if (ps->base.crtc && !ps->comp_state.comp_id)
+				errors++;
+		}
+		break;
+	}
+	if (!found)
+		errors++;
+	mutex_unlock(&priv->lyeblob_list_mutex);
+}
+
+static const struct drm_crtc_helper_funcs replay_helpers = {
+	.atomic_begin = replay_begin,
 };
 
 /* Keep the board state and properties. No interrupts, DSI or clock control. */
@@ -74,8 +116,55 @@ static const struct drm_crtc_funcs replay_funcs = {
 	.atomic_get_property = mtk_drm_crtc_get_property,
 };
 
+static const struct drm_connector_funcs connector_funcs = {
+	.destroy = drm_connector_cleanup,
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.reset = drm_atomic_helper_connector_reset,
+	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+};
+
+static int get_modes(struct drm_connector *connector)
+{
+	struct mtk_drm_crtc *screen = output.ddp_comp.mtk_crtc;
+	int i;
+
+	for (i = 0; i < screen->avail_modes_num; i++) {
+		struct drm_display_mode *mode;
+
+		mode = drm_mode_duplicate(connector->dev, &screen->avail_modes[i]);
+		if (!mode)
+			break;
+		mode->type = DRM_MODE_TYPE_DRIVER | (i ? 0 : DRM_MODE_TYPE_PREFERRED);
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+	}
+	return i;
+}
+
+static const struct drm_connector_helper_funcs connector_helpers = { .get_modes = get_modes };
+
+static int panel_info(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt,
+		      enum mtk_ddp_io_cmd cmd, void *data)
+{
+	switch (cmd) {
+	case REQ_PANEL_EXT:
+		*(struct mtk_panel_ext **)data = output.ext;
+		return 0;
+	case DSI_GET_MODE_BY_MAX_VREFRESH:
+		*(struct drm_display_mode **)data = comp->mtk_crtc->avail_modes;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct mtk_ddp_comp_funcs dsi_funcs = { .io_cmd = panel_info };
+
 int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 {
+	static struct mtk_panel_params params = { .data_rate = 1120 };
+	static struct mtk_panel_ext ext = { .params = &params };
 	struct mtk_drm_private *priv = dev->dev_private;
 	struct drm_crtc *crtc = priv->crtc[0];
 	struct mtk_drm_crtc *screen = to_mtk_crtc(crtc);
@@ -83,12 +172,23 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	struct drm_property_blob *blob;
 	int ret;
 
-	dev->mode_config.funcs = &replay_config;
+	replay_bind_driver(dev);
 	dev->mode_config.max_width = mode->hdisplay;
 	dev->mode_config.max_height = mode->vdisplay;
 	screen->res_switch = RES_SWITCH_NO_USE;
 	screen->planes = planes;
+	screen->layer_nr = ARRAY_SIZE(planes);
 	screen->ddp_mode = DDP_MAJOR;
+	screen->enabled = true;
+	mutex_init(&screen->lock);
+	mutex_init(&screen->mml_lock);
+	output.ddp_comp.id = DDP_COMPONENT_DSI0;
+	output.ddp_comp.funcs = &dsi_funcs;
+	output.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST;
+	output.ext = &ext;
+	screen->panel_ext = &ext;
+	priv->rsz_in_max[0] = 1200;
+	priv->rsz_in_max[1] = 4096;
 	priv->usage[0] = DISP_ENABLE;
 	for (int i = 0; i < ARRAY_SIZE(planes); i++) {
 		ret = mtk_plane_init(dev, &planes[i], i, BIT(0),
@@ -99,10 +199,26 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	ret = drm_crtc_init_with_planes(dev, crtc, &planes[0].base, NULL, &replay_funcs, NULL);
 	if (ret)
 		return ret;
+	replay_bind_ovl(crtc, &output.ddp_comp);
+	drm_crtc_helper_add(crtc, &replay_helpers);
 	mtk_drm_crtc_attach_property(crtc);
+	ret = drm_simple_encoder_init(dev, &output.encoder, DRM_MODE_ENCODER_DSI);
+	if (ret)
+		return ret;
+	output.encoder.possible_crtcs = drm_crtc_mask(crtc);
+	ret = drm_connector_init(dev, &output.conn, &connector_funcs, DRM_MODE_CONNECTOR_DSI);
+	if (ret)
+		return ret;
+	drm_connector_helper_add(&output.conn, &connector_helpers);
+	ret = drm_connector_attach_encoder(&output.conn, &output.encoder);
+	if (ret)
+		return ret;
 	drm_mode_config_reset(dev);
-	if (!crtc->state || !planes[0].base.state || !planes[1].base.state)
+	if (!crtc->state || !output.conn.state)
 		return -ENOMEM;
+	for (int i = 0; i < ARRAY_SIZE(planes); i++)
+		if (!planes[i].base.state)
+			return -ENOMEM;
 	drm_mode_convert_to_umode(&info, mode);
 	blob = drm_property_create_blob(dev, sizeof(info), &info);
 	if (IS_ERR(blob))
@@ -112,5 +228,26 @@ int replay_kms_init(struct drm_device *dev, const struct drm_display_mode *mode)
 	crtc->state->mode = *mode;
 	crtc->state->enable = true;
 	crtc->state->active = true;
+	crtc->state->connector_mask = drm_connector_mask(&output.conn);
+	crtc->state->encoder_mask = drm_encoder_mask(&output.encoder);
+	output.conn.state->best_encoder = &output.encoder;
+	output.conn.state->crtc = crtc;
+	drm_connector_get(&output.conn);
 	return 0;
+}
+
+void replay_kms_stop(struct drm_device *dev)
+{
+	struct mtk_drm_private *priv = dev->dev_private;
+	struct drm_crtc *crtc = priv->crtc[0];
+	struct mtk_drm_crtc *screen = to_mtk_crtc(crtc);
+	struct mtk_drm_lyeblob_ids *ids, *next;
+
+	list_for_each_entry_safe(ids, next, &screen->lyeblob_head, list)
+		release_frame(crtc, ids);
+	if (!list_empty(&priv->lyeblob_head) || !list_empty(&screen->lyeblob_head))
+		errors++;
+	output.conn.state->crtc = NULL;
+	drm_connector_put(&output.conn);
+	pr_notice("KMS_HRT:applied=%u released=%u errors=%u\n", frames, released, errors);
 }

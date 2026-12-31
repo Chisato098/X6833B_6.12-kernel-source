@@ -5,7 +5,9 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
+import subprocess
 import tempfile
 
 from elftools.elf.elffile import ELFFile
@@ -103,9 +105,16 @@ def validate_picture(text, btf, led_btf=None):
 
 def validate_kms(text, btf, baseline=False):
     cases = [('BASELINE', 'linear=ok legacy_alpha=missing premult=EINVAL')] if baseline else [
+        ('PANEL', 'modes=3 planes=15 caps=0x9047'),
         ('REJECT', 'ranges=2 modifiers=5 protected=2'),
         ('FADE', 'levels=256 readbacks=16 layers=2 retained=1'),
-        ('COLORS', 'formats=9 dim=1 native=1')]
+        ('COLORS', 'formats=9 dim=1 native=1'),
+        ('ROUTE', 'frames=8 afbc=4 ext=2 fences=24 modes=3')]
+    if not baseline:
+        require(re.findall(r'KMS_HRT:applied=(\d+) released=(\d+) errors=(\d+)', text) == [('16', '16', '0')] and
+                not re.search('gles invalid|layering_rule_start error|check_disp_info fail|Inv ovl:|NULL comp error|'
+                              'lyeblob lost ID|wrong fbdc input|abnormal scn|empty crtc state', text),
+                'KMS layering, dispatch or cleanup failure')
     expected = [f'KMS_{case}:bits={bits} {detail}' for bits in (32, 64) for case, detail in cases]
     require(re.findall(r'^KMS_\w+:bits=.*$', text, re.M) == expected and
             re.findall(r'KMS_STOP:buffers=(\d+)', text) == ['0'] and
@@ -174,11 +183,28 @@ def replay_files(stage, peer):
     return files
 
 
+def kms_tree(virt, merged, dest):
+    """Copy the two option arrays from the merged phone tree, without any real MMIO nodes."""
+    from display_image import MERGED
+    require(merged and digest(merged) == MERGED, 'use the X6833B merged display tree')
+    original, guest_node = '/soc/dispsys_config@14000000', '/x6833b-kms'
+    shutil.copyfile(virt, dest)
+    subprocess.run(['fdtput', '-c', dest, guest_node], check=True)
+    for key, kind in (('helper-name', 's'), ('helper-value', 'u')):
+        cmd = ['fdtget', '-t', kind]
+        raw = subprocess.check_output([*cmd, merged, original, key])
+        props = raw.decode('ascii').split()
+        require(len(props) == 50, 'unexpected display helper count')
+        subprocess.run(['fdtput', '-t', kind, dest, guest_node, key, *props], check=True)
+        require(subprocess.check_output([*cmd, dest, guest_node, key]) == raw, 'helper mismatch: ' + key)
+
+
 def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None, picture=None, leds=None,
-            modeset=False, baseline=False):
+            modeset=False, baseline=False, display_options=None):
     require(not picture or replay, 'the picture test needs the MT6789 replay and its providers')
     require(not modeset or (replay and not picture), 'the KMS replay needs its own virtual display')
     require(not baseline or modeset, 'the pre-fix control needs the KMS replay')
+    require(bool(display_options) == (modeset and not baseline), 'supply --display-options for current KMS')
     require(not leds or picture, 'the LED test requires a picture replay')
     led_btf = None
     board, virtual = (json.loads((root / 'build.json').read_text()) for root in (target, peer))
@@ -196,12 +222,20 @@ def execute(pair, bundle, target, peer, fixture, llvm, busybox, log, replay=None
         objects += ['mtk_layering_rule.o', 'mtk_layering_rule_base.o', 'platform/mtk_drm_6789.o',
                     'mtk_dsi.o', 'mtk_disp_pq_helper.o', 'mtk_drm_plane.o', 'mtk_drm_fb.o']
     if modeset:
-        for name in ('mtk_ovl_layer_config', 'mtk_drm_crtc_set_property', 'mtk_drm_crtc_get_property',
-                     'mtk_drm_crtc_duplicate_state'):
-            src, test_obj = (('mtk_disp_ovl.o', 'replay_ovl.o') if name == 'mtk_ovl_layer_config'
-                             else ('mtk_drm_crtc.o', 'replay_crtc.o'))
-            require(callback(target / src, name) == callback(peer / test_obj, name),
-                    'board/guest KMS callback mismatch: ' + name)
+        checks = {('mtk_disp_ovl.o', 'replay_ovl.o'): ['mtk_ovl_layer_config'],
+                  ('mtk_drm_crtc.o', 'replay_crtc.o'): ['mtk_drm_crtc_set_property', 'mtk_drm_crtc_get_property',
+                                                        'mtk_drm_crtc_duplicate_state']}
+        if not baseline:
+            checks['mtk_disp_ovl.o', 'replay_ovl.o'].append('compr_l_config_AFBC_V1_2')
+            checks['mtk_drm_crtc.o', 'replay_crtc.o'] += ['mtk_drm_crtc_plane_update', 'mtk_drm_crtc_plane_disable',
+                                                          'mtk_drm_crtc_mode_check']
+            checks['mtk_drm_drv.o', 'replay_drv.o'] = ['mtk_atomic_check', 'mtk_atomic_commit', 'mtk_atomic_complete',
+                                                        'mtk_drm_get_display_caps_ioctl']
+            objects.append('mtk_drm_helper.o')
+        for (src, test_obj), names in checks.items():
+            for name in names:
+                require(callback(target / src, name) == callback(peer / test_obj, name),
+                        'board/guest KMS callback mismatch: ' + name)
     for name in objects:
         require(code(target / name) == code(peer / name), 'board/guest code mismatch: ' + name)
     if replay:
@@ -277,6 +311,9 @@ echo DRM_UNLOADED
         source = HERE / 'drm' / ('kms_client.c' if modeset else 'client.c')
         files.update({p.name: p for p in clients(llvm, Path(tmp).resolve(), source)})
         dtb = fixture / 'lab.dtb'
+        if display_options:
+            dtb = Path(tmp) / 'kms.dtb'
+            kms_tree(fixture / 'lab.dtb', display_options, dtb)
         if picture:
             from backlight_guest import pwm_tree
             dtb = Path(tmp) / 'picture.dtb'
@@ -288,7 +325,7 @@ echo DRM_UNLOADED
         if baseline:
             print('KMS baseline: both ABIs accept linear and reject the V898 modifier')
         else:
-            print('KMS: ARM32/64 atomic, 256 levels, nine formats, dim, native blend and negative controls')
+            print('KMS: ARM32/64, 256 levels, nine formats, 16 HRT commits, both OVLs, AFBC, GCE fence slots')
     elif picture:
         count = validate_picture(text, virtual['split_btf'][REPLAY], led_btf)
         print(f'PQ: 21 ARM32/64 commands, synthetic EOF/SOF, gamma SRAM, {count} measured virtual PWM states')
@@ -307,6 +344,7 @@ if __name__ == '__main__':
     parser.add_argument('--replay', type=Path, metavar='STAGE', help='use the HRT fixture with TEST9 providers')
     parser.add_argument('--picture', type=Path, metavar='DTB', help='replay MT6789 PQ with the merged LED node')
     parser.add_argument('--modeset', action='store_true', help='run real DRM atomic operations against a RAM OVL')
+    parser.add_argument('--display-options', type=Path, metavar='DTB', help='merged X6833B tree for KMS')
     parser.add_argument('--baseline', action='store_true', help='expect a TEST12 KMS build and rejected HWC frames')
     parser.add_argument('--leds', type=Path, help='exercise the X6833B LED provider, suspend and rebind')
     execute(**vars(parser.parse_args()))

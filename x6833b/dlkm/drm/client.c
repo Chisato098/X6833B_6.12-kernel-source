@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Independent, pointer-width-sensitive 5.10 client for the virtual DRM node. */
 #include <nolibc.h>
+#include "hwc_legacy.h"
 
 static void check(int ok, int line)
 {
@@ -12,30 +13,8 @@ static void check(int ok, int line)
 
 #define CHECK(expr) check(!!(expr), __LINE__)
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-#define BITS ((int)sizeof(void *) * 8)
-#define LAYERS (BITS == 64 ? 0xc0a86445U : 0xc0886445U)
 #define PANELS (BITS == 64 ? 0xc020649aU : 0xc014649aU)
 #define PAGE 4096
-
-struct layer {
-	uint32_t ovl, format;
-	int dataspace;
-	uint32_t x, y, width, height;
-	int ext;
-	uint32_t sx, sy, sw, sh, caps, clip;
-	uint8_t compress, secure;
-	uint16_t pad;
-};
-
-struct request {
-	struct layer *layers[4];
-	int mode[4], mode_idx[4], count[4], head[4], tail[4];
-	int hrt_num;
-	uint32_t display, list;
-	int res;
-	uint32_t weight, index;
-	void *mml[4];
-};
 
 struct panels {
 	int count, def;
@@ -44,8 +23,6 @@ struct panels {
 	uint32_t *reserved;
 };
 
-_Static_assert(sizeof(struct layer) == 60, "layer");
-_Static_assert(sizeof(struct request) == (BITS == 64 ? 168 : 136), "request");
 _Static_assert(sizeof(struct panels) == (BITS == 64 ? 32 : 20), "panels");
 
 /* End each object immediately before a non-accessible page. */
@@ -62,7 +39,7 @@ static void *guarded(int size)
 
 static int layers(int fd)
 {
-	struct request *req = guarded(sizeof(*req));
+	struct hwc_frame *req = guarded(sizeof(*req));
 	struct layer *saved[4] = {};
 
 	req->hrt_num = 37;
@@ -134,7 +111,7 @@ static int layers(int fd)
 /* HRT D0/M1/LN1/G(-1,-1), unused slot 3 was zero in all five phone failures. */
 static void boot_frame(int fd)
 {
-	struct request *req = guarded(sizeof(*req));
+	struct hwc_frame *req = guarded(sizeof(*req));
 	struct layer *l = guarded(sizeof(*l));
 	struct layer *unused = l + 1;
 
@@ -407,7 +384,7 @@ static void replay(int fd)
 	const uint32_t initial_ovl = 4;
 
 	for (int iter = 0; iter < cases; iter++) {
-		struct request *old = guarded(sizeof(*old));
+		struct hwc_frame *old = guarded(sizeof(*old));
 		struct bsp_request *bsp = guarded(sizeof(*bsp));
 		int n = frames[iter].layers;
 
@@ -474,6 +451,14 @@ static void replay(int fd)
 			struct layer *l = &old->layers[0][j];
 			struct bsp_layer *b = &bsp->layers[0][j];
 
+			/* 6.12 returns the padded overlap width. Stock restores the
+			 * destination before returning to HWC. Compare every field.
+			 */
+			if (iter == 2 || (iter == 11 && !j)) {
+				CHECK(l->compress && l->width == 1080 && l->clip == 8);
+				CHECK(b->prefix[5] == 1088);
+				b->prefix[5] = l->width;
+			}
 			CHECK(!memcmp(l, b->prefix, sizeof(b->prefix)));
 			if (iter < 5)
 				CHECK(l->ovl == j);
