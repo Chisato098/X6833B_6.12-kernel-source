@@ -31,7 +31,8 @@ TEST17 = '74c72b344f077bcbf914a0c04af1a454d6ccf69a482dc8b3c87362eaa9b852e5'
 TEST19 = 'c1db6889af5ca6ab9d8f52edbe6d05398a84a47a668ee3ab3eed91db3e6bec92'
 TEST21 = 'eef9ec0c7e0c096d87b0d8838d20a7e3b393943b406f33880cc0335895a93107'
 TEST22 = 'ffd0e3eb94f0cae532340b94c2bc75047ca4d86801770a12ccca08a97bc857de'
-AFBC_RELEASES = (TEST17, TEST19, TEST21, TEST22)
+TEST23 = 'cc46aa4d6e0d3ea1db011ac14ee5c5ae14ef2fa10715d8fc61289c185720ca70'
+AFBC_RELEASES = (TEST17, TEST19, TEST21, TEST22, TEST23)
 TARGETS = {DRM: 'd9bbe4283efb1435fe44a98432d90cfc289f3c0a4aabf0951e75fc0fa986c421',
            LED: '94e325120d23ec17079ed2a60dbea39e64be55bc911fe36494d8b1ec32b24f58'}
 ATOMIC = TARGETS | {DRM: 'fdae1863312de863c3eb3f64bf67efd0840598d83342adb884bde7524c6134b8'}
@@ -42,7 +43,8 @@ RELEASES = {TEST13: TARGETS, TEST14: TARGETS, TEST15: ATOMIC, **dict.fromkeys(AF
 def merged_hash(release):
     require(release in RELEASES, 'unknown display release')
     return {TEST13: MERGED, TEST19: board_dt.RELAY_MERGED,
-            TEST21: board_dt.ICC_MERGED, TEST22: board_dt.IO_MERGED}.get(release, board_dt.MERGED)
+            TEST21: board_dt.ICC_MERGED, TEST22: board_dt.IO_MERGED,
+            TEST23: board_dt.IO_MERGED}.get(release, board_dt.MERGED)
 
 
 def relay_table(table, overlay, work):

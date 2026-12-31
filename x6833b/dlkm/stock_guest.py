@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 import backlight_guest as pwm
 from build import digest, module_versions
 from display_image import (AFBC_RELEASES, RELEASES, TARGETS, TEST13, TEST15, TEST17, TEST19, TEST21,
-                           TEST22, identity, merged_hash)
+                           TEST22, TEST23, identity, merged_hash)
 import fox_report
 import guest
 from package import expected_dependencies
@@ -27,6 +27,7 @@ from wrap import CAPACITY
 
 FULL = '2018fc760d11e295962e6edb3931c223ff08cda9af796ed71f0cad9ba4cd7785'
 VIDEO_STAGES = {
+    (TEST23, FULL): '8597027571839d425a2a9c4718de010e0f34ffd99f6db74ff9f966dfe692b181',
     (TEST22, FULL): '708d1a93b65cdeb96af9536867c061cfbcb107d85a592d895ab3689ba280b6cc',
     (TEST15, fox_report.VIDEO_DLKM): '87d5faaf038408a4a43f2ffe083f1e916bb83fde13ef08c261a68f3ce6efccc7',
     (TEST17, fox_report.VIDEO_DLKM): '708929d3961131f8b6083fad88442b0e56f84b0a7d4068efb8ae63023f9b3987',
@@ -186,8 +187,11 @@ def split_count(manifest):
     video = set.union(*VIDEO.values())
     active = video.intersection(manifest['split_btf'])
     require(not active or (active == video and included == expected), 'incomplete VCU and codec set')
-    # The prior VCU already carried split BTF. The two codecs did not.
-    return 37 + len(included) + (2 if active else 0)
+    supply = {'mt6358_battery.ko', 'mtk_battery_manager.ko'}
+    gauge = supply.intersection(manifest['split_btf'])
+    require(not gauge or (gauge == supply and active == video), 'incomplete supply pair')
+    # The prior VCU already carried split BTF. The codecs and gauge pair did not.
+    return 37 + len(included) + (2 if active else 0) + len(gauge)
 
 
 def identities(stage, manifest):
@@ -266,7 +270,10 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
             and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
             and first in RELEASES and digest(merged) == merged_hash(first),
             'wrong guest inputs')
-    if split_count(manifest) == 41:
+    if first == TEST23:
+        require(full and split_count(manifest) == 43 and manifest['symbol_versions'] == 20220 and
+                digest(stage / 'stages.json') == VIDEO_STAGES[first, FULL], 'wrong V753 battery trial')
+    elif split_count(manifest) == 41:
         require(digest(stage / 'stages.json') == VIDEO_STAGES.get((first, report['sha256'])) and
                 manifest['symbol_versions'] == 20214,
                 'wrong V753 video trial')

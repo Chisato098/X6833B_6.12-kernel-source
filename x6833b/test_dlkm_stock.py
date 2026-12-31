@@ -93,6 +93,15 @@ load_module /late/failed.ko
                 stock_guest.split_count(manifest)
         manifest['split_btf']['mtk-vcodec-dec.ko'] = 'hash'
         self.assertEqual(stock_guest.split_count(manifest), 41)
+        manifest['split_btf']['mt6358_battery.ko'] = 'hash'
+        with self.assertRaisesRegex(ValueError, 'incomplete supply'):
+            stock_guest.split_count(manifest)
+        manifest['split_btf']['mtk_battery_manager.ko'] = 'hash'
+        self.assertEqual(stock_guest.split_count(manifest), 43)
+        self.assertEqual(display_image.merged_hash(display_image.TEST23),
+                         display_image.merged_hash(display_image.TEST22))
+        self.assertEqual([late for first, late in stock_guest.VIDEO_STAGES if first == display_image.TEST23],
+                         [stock_guest.FULL])
         for name in stock.GPU.values():
             del manifest['split_btf'][name + '.ko']
         with self.assertRaisesRegex(ValueError, 'incomplete VCU'):
