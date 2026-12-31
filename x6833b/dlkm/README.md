@@ -146,6 +146,19 @@ with the r32p1 driver. Each compiled two shaders, drew and swapped twice on a
 count. The JM model acknowledges work without executing shader instructions.
 This checks submission and API compatibility; it cannot validate pixel values.
 
+Append `--gralloc` to the above EGL run to include the two V753
+`vendor/lib{,64}/hw/mt6789/gralloc.common.so` files and the 64-bit composer.
+The system GLES dependency uses the system copies of `libEGL` and
+`libunwindstack`. The combined runtime uses 99 ARM32 and 125 ARM64 files.
+The guest checks four producer/consumer combinations per ABI and repeats
+the ARM64 cases through `DrmDevice::createFbId`. All 12 allocations used
+`mtk_mm-uncached` and a GED `gralloc_extra` descriptor. GETFB2 reported
+1080×2460 ABGR8888, 1088 pixels per row (4352 bytes), and the expected
+linear or premultiplied modifier. The test verifies removal, descriptor
+closure and baseline DMA-BUF totals. `FbCacheInfo::paramIsSame` rejected
+changes to size, stride, format or protection, but accepted a blend-only
+change. This tests the comparison and fresh framebuffer creation separately.
+
 ## V753 codec capability tests
 
 These builds are separate from the TEST15 display pair. The 5.10 V753

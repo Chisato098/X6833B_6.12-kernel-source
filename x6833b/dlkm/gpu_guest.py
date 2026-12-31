@@ -246,16 +246,16 @@ def check_display(text, valid):
             'incomplete dma-buf or sync file exchange')
 
 
-def egl_clients(work, files, ndk, rom, runtime_root, vndk):
+def egl_clients(work, files, ndk, rom, runtime_root, vndk, gralloc=False):
     import vendor_runtime as vr
     script = ''
     for bits, arch, entry in ((64, 'aarch64-linux-android', vr.EGL64), (32, 'armv7a-linux-androideabi', vr.EGL32)):
-        script += vr.install(work, files, entry, rom, runtime_root, vndk, second_abi=bits == 32)
+        script += vr.install(work, files, entry, rom, runtime_root, vndk, second_abi=bits == 32, gralloc=gralloc)
         client = work / f'egl{bits}'
         subprocess.run([ndk / f'bin/{arch}31-clang', '-O2', '-Wall', '-Wextra', '-Werror',
                         HERE / 'gpu/egl_client.c', '-ldl', '-o', client], check=True)
         files[client.name] = client
-    return script + '''
+    script += '''
 mv /egl64 /egl32 /vendor/bin/
 for bits in 64 32; do
     lib=lib
@@ -267,6 +267,37 @@ for bits in 64 32; do
     grep '^Total .* objects,' "$buffers" >/tmp/after
     cmp /tmp/before /tmp/after
 done
+'''
+    return script + (gralloc_clients(work, files, ndk) if gralloc else '')
+
+
+def gralloc_clients(work, files, ndk):
+    import hwc_guest
+    for name, arch in [('gr64', 'aarch64-linux-android'), ('gr32', 'armv7a-linux-androideabi'),
+                       ('hwc-client', 'aarch64-linux-android')]:
+        extra = ['-DGR_HWC', HERE / 'drm/hwc_client.c'] if name == 'hwc-client' else []
+        subprocess.run([ndk / f'bin/{arch}31-clang', '-O2', '-Wall', '-Wextra', '-Werror', *extra,
+                        HERE / 'gpu/gralloc_client.c', '-ldl', '-o', work / name], check=True)
+        files[name] = work / name
+    # The shared guest keeps the DRM module loaded for GED and Mali.
+    return '''
+mv /gr64 /gr32 /vendor/bin/
+for bits in 64 32; do
+    lib=lib
+    if test "$bits" = 64; then lib=lib64; fi
+    export LD_LIBRARY_PATH=/vendor/$lib
+    sha256sum /vendor/$lib/gralloc.common.so
+    timeout 60 /vendor/bin/gr$bits
+    grep '^Total .* objects,' "$buffers" >/tmp/after
+    cmp /tmp/before /tmp/after
+    echo GR_CLEAN:$bits
+done
+export LD_LIBRARY_PATH=/vendor/lib64
+''' + hwc_guest.SESSION.replace('@ARG@', '') + '''
+grep '^Total .* objects,' "$buffers" >/tmp/after
+cmp /tmp/before /tmp/after
+test "$(cat /sys/module/tinysys_scmi/parameters/errors)" = 0
+echo "GR_COUNTS:$(cat /sys/module/x6833b_hrt_test/parameters/kms_counts)"
 '''
 
 
@@ -281,8 +312,22 @@ def check_egl(text):
             not re.search('CANNOT LINK EXECUTABLE|Fatal signal|EGL_FAIL', text), 'V753 EGL model failed')
 
 
+def check_gralloc(text):
+    expected = []
+    for bits, lib, hash_ in [(64, 'lib64', '35f6471015f52a99e1a6c149137afa816f5dd7cb98de6d6875394808647a20cf'),
+                             (32, 'lib', '47c0256841979a5e1ce9b0a9672bc4ca4132659a1c9d46dc7842066a847448ae')]:
+        require(text.count(f'{hash_}  /vendor/{lib}/gralloc.common.so\n') == 1, 'wrong gralloc library')
+        expected.extend(f'GR_BUFFER:{bits} case={i} heap=mtk_mm-uncached stride=1088 ged=1' for i in range(4))
+        expected.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
+    expected.extend(expected[:4])  # composer repeats the ARM64 allocation cases
+    expected.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4', 'GR_COUNTS:8 8 8 4 3 16 16 0'])
+    require(re.findall('^GR_.*', text, re.M) == expected and 'GR_FAIL' not in text,
+            'incomplete gralloc, composer or DMA-BUF cleanup')
+
+
 def execute(pair, bundle, fixture, busybox, log, sspm, peer, case, stage=None, model=None, baseline=False,
-            llvm=None, merged=None, display=None, egl=None):
+            llvm=None, merged=None, display=None, egl=None, gralloc=False):
+    require(not gralloc or egl, 'gralloc needs the V753 EGL runtime')
     require(not egl or display, 'EGL needs the four display DMA heaps')
     require(digest(pair / 'Image') == IMAGE_SHA and digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             bool(stage) == bool(model) and (not baseline or case == 'legacy') and
@@ -377,7 +422,7 @@ cat /proc/mgq/job_status
             if display:
                 script += SHARED
             if egl:
-                script += egl_clients(work, files, *egl)
+                script += egl_clients(work, files, *egl, gralloc=gralloc)
             script += '''
 echo 7 >/proc/sys/kernel/printk
 echo 70180000.mali >/sys/bus/platform/drivers/mali/unbind
@@ -400,6 +445,11 @@ echo MALI_UNBOUND
     if egl:
         check_egl(text)
         print('V753 ARM64/32 EGL 1.4: 25 configs, GLES 3.2, shader compilation, draw and swap on G57 model')
+    if gralloc:
+        import hwc_guest
+        hwc_guest.validate_session(text, btf[REPLAY], False, False)
+        check_gralloc(text)
+        print('V753 ARM64/32 gralloc, GED, 12 framebuffer round trips including four through DrmDevice')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:
@@ -439,4 +489,5 @@ if __name__ == '__main__':
     parser.add_argument('--display', type=Path, nargs=2, metavar=('TARGET', 'REPLAY'),
                         help='also import the same DMA buffers into the G57 and RAM OVL fixtures')
     parser.add_argument('--egl', type=Path, nargs=4, metavar=('NDK', 'ROM', 'RUNTIME', 'VNDK31'))
+    parser.add_argument('--gralloc', action='store_true', help='exercise V753 gralloc and composer with --egl')
     execute(**vars(parser.parse_args()))

@@ -25,6 +25,10 @@ static void *symbol(void *library, const char *name)
 
 #define RESOURCE(name) symbol(lib, "_ZN15DrmModeResource" name)
 
+#ifdef GR_HWC
+void gralloc_hwc(void *lib, void *device, void *resources, int fd);
+#endif
+
 int main(int argc, char **argv)
 {
 	uint32_t master = 0, ids[8] = {}, dim = 0, caps[3] = {};
@@ -83,6 +87,9 @@ int main(int argc, char **argv)
 	CHECK(pq() && identity(pq()) == 2048);
 	puts("HWC_FB:dim=1 ccorr=13 linear=1 identity=2048");
 	CHECK(!create(dev(), 0, 1080, 2460, 1));
+#ifdef GR_HWC
+	gralloc_hwc(lib, dev(), r, fd(r));
+#endif
 	CHECK(!blank(r, 0, 0, 0));
 	CHECK(!blank(r, 0, 2, 0));
 	CHECK(!destroy(dev(), 0));

@@ -18,7 +18,7 @@ from pair import REPACK, SYM_SHA, require, sha
 import vendor_runtime
 
 HWC = 'afa90b96a102e2ec80317a4b38525705ba08ab875c1e66ec90002cbae674bd0f'
-RUN = '''
+SESSION = '''
 mkdir /dev/dri
 id=$(cat /sys/class/drm/card0/dev)
 mknod /dev/dri/card0 c ${id%:*} ${id#*:}
@@ -40,6 +40,8 @@ test "$status" = 143
 trap - EXIT
 cat /tmp/hwc
 echo HWC_TERM:$status
+'''
+RUN = SESSION + '''
 rmmod x6833b_hrt_test
 test ! -e /sys/class/drm/card0
 test ! -e /sys/module/x6833b_hrt_test
@@ -47,23 +49,29 @@ echo HWC_UNLOADED
 '''
 
 
-def validate(text, btf, baseline):
+def validate_session(text, btf, baseline, unload):
     expected = [f'HWC_PRIMARY:master=1 props={-22 if baseline else 0} planes=15 modes=3',
                 *[f'HWC_MODE:{i} 1080x2460 {hz}' for i, hz in enumerate((120, 90, 60))],
                 'HWC_FB:dim=1 ccorr=13 linear=1 identity=2048',
-                'HWC_READY:session=1 off=1 on=1 destroyed=1', 'HWC_TERM:143', 'HWC_UNLOADED']
+                'HWC_READY:session=1 off=1 on=1 destroyed=1', 'HWC_TERM:143']
+    if unload:
+        expected.append('HWC_UNLOADED')
     require(re.findall('^HWC_.*', text, re.M) == expected and
             btf + '  /sys/kernel/btf/x6833b_hrt_test\n' in text and
             HWC + '  /vendor/lib64/hwcomposer.mtk_common.so\n' in text and
-             LIBDRM + '  /vendor/lib64/libdrm.so\n' in text and
-            re.findall('KMS_SYNC_STOP:.*', text) == ['KMS_SYNC_STOP:sessions=1 timelines=34 pending=0 freed=0'] and
-            re.findall('KMS_SYNC:.*', text) == ['KMS_SYNC:presented=0 matrices=0 blanks=2 resumes=1'] and
-            re.findall('KMS_STOP:.*', text) == ['KMS_STOP:buffers=0'] and
-            re.findall('KMS_HRT:.*', text) == ['KMS_HRT:applied=0 released=0 errors=0'] and
+            LIBDRM + '  /vendor/lib64/libdrm.so\n' in text and
             not re.search(r'Fatal signal|Scudo ERROR|Pointer tag for|Aborted|CANNOT LINK EXECUTABLE|'
                           r'X6833B-LAB-FAIL|Unknown symbol|Call trace:|'
                           r'disagrees about version|module verification failed|addfb2 error|HWC_FAIL', text, re.I),
             'unexpected composer discovery, PQ or cleanup')
+
+
+def validate(text, btf, baseline):
+    validate_session(text, btf, baseline, True)
+    require(re.findall('KMS_SYNC_STOP:.*', text) == ['KMS_SYNC_STOP:sessions=1 timelines=34 pending=0 freed=0'] and
+            re.findall('KMS_SYNC:.*', text) == ['KMS_SYNC:presented=0 matrices=0 blanks=2 resumes=1'] and
+            re.findall('KMS_STOP:.*', text) == ['KMS_STOP:buffers=0'] and
+            re.findall('KMS_HRT:.*', text) == ['KMS_HRT:applied=0 released=0 errors=0'], 'unexpected KMS cleanup')
 
 
 def execute(pair, bundle, target, replay, fixture, vendor_boot, merged, ndk, rom, runtime, vndk,

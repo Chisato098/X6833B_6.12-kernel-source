@@ -14,6 +14,7 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
     from drm_lab import DRM, REPLAY
     import gpu_guest
     import module_abi
+    import vendor_runtime
 
 
 def transcript(valid):
@@ -31,6 +32,40 @@ def transcript(valid):
 
 
 class SharedDisplayTest(unittest.TestCase):
+    def test_gralloc_requires_both_abis_and_the_composer(self):
+        lines = []
+        for bits, lib, digest in [(64, 'lib64', '35f6471015f52a99e1a6c149137afa816f5dd7cb98de6d6875394808647a20cf'),
+                                  (32, 'lib', '47c0256841979a5e1ce9b0a9672bc4ca4132659a1c9d46dc7842066a847448ae')]:
+            lines.append(f'{digest}  /vendor/{lib}/gralloc.common.so')
+            lines.extend(f'GR_BUFFER:{bits} case={n} heap=mtk_mm-uncached stride=1088 ged=1' for n in range(4))
+            lines.extend([f'GR_PRIME:{bits} fb=4 removed=4', f'GR_CLEAN:{bits}'])
+        lines.extend(lines[1:5])
+        lines.extend(['GR_CACHE:match=4 blend=4 mismatch=20 fb=4 removed=4', 'GR_COUNTS:8 8 8 4 3 16 16 0'])
+        good = '\n'.join(lines) + '\n'
+        gpu_guest.check_gralloc(good)
+        for old, new in [('lib64/', 'lib/'), ('stride=1088', 'stride=1080'), ('ged=1', 'ged=0'),
+                         ('GR_CLEAN:32', ''), ('case=1', 'case=3'), ('mismatch=20', 'mismatch=19'),
+                         ('removed=4', 'removed=3'), ('16 16 0', '16 16 1')]:
+            with self.assertRaises(ValueError):
+                gpu_guest.check_gralloc(good.replace(old, new, 1))
+
+    def test_system_graphics_namespace_keeps_both_unwinders(self):
+        vr = vendor_runtime
+        egl = {name: 'shared' for name in vr.SHARED}
+        egl.update({'libbinder_ndk.so': 'binder', 'libunwindstack.so': 'vendor'})
+        system = {'libbinder_ndk.so': 'binder', 'libunwindstack.so': 'system', 'libGLESv1_CM.so': 'GLES'}
+        gr = {'libGLESv1_CM.so': 'GLES', 'gralloc.common.so': 'gralloc'}
+        with patch.object(vr, 'closure', side_effect=lambda e, *_: {
+                vr.EGL32: egl.copy(), vr.GR32: gr, vr.GL32: system}[e]):
+            paths = vr.graphics_closure(vr.EGL32, None, None, None)
+            self.assertEqual(paths['libunwindstack.so'], 'vendor')
+            self.assertEqual(paths['system/libunwindstack.so'], 'system')
+            self.assertNotIn('libGLESv1_CM.so', paths)
+            self.assertEqual(paths['system/libGLESv1_CM.so'], 'GLES')
+            gr['libc.so'] = 'different'
+            with self.assertRaises(ValueError):
+                vr.graphics_closure(vr.EGL32, None, None, None)
+
     def test_both_v753_egl_clients_must_complete(self):
         lines = []
         for bits, lib, digest in [(64, 'lib64', '281306ada226709f6f1fef70808479ec4e04939a0fefd4a9b6365f0a22bbbdf5'),
