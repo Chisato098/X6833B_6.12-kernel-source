@@ -175,13 +175,13 @@ def attach_display(pair, bundle, stage, files, btf, target, replay):
             list(files.values()).count(production) == 1 and replacement not in files and
             REPLAY not in btf and DRM not in btf, 'expected a single staged DRM provider')
     virtual = drm.check_builds(pair, bundle, target, replay, True, True)
-    require(manifest['vendor_boot_sha256'] == display_image.TEST14 and
-            digest(production) == manifest['sha256']['vendor_boot/' + key] == display_image.TARGETS[DRM] and
+    require(manifest['vendor_boot_sha256'] == display_image.TEST15 and
+            digest(production) == manifest['sha256']['vendor_boot/' + key] == display_image.ATOMIC[DRM] and
             not panel.is_symlink() and digest(panel) == manifest['sha256'][panel_key] and
             drm.code(production) == drm.code(target / DRM) and
             drm.mode_bytes(panel, 'nt36672e_modes') == drm.mode_bytes(replay / REPLAY, 'hx_modes') and
             module_export_records(production) == module_export_records(replay / REPLAY),
-            'need the TEST14 DRM, panel timings and exports')
+            'need the TEST15 DRM, panel timings and exports')
     result = dict((replacement, replay / REPLAY) if k == key else (k, p) for k, p in files.items())
     mods = [REPORT['read_module'](p) for p in result.values()]
     require(all(mods) and len({norm(m.path.name) for m in mods}) == len(mods) and

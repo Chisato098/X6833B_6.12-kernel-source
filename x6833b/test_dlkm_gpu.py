@@ -41,7 +41,7 @@ class SharedDisplayTest(unittest.TestCase):
             production = early / DRM
             production.write_bytes(b'drm')
             hashes = {str(p.relative_to(stage)): gpu_guest.digest(p) for p in (production, panel)}
-            manifest = dict(vendor_boot_sha256=display_image.TEST14, sha256=hashes)
+            manifest = dict(vendor_boot_sha256=display_image.TEST15, sha256=hashes)
             (stage / 'stages.json').write_text(json.dumps(manifest))
             (stage / 'vmlinux.symvers').write_text('0x81dc4d9e module_layout vmlinux EXPORT_SYMBOL\n')
             virtual = {'split_btf': {REPLAY: 'virtual-btf'}}
@@ -59,7 +59,7 @@ class SharedDisplayTest(unittest.TestCase):
             def attach():
                 return gpu_guest.attach_display(stage, stage, stage, paths, btf, stage, stage)
 
-            with patch.dict(display_image.TARGETS, {DRM: gpu_guest.digest(production)}), \
+            with patch.dict(display_image.ATOMIC, {DRM: gpu_guest.digest(production)}), \
                     patch.object(drm_guest, 'check_builds', return_value=virtual), \
                     patch.object(drm_guest, 'code', return_value=b'code') as code, \
                     patch.object(drm_guest, 'mode_bytes', return_value=b'timing') as timing, \
@@ -76,15 +76,19 @@ class SharedDisplayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'single staged'):
                     attach()
                 btf.clear()
+                (stage / 'stages.json').write_text(json.dumps(manifest | {'vendor_boot_sha256': display_image.TEST14}))
+                with self.assertRaisesRegex(ValueError, 'TEST15 DRM'):
+                    attach()
+                (stage / 'stages.json').write_text(json.dumps(manifest))
                 for field in (code, timing, exports):
                     field.side_effect = [field.return_value, None]
-                    with self.assertRaisesRegex(ValueError, 'TEST14 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15 DRM'):
                         attach()
                     field.side_effect = None
                 for path in (production, panel):
                     data = path.read_bytes()
                     path.write_bytes(b'other build')
-                    with self.assertRaisesRegex(ValueError, 'TEST14 DRM'):
+                    with self.assertRaisesRegex(ValueError, 'TEST15 DRM'):
                         attach()
                     path.write_bytes(data)
                 for paths in (files | {'lib/modules/' + REPLAY: stage / REPLAY},
