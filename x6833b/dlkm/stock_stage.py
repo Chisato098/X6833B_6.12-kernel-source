@@ -12,8 +12,9 @@ import tempfile
 
 from elftools.elf.elffile import ELFFile
 from baseline import checked
-from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, board_sources, digest, image_btf
-from display_image import RELEASES, TEST13, identity
+from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, VCU_PROVIDERS, board_sources, digest, image_btf
+import codec_lab
+from display_image import RELEASES, TEST13, TEST15, identity
 import gpu_lab
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
@@ -24,6 +25,7 @@ BOARD = set('audio_ipi mtk-scp-audiocommon mtk-scp-audio fair fs3xxx_haptic look
 PERF = {'fpsgo', 'pnpmgr', 'tran_fre', 'mtk_fpsgo_v3'}
 STORAGE = {'dev_gc', 'defrag_gc_ko'}
 GPU = {'sspm': gpu_lab.SSPM, 'mali': gpu_lab.MALI}
+VIDEO = {'vcu': {codec_lab.VCU}, 'codec': set(codec_lab.REFS)}
 REPEATED = {'fpsgo.ko', 'tran_fre.ko'}
 BUILTIN = {'lzo.ko', 'lzo-rle.ko'}
 GROUPS = ('vendor_boot', 'vendor_dlkm', 'insmod', 'optional')
@@ -35,6 +37,13 @@ def check_sources(data, folder, mode):
         sources = {n: HERE / n for n in LOCAL_INPUTS}
         sources.update(board_sources(src))
         providers = ['transsion_tranlog', *BOARD_PROVIDERS]
+    elif mode == 'vcu':
+        base = src / 'kernel_device_modules-6.12/drivers/media/platform/mtk-vcu'
+        sources = {n: base / n for n in ('mtk_vcu.c', 'mtk_vcodec_mem.c', 'mtk_vcu.h', 'mtk_vcodec_mem.h')}
+        sources['Kbuild'] = HERE / 'vcu/Kbuild'
+        providers = VCU_PROVIDERS
+    elif mode == 'codec':
+        sources, providers, _ = codec_lab.prepare(src, folder, 'target')
     else:
         with tempfile.TemporaryDirectory() as tmp:
             builder = gpu_lab if mode in GPU else ports
@@ -50,8 +59,13 @@ def check_sources(data, folder, mode):
 def production(bundle, folder, mode, btf, release):
     """Only select deployment objects from an exact, production-mode build."""
     data = json.loads((folder / 'build.json').read_text())
-    keys = {GPU[mode]} if mode in GPU else {'board': BOARD, 'perf': PERF, 'gc': STORAGE}[mode]
-    group = data.get('gpu') if mode in GPU else data.get('ports', 'board')
+    if mode in VIDEO:
+        require(data.get(mode) == 'target', 'only production video builds may be staged')
+        keys = {Path(n).stem for n in VIDEO[mode]}
+        group = mode
+    else:
+        keys = {GPU[mode]} if mode in GPU else {'board': BOARD, 'perf': PERF, 'gc': STORAGE}[mode]
+        group = data.get('gpu') if mode in GPU else data.get('ports', 'board')
     expected = keys | ({'aw862xx_haptic', 'mtk_gpueb', 'scp'} if mode == 'board' else set())
     require(group == mode and data['release'] == release and
             data['image'] == IMAGE_SHA and data['kernel_symvers'] == SYM_SHA and
@@ -67,6 +81,14 @@ def production(bundle, folder, mode, btf, release):
         require(data['tinysys'] == ports.verify_providers(bundle, folder), 'unexpected SCP/audio base')
     elif mode in GPU:
         require(data['contract'] == gpu_lab.verify(bundle, folder, mode), 'wrong GPU contract: ' + mode)
+    elif mode == 'vcu':
+        require(data['reference'] == codec_lab.verify_transport(bundle, folder, 'target')['reference'],
+                'unexpected transport reference')
+    elif mode == 'codec':
+        require(data['contract'] == codec_lab.verify(bundle, folder, 'target') and
+                all({'x6833b_copy_caps', f'vcu_{side}_query_cap', f'vcu_{side}_ipi_handler'} <=
+                    set(data['contract'][f'mtk-vcodec-{side}.ko']['changed']) for side in ('dec', 'enc')),
+                'wrong codec build or missing V753 replies')
     else:
         require(data['contract'] == ports.verify(bundle, folder, mode), 'wrong contract for ' + mode)
     return {n: (folder / n, data['split_btf'][n]) for n in data['modules'] if Path(n).stem in keys}
@@ -147,7 +169,7 @@ def coverage(stock, groups):
     return inventory
 
 
-def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=None):
+def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=None, video=None):
     require(not output.exists() and not output.is_symlink(), 'use a new staging directory')
     base, report = checked(baseline)
     DLKM['validate_source'](baseline)
@@ -173,6 +195,10 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
     if gpu is not None:
         require(len(gpu) == len(GPU), 'provide both MT6789 SSPM and hardware Mali builds')
         for mode, directory in zip(GPU, gpu):
+            new.update(production(bundle, directory, mode, btf, base['release']))
+    if video is not None:
+        require(sha(vendor) == TEST15 and len(video) == len(VIDEO), 'use TEST15 with VCU and both codecs')
+        for mode, directory in zip(VIDEO, video):
             new.update(production(bundle, directory, mode, btf, base['release']))
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / 'stage'
@@ -209,7 +235,8 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
         verify_signatures(signed, cert)
         REPORT['check_board_bindings'](selected)
         count, errors = check_versions(selected, read_symvers(bundle / 'vmlinux.symvers'))
-        require(not errors and count == (20211 if gpu else 20202), f'review {count} versions: {errors[:10]}')
+        expected = 20214 if video else 20211 if gpu else 20202
+        require(not errors and count == expected, f'review {count} versions: {errors[:10]}')
         metadata, external, skipped = ANDROID['metadata'](
             mods, list(map(norm, names)), list(map(norm, result['vendor_dlkm'])),
             '/vendor_dlkm/lib/modules', list(map(norm, result['vendor_boot'])))
@@ -240,4 +267,6 @@ if __name__ == '__main__':
     parser.add_argument('--strip', default='llvm-strip')
     parser.add_argument('--gpu', type=Path, nargs=2, metavar=('SSPM', 'MALI'),
                         help='replace the two BSP modules with the X6833B production builds')
+    parser.add_argument('--video', type=Path, nargs=2, metavar=('VCU', 'CODEC'),
+                        help='stage the experimental V753 transport and both matching codecs together')
     build(**vars(parser.parse_args()))
