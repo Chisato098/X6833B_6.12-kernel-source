@@ -38,7 +38,12 @@ def validate(text, split, baseline):
         require(text.count(btf + '  /sys/kernel/btf/' + norm(name) + '\n') == 1, 'wrong live BTF: ' + name)
 
 
-SERVICE = '''
+SERVICE = r'''
+# The kernel must retain its virt model. Present the board's model string
+# to the V753 chip-name reader in this disposable guest only.
+printf 'MT6789\000' >/tmp/chip
+mount -o bind /tmp/chip /proc/device-tree/model
+cmp /tmp/chip /proc/device-tree/model
 key=$(cat /sys/class/vcu-test/vcu-test/dev)
 mknod -m 660 /dev/vcu c ${key%:*} ${key#*:}
 chown 1013:1000 /dev/vcu
@@ -50,10 +55,12 @@ for cycle in 1 2; do
     trap 'cat /tmp/vpud.log; kill -KILL $pid 2>/dev/null || :' EXIT
     for i in $(seq 1 150); do
         kill -0 $pid || exit 1
-        if grep -q '88000000 .* /dev/vcu' /proc/$pid/maps; then break; fi
+        if grep -q '88000000 .* /dev/vcu' /proc/$pid/maps &&
+            (echo 5 >/sys/module/mtk_vcodec_dec/parameters/query) 2>/dev/null; then break; fi
         usleep 30000
     done
     grep -q '88000000 .* /dev/vcu' /proc/$pid/maps
+    echo 5 >/sys/module/mtk_vcodec_dec/parameters/query
     echo DAEMON_START:$cycle
     for dir in dec enc; do
         for n in 3 4; do
@@ -64,8 +71,11 @@ for cycle in 1 2; do
     kill -TERM $pid
     wait $pid || :
     trap - EXIT
+    if (echo 5 >/sys/module/mtk_vcodec_dec/parameters/query) 2>/dev/null; then exit 1; fi
     echo DAEMON_STOP:$cycle
 done
+umount /proc/device-tree/model
+test "$(tr -d '\000' </proc/device-tree/model)" = linux,dummy-virt
 '''
 
 
@@ -80,7 +90,8 @@ def validate_service(text, split):
     opened = re.findall(r'mtk_vcu_open name: v3avpud pid (\d+) ', text)
     closed = re.findall(r'mtk_vcu_release name: v3avpud pid (\d+) open_cnt 1', text)
     require(opened == closed and len(set(opened)) == len(opened) == 2 and
-            not re.search('ack time out|vpud killed IPI fail|Call trace:|Unknown symbol|X6833B-LAB-FAIL|'
+            not re.search('VCU is not running|Fatal signal|ack time out|vpud killed IPI fail|Call trace:|'
+                          'Unknown symbol|X6833B-LAB-FAIL|'
                           'disagrees about version|module verification failed|CANNOT LINK EXECUTABLE', text),
             'unexpected service or transport failure')
     for name, btf in split.items():

@@ -115,16 +115,27 @@ static int request(const char *val, const struct kernel_param *kp)
 	bool service;
 	int ret;
 
-	if (kstrtouint(val, 10, &id) || id > 4)
+	if (kstrtouint(val, 10, &id) || id > 5)
 		return -EINVAL;
-	service = id >= 3;
-	if (service)
-		id -= 3;
 	if (!codec.dev_ctx.drv_handle) {
 		ret = start();
 		if (ret)
 			return ret;
 	}
+#ifdef X6833B_VCU_IPI
+	/* A mapping can precede the daemon INIT. Never issue a query or touch
+	 * the tables until the service has selected the 5.10 protocol.
+	 */
+	if (id == 5)
+		return VCU_FPTR(vcu_compare_version)(codec.vcu_plat_dev,
+			MTK_VCU_IPI_VERSION) < 0 ? 0 : -EAGAIN;
+#else
+	if (id == 5)
+		return -EINVAL;
+#endif
+	service = id >= 3;
+	if (service)
+		id -= 3;
 	mutex_lock(&codec.dev_mutex);
 	if (id == 2) {
 #ifdef PROBE_DEC

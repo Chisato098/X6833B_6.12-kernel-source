@@ -26,7 +26,8 @@ class VcuTest(unittest.TestCase):
         codec_guest.validate_service(good, {})
         for bad in (good.replace('pid 2', 'pid 1'), good.replace('rows=28', 'rows=0'),
                     good.replace('raw=14', 'raw=0'), good.replace('avc=1', 'avc=0'),
-                    good.replace('DAEMON_STOP:1', ''), good + 'vcu ipi 1 ack time out !0'):
+                    good.replace('DAEMON_STOP:1', ''), good + 'vcu ipi 1 ack time out !0',
+                    good + 'vcu_ipi_send: VCU is not running', good + 'Fatal signal 6'):
             with self.assertRaises(ValueError):
                 codec_guest.validate_service(bad, {})
 

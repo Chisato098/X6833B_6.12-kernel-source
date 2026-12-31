@@ -110,6 +110,10 @@ daemon twice and checks 28 decoder formats, 19 encoder formats, 8 and 2
 frame-size entries, raw formats and AVC. The separate 32/64-bit clients
 exercise bad lengths, incorrect contexts and short mappings. The QEMU
 probe uses the same device context callbacks as the production codecs.
+It waits for both the shared-memory mapping and the daemon's INIT message,
+then checks that the protocol resets when each process exits. The guest
+temporarily bind-mounts the MT6789 model string over the userspace model
+file for the chip reader. The kernel's device tree retains its virt model.
 These tests cover capability discovery and daemon restart. They do not
 exercise actual bitstreams, codec IRQs or IOMMU mappings on the phone.
 
