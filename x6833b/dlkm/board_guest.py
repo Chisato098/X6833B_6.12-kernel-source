@@ -29,7 +29,7 @@ def bindings(tree):
     def get(node, name, kind='s'):
         return subprocess.check_output(['fdtget', '-t', kind, tree, node, name], text=True).strip()
 
-    require(digest(tree) in (MERGED, board_dt.MERGED, board_dt.RELAY_MERGED), 'expected a verified merged tree')
+    require(digest(tree) in (MERGED, board_dt.MERGED, *board_dt.RELAY_TREES), 'expected a verified merged tree')
     fs = '/v908-legacy/legacy-i2c6/fshaptic@34'
     aw = '/soc/i2c@1101a000/awinic_haptic@58'
     vcp = '/soc/vcp@1ec00000'
