@@ -15,6 +15,21 @@ with patch.object(sys, 'path', [str(DLKM)] + sys.path):
 
 
 class VcuTest(unittest.TestCase):
+    def test_query_abi_must_match_each_service_start(self):
+        prefix = 'X6833B VCU: '
+        init = prefix + 'INIT bytes=28 legacy='
+        service = (init + '1\n') * 2
+        codec_guest.validate_queries(service, True)
+        matrix = ''.join(f'{init}{abi}\n{prefix}stale query channel={ch} bytes={size}\n'
+                         for abi, ch, size in ((1, 1, 40), (1, 3, 40), (0, 1, 32), (0, 3, 24))) * 2
+        codec_guest.validate_queries(matrix)
+        for bad in (service, matrix.replace('bytes=40', 'bytes=32'), matrix.replace('legacy=0', 'legacy=1'),
+                    matrix.replace('channel=3', 'channel=1', 1), matrix + service):
+            with self.assertRaises(ValueError):
+                codec_guest.validate_queries(bad)
+        with self.assertRaises(ValueError):
+            codec_guest.validate_queries(matrix, True)
+
     def test_v753_requires_real_tables_and_a_new_service(self):
         rows = ('CODEC_SERVICE:enc=0 sizes=0 rows=28 avc=1 raw=19\n'
                 'CODEC_SERVICE:enc=0 sizes=1 rows=8 avc=1 raw=0\n'

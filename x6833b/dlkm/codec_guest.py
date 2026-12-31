@@ -16,26 +16,41 @@ from test9_stage import norm
 from vcu_guest import clients, dependencies, device_tree
 
 
-def validate(text, split, baseline):
+def validate(text, split, baseline, stale_control=False):
+    require(not (stale_control and baseline), 'choose one control')
     expected = []
     for bits in (32, 64):
         if baseline:
             expected.append(f'CODEC_CONTROL:bits={bits} msg=A100 timeout=1 signal=9')
-        for legacy in ((0,) if baseline else (1, 0)):
+        if stale_control:
+            expected.append(f'CODEC_STALE:bits={bits} msg=A100 timeout=1 signal=9')
+        for legacy in ((0,) if baseline or stale_control else (1, 0)):
             for enc, n in enumerate((128, 64)):
                 if legacy:
                     expected.append(f'CODEC_RECOVERY:bits={bits} enc={enc} malformed=9 contexts={4-2*enc} extra=1')
                 expected.append(f'CODEC_PASS:bits={bits} legacy={legacy} enc={enc} formats={n} sizes={n}')
     require([row for row in text.splitlines() if row.startswith('CODEC_')] == expected,
             'missing, reordered or unexpected codec results')
-    count = 2 if baseline else 0
+    count = 2 if baseline or stale_control else 0
     require(text.count('ack time out') == text.count('vcu ipi 1 ack time out !0') == count and
-            text.count('vpud killed IPI fail') == text.count('msg_id=A100 status=-5') == count and
+            text.count('vpud killed IPI fail') == count and text.count('msg_id=A100 status=-5') == 2 * baseline and
             not re.search(r'Invalid cmd_number|Unknown cmd|Unknown symbol|disagrees about version|'
                           'invalid module format|Call trace:|module verification failed|X6833B-LAB-FAIL', text),
             'unexpected IPI or module failure')
     for name, btf in split.items():
         require(text.count(btf + '  /sys/kernel/btf/' + norm(name) + '\n') == 1, 'wrong live BTF: ' + name)
+
+
+def validate_queries(text, service=False):
+    events = re.findall(r'X6833B VCU: ([^\n]+)', text)
+    init = 'INIT bytes=28 legacy='
+    expected = [init + '1'] * 2 if service else [
+        init + '1', 'stale query channel=1 bytes=40',
+        init + '1', 'stale query channel=3 bytes=40',
+        init + '0', 'stale query channel=1 bytes=32',
+        init + '0', 'stale query channel=3 bytes=24',
+    ] * 2
+    require(events == expected, 'unexpected VCU INIT or stale capability dispatch')
 
 
 SERVICE = r'''
@@ -124,8 +139,10 @@ def validate_service(text, split, lifecycle=False):
 
 
 def execute(pair, stage, bundle, target, peer, vcu, fixture, llvm, busybox, log, baseline=False,
-            transport_target=None, service=None, lifecycle=False):
+            transport_target=None, service=None, lifecycle=False, stale_control=False):
     require(digest(pair / 'Image') == IMAGE_SHA, 'use the verified BSP kernel')
+    require(not stale_control or (transport_target and not baseline and not service),
+            'use the TEST16 transport with the synthetic peer only')
     require(not lifecycle or (service and transport_target and not baseline), 'lifecycle requires V753 service')
     guest_mode = 'guest-base' if baseline else 'guest'
     files = dependencies(stage, codec=True)
@@ -169,7 +186,7 @@ for bits in 32 64; do
 done
 echo 5 >/proc/sys/kernel/printk
 cat /tmp/results
-'''.replace('@MODE@', 'control' if baseline else 'legacy')
+'''.replace('@MODE@', 'control' if baseline else 'stale' if stale_control else 'legacy')
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
         tree = device_tree(fixture, work)
@@ -182,13 +199,18 @@ cat /tmp/results
             script += client
         text = guest.run(pair / 'Image', tree, busybox, script, files, log, registers=fixture / 'sram.bin',
                          firmware=pair / 'tfa.bin')
+    if not baseline and not stale_control:
+        validate_queries(text, bool(service))
     if service:
         validate_service(text, split, lifecycle)
         print('V753 v3avpud: two starts, 28 decoder and 19 encoder formats; 8/2 frame sizes, AVC and raw')
         if lifecycle:
             print('V753 AVC control: 12 ACKs, 14 callbacks, eight VB2 and ten scratch pages, two clean stops')
         return
-    validate(text, split, baseline)
+    validate(text, split, baseline, stale_control)
+    if stale_control:
+        print('TEST16: a stale native query after legacy INIT caused two A100 timeouts and daemon restarts')
+        return
     print('VCU: AArch32 and AArch64, native tables, ' +
           ('BSP timeout and daemon restart' if baseline else 'HiOS format and frame-size tables'))
 
@@ -198,6 +220,7 @@ if __name__ == '__main__':
     for key in 'pair stage bundle target peer vcu fixture llvm busybox log'.split():
         parser.add_argument(key, type=Path)
     parser.add_argument('--baseline', action='store_true', help='reproduce the original 0xa100 timeout')
+    parser.add_argument('--stale-control', action='store_true', help='send a native query after 5.10 INIT on TEST16')
     parser.add_argument('--lifecycle', action='store_true', help='test AVC control messages with guest-life')
     parser.add_argument('--transport-target', type=Path, help='compare the matching IOMMU-enabled VCU build')
     parser.add_argument('--service', type=Path, nargs=3, metavar=('ROM', 'RUNTIME', 'VNDK31'),

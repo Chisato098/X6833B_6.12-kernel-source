@@ -109,13 +109,35 @@ static int check_service(bool frame_sizes)
 	return avc && (frame_sizes || raw) ? 0 : -EBADMSG;
 }
 
+#ifdef X6833B_VCU_IPI
+/* Model a query built before INIT but handed to the transport after a
+ * different ABI was selected. These fixed commands exist only on virt.
+ */
+static int stale_query(bool legacy)
+{
+#ifdef PROBE_DEC
+	const unsigned int id = IPI_VDEC_COMMON;
+	u32 msg[10] = { legacy ? 0xa006 : 0xa100, 13, legacy ? 8 : 13, 0, legacy ? 13 : 0 };
+	unsigned int len = legacy ? 32 : sizeof(msg);
+#else
+	const unsigned int id = IPI_VENC_COMMON;
+	u32 msg[10] = { legacy ? 0x1004 : 0x1100, legacy ? 0 : 14, 14 };
+	unsigned int len = legacy ? 24 : sizeof(msg);
+#endif
+
+	if ((VCU_FPTR(vcu_compare_version)(codec.vcu_plat_dev, MTK_VCU_IPI_VERSION) < 0) == legacy)
+		return -EINVAL;
+	return VCU_FPTR(vcu_ipi_send)(codec.vcu_plat_dev, id, msg, len, &codec);
+}
+#endif
+
 static int request(const char *val, const struct kernel_param *kp)
 {
 	unsigned int id;
 	bool service;
 	int ret;
 
-	if (kstrtouint(val, 10, &id) || id > 5)
+	if (kstrtouint(val, 10, &id) || id > 7)
 		return -EINVAL;
 	if (!codec.dev_ctx.drv_handle) {
 		ret = start();
@@ -123,6 +145,8 @@ static int request(const char *val, const struct kernel_param *kp)
 			return ret;
 	}
 #ifdef X6833B_VCU_IPI
+	if (id >= 6)
+		return stale_query(id == 7);
 	/* A mapping can precede the daemon INIT. Never issue a query or touch
 	 * the tables until the service has selected the 5.10 protocol.
 	 */
@@ -130,7 +154,7 @@ static int request(const char *val, const struct kernel_param *kp)
 		return VCU_FPTR(vcu_compare_version)(codec.vcu_plat_dev,
 			MTK_VCU_IPI_VERSION) < 0 ? 0 : -EAGAIN;
 #else
-	if (id == 5)
+	if (id >= 5)
 		return -EINVAL;
 #endif
 	service = id >= 3;

@@ -171,7 +171,7 @@ static int malformed(int fd, int enc)
 	return 0;
 }
 
-static int exchange(int enc, int legacy)
+static int exchange(int enc, int legacy, int check_stale)
 {
 	int fd = open_vcu(), status;
 	struct message m;
@@ -181,7 +181,10 @@ static int exchange(int enc, int legacy)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (!pid) {
+		if (check_stale)
+			CHECK(!send_query(enc, legacy ? 6 : 7, EAGAIN));
 		if (legacy) {
+			CHECK(!send_query(enc, 5, 0));
 			CHECK(!send_query(enc, 2, enc ? 0 : EOPNOTSUPP));
 			for (int i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
 				CHECK(!send_query(enc, i % 2, rejected[i]));
@@ -232,7 +235,7 @@ static int exchange(int enc, int legacy)
  * blocks until the real transport times out and terminates the registered
  * service. The producer has no reference to either the service fd or VMA.
  */
-static int control(void)
+static int control(int stale)
 {
 	int ready[2], status;
 	char marker;
@@ -258,28 +261,32 @@ static int control(void)
 	}
 	CHECK(!close(ready[1]));
 	CHECK(read(ready[0], &marker, 1) == 1 && marker == '1');
-	CHECK(!send_query(0, 0, EBADMSG));
+	CHECK(!send_query(0, stale ? 6 : 0, stale ? EIO : EBADMSG));
 	CHECK(read(ready[0], &marker, 1) == 1 && marker == '2');
 	CHECK(!close(ready[0]));
 	CHECK(waitpid(peer, &status, 0) == peer);
 	CHECK(status == SIGKILL);
-	printf("CODEC_CONTROL:bits=%d msg=A100 timeout=1 signal=9\n", BITS);
+	printf("CODEC_%s:bits=%d msg=A100 timeout=1 signal=9\n", stale ? "STALE" : "CONTROL", BITS);
 	return 0;
 }
 
 int main(int argc, char **argv)
 {
+	int check_stale = argc > 1 && !strcmp(argv[1], "legacy");
+
 	get = 0xc058760aU;
 	set = 0x40587600U;
-	if (argc > 1 && !strcmp(argv[1], "control")) {
-		CHECK(!control());
+	if (argc > 1 && !strcmp(argv[1], "stale")) {
+		CHECK(!control(1));
+	} else if (argc > 1 && !strcmp(argv[1], "control")) {
+		CHECK(!control(0));
 	} else {
-		CHECK(!exchange(0, 1));
-		CHECK(!exchange(1, 1));
+		CHECK(!exchange(0, 1, check_stale));
+		CHECK(!exchange(1, 1, check_stale));
 	}
 	get = 0xc048760aU;
 	set = 0x40487600U;
-	CHECK(!exchange(0, 0));
-	CHECK(!exchange(1, 0));
+	CHECK(!exchange(0, 0, check_stale));
+	CHECK(!exchange(1, 0, check_stale));
 	return 0;
 }

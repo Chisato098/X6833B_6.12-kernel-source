@@ -124,13 +124,37 @@ struct mtk_vcu *vcu_ptr;
 /* Same lifetime and lock as the single registered vpud, including after
  * unexpected exit. Never infer the protocol from the calling process ABI.
  */
-static bool x6833b_ipi_510;
+enum x6833b_ipi_abi {
+	X6833B_IPI_PENDING,
+	X6833B_IPI_NATIVE,
+	X6833B_IPI_510,
+};
+static enum x6833b_ipi_abi x6833b_protocol;
 static unsigned long x6833b_commit_len;
 
 static bool x6833b_codec_board(void)
 {
 	return of_machine_is_compatible("mediatek,MT6789") &&
 		of_property_match_string(of_root, "model-external-name", "Infinix X6833B") == 0;
+}
+
+/* The codec may have chosen a wire format before INIT or while the
+ * service was restarting. Do not queue a capability request the new
+ * receiver cannot acknowledge. Leave other commands and VCP alone.
+ */
+static enum x6833b_ipi_abi x6833b_query_abi(enum ipi_id id, const void *buf, unsigned int len)
+{
+	u32 command;
+
+	if ((id != IPI_VDEC_COMMON && id != IPI_VENC_COMMON) || len < sizeof(command))
+		return X6833B_IPI_PENDING;
+	command = get_unaligned_le32(buf);
+	if (len == 40 && command == (id == IPI_VDEC_COMMON ? 0xa100 : 0x1100))
+		return X6833B_IPI_NATIVE;
+	if ((id == IPI_VDEC_COMMON && command == 0xa006 && len == 32) ||
+	    (id == IPI_VENC_COMMON && command == 0x1004 && len == 24))
+		return X6833B_IPI_510;
+	return X6833B_IPI_PENDING;
 }
 #endif
 static char *vcodec_param_string = "";
@@ -554,7 +578,12 @@ static dma_addr_t find_iova_node_by_dam_buf(uintptr_t in_wdma_dma_buf_addr)
 
 static inline bool vcu_running(struct mtk_vcu *vcu)
 {
+#ifdef X6833B_VCU_IPI
+	/* Pair with publication of the service's INIT and selected ABI. */
+	return smp_load_acquire(&vcu->run.signaled);
+#else
 	return (bool)vcu->run.signaled;
+#endif
 }
 
 int vcu_ipi_register(struct platform_device *pdev,
@@ -609,6 +638,10 @@ int vcu_ipi_send(struct platform_device *pdev,
 	struct share_obj send_obj;
 	unsigned long timeout;
 	int ret;
+#ifdef X6833B_VCU_IPI
+	enum x6833b_ipi_abi query;
+	bool check_query;
+#endif
 
 	if (IS_ERR_OR_NULL(pdev)) {
 		pr_info("[VCU] %s: Invalid pdev %p\n", __func__, pdev);
@@ -642,6 +675,23 @@ int vcu_ipi_send(struct platform_device *pdev,
 		mutex_unlock(&vcu->vcu_mutex[i]);
 		return -EIO;
 	}
+#ifdef X6833B_VCU_IPI
+	query = x6833b_query_abi(id, buf, len);
+	check_query = query != X6833B_IPI_PENDING && vcu == vcu_ptr && x6833b_codec_board();
+	if (check_query) {
+		/* Serialize the last ABI check and queue publication with INIT
+		 * and exit. Release the task lock before waiting for an ACK.
+		 */
+		mutex_lock(&vpud_task_mutex);
+		if (query != x6833b_protocol || !vcud_task) {
+			mutex_unlock(&vpud_task_mutex);
+			mutex_unlock(&vcu->vcu_mutex[i]);
+			dev_info(vcu->dev, "X6833B VCU: stale query channel=%d bytes=%u\n",
+				 id, len);
+			return -EAGAIN;
+		}
+	}
+#endif
 	vcu->ipi_id_ack[id] = false;
 
 	if (id >= IPI_VCU_INIT && id < IPI_MAX) {
@@ -656,6 +706,10 @@ int vcu_ipi_send(struct platform_device *pdev,
 	atomic_set(&vcu->ipi_got[i], 1);
 	atomic_set(&vcu->ipi_done[i], 0);
 	wake_up(&vcu->get_wq[i]);
+#ifdef X6833B_VCU_IPI
+	if (check_query)
+		mutex_unlock(&vpud_task_mutex);
+#endif
 
 	/* wait for VCU's ACK */
 	ret = wait_event_timeout(vcu->ack_wq[i], vcu->ipi_id_ack[id], timeout);
@@ -1877,7 +1931,7 @@ void *vcu_mapping_dm_addr(struct platform_device *pdev,
 	/* The 32-bit service commits just the pages containing the codec
 	 * shared section. Never accept a table in the unused tail of d_va.
 	 */
-	if (vcu == vcu_ptr && READ_ONCE(x6833b_ipi_510) &&
+	if (vcu == vcu_ptr && READ_ONCE(x6833b_protocol) == X6833B_IPI_510 &&
 	    d_off >= READ_ONCE(x6833b_commit_len))
 		return NULL;
 #endif
@@ -1938,7 +1992,7 @@ int vcu_compare_version(struct platform_device *pdev,
 #ifdef X6833B_VCU_IPI
 	if (expected_version && !strcmp(expected_version, MTK_VCU_IPI_VERSION) &&
 	    !IS_ERR_OR_NULL(pdev) && platform_get_drvdata(pdev) == vcu_ptr)
-		return READ_ONCE(x6833b_ipi_510) ? -1 : 0;
+		return READ_ONCE(x6833b_protocol) == X6833B_IPI_510 ? -1 : 0;
 #endif
 	return 0;
 }
@@ -1956,9 +2010,9 @@ void vcu_get_task(struct task_struct **task, int reset)
 		vcud_task = NULL;
 #ifdef X6833B_VCU_IPI
 	if (!vcud_task && reset) {
-		if (READ_ONCE(x6833b_ipi_510))
+		if (READ_ONCE(x6833b_protocol) != X6833B_IPI_PENDING)
 			WRITE_ONCE(vcu_ptr->run.signaled, 0);
-		WRITE_ONCE(x6833b_ipi_510, false);
+		WRITE_ONCE(x6833b_protocol, X6833B_IPI_PENDING);
 		WRITE_ONCE(x6833b_commit_len, 0);
 	}
 #endif
@@ -2050,8 +2104,12 @@ static int vcu_ipi_handler(struct mtk_vcu *vcu, unsigned long arg, size_t size)
 				       on > 1))
 				return -EINVAL;
 			mutex_lock(&vpud_task_mutex);
-			if (on == 1 && vcud_task == current->group_leader)
-				WRITE_ONCE(x6833b_ipi_510, legacy);
+			if (on == 1 && vcud_task == current->group_leader) {
+				WRITE_ONCE(x6833b_protocol,
+					   legacy ? X6833B_IPI_510 : X6833B_IPI_NATIVE);
+				dev_info(vcu->dev, "X6833B VCU: INIT bytes=%u legacy=%d\n",
+					 share_buff_data.len, legacy);
+			}
 			mutex_unlock(&vpud_task_mutex);
 		}
 #endif
@@ -2146,7 +2204,12 @@ static int vcu_init_ipi_handler(void *data, unsigned int len, void *priv)
 		return 0;
 	}
 
+#ifdef X6833B_VCU_IPI
+	/* vcu_running() must observe the preceding protocol selection. */
+	smp_store_release(&vcu->run.signaled, run->signaled);
+#else
 	vcu->run.signaled = run->signaled;
+#endif
 	strncpy(vcu->run.fw_ver, run->fw_ver, VCU_FW_VER_LEN);
 	vcu->run.dec_capability = run->dec_capability;
 	vcu->run.enc_capability = run->enc_capability;
