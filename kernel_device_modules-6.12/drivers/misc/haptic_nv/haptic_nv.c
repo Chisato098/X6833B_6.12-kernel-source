@@ -833,6 +833,12 @@ static int analyse_duration_range(struct aw_haptic *aw_haptic)
 	return ret;
 }
 
+static bool x6833b_ram(const struct aw_haptic *aw)
+{
+	return aw->ram.check_sum == 0x764c && aw->ram.base_addr == 0x800 &&
+		aw->ram.len == 765 && aw->ram.ram_num == 5;
+}
+
 static int ram_config(struct aw_haptic *aw_haptic, int duration)
 {
 	uint8_t wavseq = 0;
@@ -852,9 +858,7 @@ static int ram_config(struct aw_haptic *aw_haptic, int duration)
 		/* X6833B AW8622X: waveform 2 is five zero samples.
 		 * Use the adjacent one-shot click for this RAM image only.
 		 */
-		if (aw_haptic->ram.check_sum == 0x764c &&
-		    aw_haptic->ram.base_addr == 0x800 &&
-		    aw_haptic->ram.len == 765 && aw_haptic->ram.ram_num == 5)
+		if (x6833b_ram(aw_haptic))
 			wavseq = 1;
 		else
 			wavseq = 2;
@@ -872,7 +876,7 @@ static int ram_config(struct aw_haptic *aw_haptic, int duration)
 		aw_haptic->activate_mode = AW_NULL;
 		return -ERANGE;
 	}
-	aw_info("duration %d, select index %d", aw_haptic->duration, wavseq);
+	aw_info("duration %d, select index %d", duration, wavseq);
 	aw_haptic->func->set_wav_seq(aw_haptic, 0, wavseq);
 	aw_haptic->func->set_wav_loop(aw_haptic, 0, wavloop);
 	aw_haptic->func->set_wav_seq(aw_haptic, 1, 0);
@@ -1475,7 +1479,9 @@ static ssize_t duration_store(struct device *dev, struct device_attribute *attr,
 	if (val <= 0)
 		return count;
 
+	mutex_lock(&aw_haptic->lock);
 	aw_haptic->duration = val;
+	mutex_unlock(&aw_haptic->lock);
 	aw_info("duration=%d", aw_haptic->duration);
 	return count;
 }
@@ -1516,6 +1522,7 @@ static ssize_t activate_store(struct device *dev,
 
 	mutex_lock(&aw_haptic->lock);
 	hrtimer_cancel(&aw_haptic->timer);
+	aw_haptic->timed_ms = 0;
 	aw_haptic->state = val;
 	aw_haptic->activate_mode = aw_haptic->info.mode;
 	mutex_unlock(&aw_haptic->lock);
@@ -2585,16 +2592,22 @@ static void vibrator_work_routine(struct work_struct *work)
 {
 	struct aw_haptic *aw_haptic = container_of(work, struct aw_haptic,
 						   vibrator_work);
+	unsigned int duration;
 
 	//aw_info("enter");
 
 	mutex_lock(&aw_haptic->lock);
 	/* Enter standby mode */
 	aw_haptic->func->play_stop(aw_haptic);
-	if (aw_haptic->state) {
+	if (aw_haptic->state && !READ_ONCE(aw_haptic->stopping)) {
+		duration = aw_haptic->timed_ms ?: aw_haptic->duration;
+		if (aw_haptic->timed_ms && (!aw_haptic->ram_init || !x6833b_ram(aw_haptic))) {
+			mutex_unlock(&aw_haptic->lock);
+			return;
+		}
 
 #ifdef AW_DURATION_DECIDE_WAVEFORM
-		if (ram_config(aw_haptic, aw_haptic->duration) < 0) {
+		if (ram_config(aw_haptic, duration) < 0) {
 			mutex_unlock(&aw_haptic->lock);
 			return;
 		}
@@ -2604,13 +2617,10 @@ static void vibrator_work_routine(struct work_struct *work)
 			ram_vbat_comp(aw_haptic, false);
 			ram_play(aw_haptic);
 		} else if (aw_haptic->activate_mode == AW_RAM_LOOP_MODE) {
-			ram_vbat_comp(aw_haptic, true);
+			/* Keep the existing HAL gain for timed_output, including long pulses. */
+			ram_vbat_comp(aw_haptic, !aw_haptic->timed_ms);
 			ram_play(aw_haptic);
-			/* run ms timer */
-			hrtimer_start(&aw_haptic->timer,
-				      ktime_set(aw_haptic->duration / 1000,
-						(aw_haptic->duration % 1000) *
-						1000000), HRTIMER_MODE_REL);
+			hrtimer_start(&aw_haptic->timer, ms_to_ktime(duration), HRTIMER_MODE_REL);
 		} else if (aw_haptic->activate_mode == AW_CONT_MODE) {
 			aw_haptic->func->cont_config(aw_haptic);
 			/* run ms timer */
@@ -2801,6 +2811,8 @@ static int brightness_set(struct led_classdev *cdev, enum led_brightness level)
 	aw_haptic->amplitude = level;
 
 	mutex_lock(&aw_haptic->lock);
+	hrtimer_cancel(&aw_haptic->timer);
+	aw_haptic->timed_ms = 0;
 	aw_haptic->state = aw_haptic->amplitude;
 	aw_haptic->activate_mode = AW_RAM_MODE;
 	mutex_unlock(&aw_haptic->lock);
@@ -3362,12 +3374,36 @@ static int __maybe_unused input_config(struct aw_haptic *aw_haptic,
 	return 0;
 }
 
-/* OrangeFox requests short pulses through the legacy timed_output ABI. */
+/* Both the V753 HAL and OrangeFox use timed_output. LK supplies this tag
+ * in native little-endian order. On missing or unexpected data retain
+ * OrangeFox's one-shot limit, including during charger and factory boots.
+ */
+static bool x6833b_android(const struct aw_haptic *aw)
+{
+	const __le32 *tag;
+	int len;
+
+	if (!of_chosen || !of_device_is_compatible(of_root, "mediatek,MT6789") ||
+	    of_property_match_string(of_root, "model-external-name", "Infinix X6833B") != 0 ||
+	    aw->ram_file_num != AW8622X_RAM_FILE || aw->info.f0_pre != 2350 ||
+	    aw->info.duration_time[2] != 90 || !x6833b_ram(aw))
+		return false;
+	tag = of_get_property(of_chosen, "atag,boot", &len);
+	return tag && len == 16 && le32_to_cpu(tag[0]) == 16 &&
+		le32_to_cpu(tag[1]) == 0x41000802 && le32_to_cpu(tag[2]) == 0;
+}
+
 static ssize_t enable_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct aw_haptic *aw = dev_get_drvdata(dev);
+	s64 remaining = 0;
 
-	return sysfs_emit(buf, "%lld\n", max_t(s64, 0, ktime_to_ms(hrtimer_get_remaining(&aw->timer))));
+	/* A cancelled hrtimer retains its former expiry. */
+	mutex_lock(&aw->lock);
+	if (hrtimer_active(&aw->timer))
+		remaining = ktime_to_ms(hrtimer_get_remaining(&aw->timer));
+	mutex_unlock(&aw->lock);
+	return sysfs_emit(buf, "%lld\n", max_t(s64, 0, remaining));
 }
 
 static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
@@ -3386,9 +3422,13 @@ static ssize_t enable_store(struct device *dev, struct device_attribute *attr,
 		mutex_unlock(&aw->lock);
 		return -EAGAIN;
 	}
-	/* Only one-shot RAM waveforms; never loop for recovery feedback. */
 	hrtimer_cancel(&aw->timer);
-	aw->duration = min3(ms, 80U, aw->info.duration_time[2] - 1U);
+	/* Keep LED duration writes separate from a pending HAL request. */
+	aw->timed_ms = 0;
+	if (ms >= aw->info.duration_time[2] && x6833b_android(aw))
+		aw->timed_ms = min(ms, 2000U);
+	else
+		aw->duration = min3(ms, 80U, aw->info.duration_time[2] - 1U);
 	aw->state = !!ms;
 	aw->activate_mode = AW_RAM_MODE;
 	mutex_unlock(&aw->lock);
@@ -3535,6 +3575,11 @@ static int aw_i2c_suspend(struct device *dev)
 	//aw_info("enter");
 
 	mutex_lock(&aw_haptic->lock);
+	if (aw_haptic->timed_ms) {
+		hrtimer_cancel(&aw_haptic->timer);
+		aw_haptic->timed_ms = 0;
+		aw_haptic->state = 0;
+	}
 	aw_haptic->func->play_stop(aw_haptic);
 	mutex_unlock(&aw_haptic->lock);
 

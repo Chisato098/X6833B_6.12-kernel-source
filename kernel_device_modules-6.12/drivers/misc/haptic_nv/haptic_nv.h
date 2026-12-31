@@ -464,6 +464,7 @@ struct aw_haptic {
 	int amplitude;
 	struct class *fox_class;
 	struct device *fox_dev;
+	unsigned int timed_ms;
 	struct gpio_desc *reset_gpiod;
 	struct gpio_desc *irq_gpiod;
 	bool stopping;
