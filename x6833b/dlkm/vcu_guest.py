@@ -41,12 +41,7 @@ def validate(text, split):
         require(split[name] + '  /sys/kernel/btf/' + norm(name) in text, 'missing runtime BTF: ' + name)
 
 
-def execute(pair, stage, build, fixture, llvm, busybox, log):
-    meta = json.loads((build / 'build.json').read_text())
-    require(meta.get('vcu') == 'guest' and meta['image'] == IMAGE_SHA == sha((pair / 'Image').read_bytes())
-            and set(meta['modules']) == {'mtk-vcu.ko', 'vcu_peer.ko'}, 'use a guest-only VCU build')
-    require(all(sha((build / n).read_bytes()) == h for n, h in meta['modules'].items()),
-            'guest module changed')
+def dependencies(stage, codec=False):
     manifest = json.loads((stage / 'stages.json').read_text())
     selected = {}
     for group in ('vendor_boot', 'vendor_dlkm'):
@@ -54,9 +49,32 @@ def execute(pair, stage, build, fixture, llvm, busybox, log):
             rel = f'{group}/lib/modules/{name}'
             require(sha((stage / rel).read_bytes()) == manifest['sha256'][rel], 'modified ' + rel)
             selected[norm(name)] = REPORT['read_module'](stage / rel)
-    order = ANDROID['ordered'](selected, ['mtk_vcu'])
-    require(len(order) == 26 and order[-1] == 'mtk_vcu', 'review VCU provider closure')
-    files = {'lib/modules/' + selected[k].path.name: selected[k].path for k in order}
+    roots = ['mtk_vcu'] + (['mtk_vcodec_dec', 'mtk_vcodec_enc'] if codec else [])
+    order = ANDROID['ordered'](selected, roots)
+    require(len(order) == (60 if codec else 26) and order[-1] == roots[-1], 'review VCU provider closure')
+    return {'lib/modules/' + selected[k].path.name: selected[k].path for k in order}
+
+
+def device_tree(fixture, work):
+    tree = work / 'ipi.dtb'
+    shutil.copyfile(fixture / 'lab.dtb', tree)
+    subprocess.run(['fdtput', '-c', tree, '/vcu-test'], check=True)
+    for prop, value in [('compatible', 'mediatek-vcu'), ('mediatek,vcuid', 0),
+                        ('mediatek,vcuname', 'vcu-test'), ('mediatek,dec-gce-th-num', 0),
+                        ('mediatek,enc-gce-th-num', 0), ('x6833b,lab-ipi', 1),
+                        ('phandle', 0x6833), ('mediatek,vcu', 0x6833)]:
+        kind = 'i' if isinstance(value, int) else 's'
+        subprocess.run(['fdtput', '-t', kind, tree, '/vcu-test', prop, str(value)], check=True)
+    return tree
+
+
+def execute(pair, stage, build, fixture, llvm, busybox, log):
+    meta = json.loads((build / 'build.json').read_text())
+    require(meta.get('vcu') == 'guest' and meta['image'] == IMAGE_SHA == sha((pair / 'Image').read_bytes())
+            and set(meta['modules']) == {'mtk-vcu.ko', 'vcu_peer.ko'}, 'use a guest-only VCU build')
+    require(all(sha((build / n).read_bytes()) == h for n, h in meta['modules'].items()),
+            'guest module changed')
+    files = dependencies(stage)
     files.update({'lib/modules/' + n: build / n for n in meta['modules']})
     script = 'set -eu\n' + ''.join('insmod /' + f + '\n' for f in files) + '''
 key=$(cat /sys/class/vcu-test/vcu-test/dev)
@@ -69,14 +87,7 @@ done
 '''
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
         work = Path(tmp).resolve()
-        tree = work / 'ipi.dtb'
-        shutil.copyfile(fixture / 'lab.dtb', tree)
-        subprocess.run(['fdtput', '-c', tree, '/vcu-test'], check=True)
-        for prop, value in [('compatible', 'mediatek-vcu'), ('mediatek,vcuid', 0),
-                            ('mediatek,vcuname', 'vcu-test'), ('mediatek,dec-gce-th-num', 0),
-                            ('mediatek,enc-gce-th-num', 0), ('x6833b,lab-ipi', 1)]:
-            kind = 'i' if isinstance(value, int) else 's'
-            subprocess.run(['fdtput', '-t', kind, tree, '/vcu-test', prop, str(value)], check=True)
+        tree = device_tree(fixture, work)
         files.update({p.name: p for p in clients(llvm, work)})
         text = guest.run(pair / 'Image', tree, busybox, script, files, log, registers=fixture / 'sram.bin',
                          firmware=pair / 'tfa.bin')

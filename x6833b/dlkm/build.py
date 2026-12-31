@@ -110,7 +110,10 @@ def build(args):
         if args.vcu == 'guest':
             inputs.append(HERE / 'vcu/vcu_peer.c')
             expected.add('vcu_peer')
-    if args.gpu:
+    if args.codec:
+        import codec_lab
+        sources, providers, expected = codec_lab.prepare(src, out, args.codec)
+    elif args.gpu:
         import gpu_lab
         sources, providers, expected = gpu_lab.prepare(src, out, args.gpu)
     elif args.leds:
@@ -148,7 +151,7 @@ def build(args):
     # External Kbuild leaves absolute paths in __FILE__, allocation tags
     # and DWARF. These also change the ELF build ID before --strip-debug.
     # Only remap compiler paths: keep the original filenames and module ABI.
-    if args.board or args.ports or args.leds or args.drm or args.gpu:
+    if args.board or args.ports or args.leds or args.drm or args.gpu or args.codec:
         flags = [f'-fdebug-prefix-map={src}=/x6833b/kernel',
                  f'-fdebug-prefix-map={gki}=/x6833b/gki',
                  f'-ffile-prefix-map={out}=/x6833b/dlkm']
@@ -168,6 +171,8 @@ def build(args):
         cmd.append(f'gendwarfksyms={args.gendwarfksyms.resolve()} --stable')
     if args.vcu:
         cmd.append('X6833B_VCU=' + args.vcu)
+    if args.codec:
+        cmd.append('X6833B_CODEC=' + args.codec)
     if args.drm:
         cmd.append('X6833B_DRM=' + args.drm)
     if args.leds:
@@ -214,6 +219,9 @@ def build(args):
         report['reference'] = digest(reference)
         if module_export_records(out / 'mtk-vcu.ko') != module_export_records(reference):
             raise ValueError('VCU exports changed; review the board configuration and headers')
+    if args.codec:
+        report['codec'] = args.codec
+        report['contract'] = codec_lab.verify(bundle, out, args.codec)
     if args.drm:
         report['drm'] = args.drm
         if args.drm != 'guest':
@@ -241,6 +249,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--board', action='store_true', help='also compile board additions and their SCP/audio providers')
     mode.add_argument('--vcu', choices=('target', 'guest'), help='build only VCU for the board or diskless virt')
+    mode.add_argument('--codec', choices=('base', 'guest-base', 'target', 'guest'),
+                      help='build the MT6789 video decoder and encoder')
     mode.add_argument('--leds', choices=('base', 'target'), help='build the MTK LED core for the X6833B PWM driver')
     mode.add_argument('--gpu', choices=('sspm-base', 'sspm', 'mali-base', 'mali', 'peer', 'model', 'model-base'),
                       help='MT6789 SSPM and Mali JM providers or QEMU fixtures')

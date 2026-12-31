@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# MT6789 uses the VCU service in Android, with the BSP V4L2 common provider.
+vendor := $(srctree)/kernel_device_modules-6.12
+mtk := $(vendor)/drivers/misc/mediatek
+obj-m := mtk-vcodec-dec.o mtk-vcodec-enc.o
+mtk-vcodec-dec-y := mtk_vcodec_dec_drv.o mtk_vcodec_dec.o mtk_vcodec_dec_pm.o \
+	mtk_vcodec_dec_slc.o vdec_drv_if.o vdvfs_vqos/mtk_vcodec_dec_pm_plat.o \
+	vdvfs_vqos/vcodec_dvfs.o vdec/vdec_common_if.o vdec/vdec_vcu_if.o
+mtk-vcodec-enc-y := mtk_vcodec_enc_drv.o mtk_vcodec_enc.o mtk_vcodec_enc_pm.o \
+	venc_drv_if.o vdvfs_vqos/mtk_vcodec_enc_pm_plat.o vdvfs_vqos/vcodec_dvfs.o \
+	venc/venc_common_if.o venc/venc_vcu_if.o
+ccflags-y += -I$(src) -I$(srctree)/kernel -I$(vendor)/include \
+	-I$(vendor)/include/linux/soc/mediatek -I$(vendor)/include/soc/mediatek \
+	-I$(vendor)/drivers/media/platform/mtk-vcu -I$(vendor)/drivers/dma-buf/heaps \
+	-I$(vendor)/drivers/thermal/mediatek -I$(mtk)/include/mt-plat -I$(mtk)/include \
+	-I$(mtk)/mtk-interconnect -I$(mtk)/iommu -I$(mtk)/slbc -I$(mtk)/smi \
+	-I$(mtk)/mmdvfs -I$(mtk)/cpufreq_lite -I$(mtk)/sched -I$(mtk)/videogo \
+	-I$(mtk)/vcp/rv -I$(mtk)/vcp/include -I$(mtk)/task_turbo \
+	-I$(vendor)/drivers/iommu/arm/arm-smmu-v3 -I$(mtk)/trusted_mem \
+	-include $(vendor)/include/dt-bindings/memory/mtk-memory-port.h \
+	-include $(vendor)/include/soc/mediatek/smi.h
+codec-modules := DEVICE_MODULES_VIDEO_MEDIATEK_VCODEC VIDEO_MEDIATEK_VCU \
+	DEVICE_MODULES_MTK_IOMMU MTK_IOMMU_MISC MTK_IOMMU_MISC_DBG MTK_IOMMU_MISC_SECURE \
+	MTK_AEE_FEATURE MTK_EMI_LEGACY MTK_THERMAL_INTERFACE MTK_VIP_ENGINE MTK_SLBC \
+	MTK_SMI DEVICE_MODULES_MTK_SMI DEVICE_MODULES_DMABUF_HEAPS_SYSTEM MTK_MMDVFS_DEBUG \
+	INTERCONNECT_MTK_EXTENSION MTK_CMDQ_MBOX_EXT MTK_MMDVFS MTK_VIDEOGO
+ccflags-y += $(foreach mod,$(codec-modules),-DCONFIG_$(mod)_MODULE=1) \
+	-DCONFIG_INTERCONNECT_MTK=1 -DCONFIG_MTK_MMDVFS_LEGACY=1
+
+ifneq ($(filter guest guest-base,$(X6833B_CODEC)),)
+mtk-vcodec-dec-y += dec_probe.o
+mtk-vcodec-enc-y += enc_probe.o
+CFLAGS_dec_probe.o += -DPROBE_DEC
+endif

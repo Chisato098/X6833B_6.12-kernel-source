@@ -9,11 +9,33 @@ from unittest.mock import patch
 
 DLKM = Path(__file__).resolve().parent / 'dlkm'
 with patch.object(sys, 'path', [str(DLKM)] + sys.path):
+    import codec_guest
     import pair
     import vcu_guest
 
 
 class VcuTest(unittest.TestCase):
+    def test_codec_control_is_distinct_from_success(self):
+        split = {'mtk-vcodec-dec.ko': 'a' * 64}
+        btf = 'a' * 64 + '  /sys/kernel/btf/mtk_vcodec_dec\n'
+        fail = ('vcu ipi 1 ack time out !0\nvpud killed IPI fail\nmsg_id=A100 status=-5\n')
+        for baseline in (True, False):
+            text = btf
+            for bits in (32, 64):
+                if baseline:
+                    text += fail + f'CODEC_CONTROL:bits={bits} msg=A100 timeout=1 signal=9\n'
+                for abi in ((0,) if baseline else (1, 0)):
+                    text += f'CODEC_PASS:bits={bits} legacy={abi} enc=0 formats=128 sizes=128\n'
+                    text += f'CODEC_PASS:bits={bits} legacy={abi} enc=1 formats=64 sizes=64\n'
+            codec_guest.validate(text, split, baseline)
+            with self.assertRaises(ValueError):
+                codec_guest.validate(text, split, not baseline)
+            for bad in (text + fail, text.replace(btf, ''), text.replace('sizes=128', 'sizes=127'),
+                        text.replace('bits=64', 'bits=32'), text + 'CODEC_FAIL:line=1\n',
+                        text + 'Unknown symbol', text + 'Call trace:'):
+                with self.assertRaises(ValueError):
+                    codec_guest.validate(bad, split, baseline)
+
     def test_guest_cannot_enter_target_bundle(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
