@@ -36,6 +36,7 @@ BOARD = {
 BOARD_PROVIDERS = ('mtk_tinysys_ipi mtk-mbox irq-dbg clk-common mtk-smi-dbg vcp_status '
                    'system_heap emi-mpu mtk-afe-external aee_aed sec_debug '
                    'pinctrl-mtk-common-v2_debug adsp').split()
+LOCAL_INPUTS = ('Kbuild', 'look_around.c', 'look_window.h', 'trans_sched.c', 'trans_sched_abi.h')
 VCU_PROVIDERS = ('aee_aed mtk-vcodec-common mtk-cmdq-drv-ext iommu_gz '
                  'cmdq-sec-drv mtk_sec_heap').split()
 
@@ -95,8 +96,7 @@ def build(args):
     base.mkdir()
     (base / 'vmlinux').write_bytes(image_btf(image))
     providers = ['transsion_tranlog']
-    inputs = [HERE / name for name in ('Kbuild', 'look_around.c', 'look_window.h',
-                                        'trans_sched.c', 'trans_sched_abi.h')]
+    inputs = [HERE / name for name in LOCAL_INPUTS]
     expected = {'look_around', 'trans_sched'}
     if args.board:
         providers.extend(BOARD_PROVIDERS)

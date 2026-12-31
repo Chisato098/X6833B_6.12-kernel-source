@@ -126,6 +126,8 @@ done
     if scp_peer:
         activity = remote.verify(True)
         validate(text, 'board')
+        if 'stock' in manifest and any(group['failures'] for group in result.values()):
+            raise ValueError('incomplete two-stage load: ' + str(result))
         result['virt_scp'] = {'resident': resident, 'calibration_replies': 3, 'spm_irq': 169, **activity}
     if drm_trial and meta['split_btf'][DRM] + '  /sys/kernel/btf/mediatek_drm' not in text:
         raise ValueError('DRM runtime BTF mismatch')

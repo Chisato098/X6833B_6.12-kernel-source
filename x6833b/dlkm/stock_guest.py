@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import tempfile
 
+import backlight_guest as pwm
 from build import digest
+from display_image import TARGETS, TEST12, identity
 import guest
 from package import expected_dependencies
 from pair import IMAGE_SHA, REPACK, require, sha
@@ -15,10 +17,13 @@ import phone_guest
 from ports_guest import FPS_SYSFS
 from remote import Remote
 from scp_guest import PEER_BOOT, peer_files, tree_file, validate
-from stock_stage import DLKM, GROUPS, TEST11, norm
+from stock_stage import DLKM, GROUPS, norm
 from wrap import CAPACITY
 
 SETUP = '''
+exec 3>&1
+exec >/tmp/stock-checks
+trap 'cat /tmp/stock-checks >&3' EXIT
 cp /system/etc/ld.config.txt /linkerconfig/ld.config.txt
 export LD_LIBRARY_PATH=/system/lib64 LC_ALL=C
 cd /lib/modules
@@ -90,7 +95,10 @@ if /system/bin/modprobe -q -d . x6833b_no_such_driver; then exit 8; fi
 '''
     for name in manifest['split_btf']:
         script += 'sha256sum /sys/kernel/btf/' + norm(name) + '\n'
-    return script + FPS_SYSFS + CHECK
+    for name in TARGETS:
+        key = norm(name)
+        script += f'sha256sum /sys/kernel/btf/{key} /sys/module/{key}/notes/.note.gnu.build-id\n'
+    return script + FPS_SYSFS + CHECK + pwm.PWM
 
 
 def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, busybox, firmware,
@@ -101,9 +109,11 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     report = json.loads((wrapped / 'verified.json').read_text())
     require(len(source) == 174 and image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
             and digest(pair / 'Image') == IMAGE_SHA and digest(vendor_boot) == manifest['vendor_boot_sha256']
-            == TEST11, 'wrong guest inputs')
+            == TEST12, 'wrong guest inputs')
     records = REPACK['unpack'](vendor_boot.read_bytes())[0]
-    require(records['lib/modules/modules.load'][1].decode().splitlines() == manifest['vendor_boot'],
+    display = {n: identity(records['lib/modules/' + n][1]) for n in TARGETS}
+    require({n: v['sha256'] for n, v in display.items()} == TARGETS and display == manifest['display'] and
+            records['lib/modules/modules.load'][1].decode().splitlines() == manifest['vendor_boot'],
             'first stage mismatch')
     indexes = sha(expected_dependencies(stage / DLKM['PREFIX']))
     with tempfile.TemporaryDirectory(dir=log.parent) as tmp:
@@ -121,7 +131,9 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
         files['sums'] = work / 'sums'
         files['sums'].write_text(''.join(f'{h}  {n}\n' for n, h in sorted(source.items())))
         files.update(peer_files(probes, bundle, stage))
-        tree, registers = tree_file(fixture, merged, work)
+        scp_tree, registers = tree_file(fixture, merged, work)
+        tree = work / 'combined.dtb'
+        pwm.pwm_tree(scp_tree, merged, tree, 'mtk_leds')
         remote = Remote()
         text = guest.run(pair / 'Image', tree, busybox, script + actions(manifest, resolver),
                          files, log, timeout=720, firmware=firmware, registers=registers, ram_peer=remote)
@@ -139,8 +151,15 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     require(len(live) == 357 and live == expected, 'unexpected modules: ' + str(live ^ expected))
     for name, h in manifest['split_btf'].items():
         require(h + '  /sys/kernel/btf/' + norm(name) + '\n' in text, 'wrong BTF: ' + name)
+    for name, info in display.items():
+        key = norm(name)
+        require(info['btf'] + f'  /sys/kernel/btf/{key}\n' in text and
+                info['note_sha256'] + f'  /sys/module/{key}/notes/.note.gnu.build-id\n' in text,
+                'wrong live display driver: ' + name)
+    pwm.check_pwm(text, 'mtk_leds', True)
     print(resolver, '186 early, 146 automatic, 10 explicit, two repeats, 14 optional, two built-in;',
-          len(manifest['stock_aliases']), 'aliases;', len(manifest['split_btf']), 'live BTF;', activity)
+          len(manifest['stock_aliases']), 'aliases;', len(manifest['split_btf']) + len(display),
+          'live BTF; both display IDs and eight PWM states;', activity)
 
 
 if __name__ == '__main__':

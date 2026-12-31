@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Reconcile all X6833B stock vendor_dlkm requests with the TEST11 first stage."""
+"""Reconcile all X6833B stock vendor_dlkm requests with the TEST12 first stage."""
 import argparse
 from collections import Counter
 import gzip
@@ -11,21 +11,37 @@ import subprocess
 import tempfile
 
 from elftools.elf.elffile import ELFFile
-from build import digest, image_btf
+from baseline import checked
+from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, board_sources, digest, image_btf
+from display_image import TARGETS, TEST12, identity
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
-from ports_guest import DRM, STAGE
 from test9_stage import (ANDROID, DLKM, REPORT, SIGNATURE, check_versions, norm, read_symvers,
                          verify_signatures)
 
-TEST11 = '5bf4600d49fe3277a921e92432b5ebf0dee108077036b37c1f5ef776ce3a5960'
-CANDIDATES = 'f2f2aa4916f59559ca6fdbcfcae310eb4db3a1596620e4bb5dbd8c8bf5fb6b2d'
 BOARD = set('audio_ipi mtk-scp-audiocommon mtk-scp-audio fair fs3xxx_haptic look_around shrink_slabd trans_sched vcp'.split())
 PERF = {'fpsgo', 'pnpmgr', 'tran_fre', 'mtk_fpsgo_v3'}
 STORAGE = {'dev_gc', 'defrag_gc_ko'}
 REPEATED = {'fpsgo.ko', 'tran_fre.ko'}
 BUILTIN = {'lzo.ko', 'lzo-rle.ko'}
 GROUPS = ('vendor_boot', 'vendor_dlkm', 'insmod', 'optional')
+
+
+def check_sources(data, folder, mode):
+    src = HERE.parent.parent
+    if mode == 'board':
+        sources = {n: HERE / n for n in LOCAL_INPUTS}
+        sources.update(board_sources(src))
+        providers = ['transsion_tranlog', *BOARD_PROVIDERS]
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            sources, providers, _ = ports.prepare(src, Path(tmp), mode)
+            if mode == 'perf':
+                require(digest(Path(tmp) / 'ddk.mk') == digest(folder / 'ddk.mk'), 'changed FPSGO build rules')
+    require(set(providers) == data['providers'].keys() and
+            data['sources'] == {key: digest(path) for key, path in sources.items()} and
+            all(digest(folder / key) == h for key, h in data['sources'].items()),
+            'stale sources or provider set: ' + mode)
 
 
 def production(bundle, folder, mode, btf, release):
@@ -37,6 +53,7 @@ def production(bundle, folder, mode, btf, release):
             data['image'] == IMAGE_SHA and data['kernel_symvers'] == SYM_SHA and
             data['base_btf'] == btf and set(data['modules']) == {n + '.ko' for n in expected} and
             data['modules'].keys() == data['split_btf'].keys(), 'unexpected ' + mode + ' build')
+    check_sources(data, folder, mode)
     for name, h in data['modules'].items():
         path = folder / name
         require(not path.is_symlink() and digest(path) == h, 'changed build: ' + name)
@@ -125,10 +142,7 @@ def coverage(stock, groups):
 
 def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
     require(not output.exists() and not output.is_symlink(), 'use a new staging directory')
-    require(digest(baseline / 'stages.json') == STAGE and digest(baseline / 'candidates.json') == CANDIDATES,
-            'expected the TEST2 stage')
-    base = json.loads((baseline / 'stages.json').read_text())
-    report = json.loads((baseline / 'candidates.json').read_text())
+    base, report = checked(baseline)
     DLKM['validate_source'](baseline)
     image = gzip.decompress((bundle / 'Image.gz').read_bytes())
     cert = (bundle / 'module-cert.x509').read_bytes()
@@ -137,9 +151,10 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
             'incorrect kernel bundle')
     btf = sha(image_btf(image))
     vendor = vendor_boot.read_bytes()
-    require(sha(vendor) == TEST11, 'expected TEST11')
+    require(sha(vendor) == TEST12, 'expected TEST12')
     files, platform = recovery_files(vendor)
-    require(files['modules.load'] == files['modules.load.recovery'] and
+    require(platform == base['platform'] and TARGETS.keys() <= set(base['vendor_boot']) and
+            files['modules.load'] == files['modules.load.recovery'] and
             files['modules.load'].decode().splitlines() == base['vendor_boot'] and
             files['modules.builtin'] == (bundle / 'modules.builtin').read_bytes(), 'changed early providers')
     rows, stock = stock_map(report, {Path(n).name for n in files['modules.builtin'].decode().splitlines()})
@@ -152,7 +167,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
         early.mkdir(parents=True)
         late.mkdir(parents=True)
         for n in base['vendor_boot']:
-            expect = DRM if n == 'mediatek-drm.ko' else base['sha256']['vendor_boot/lib/modules/' + n]
+            expect = TARGETS.get(n, base['sha256']['vendor_boot/lib/modules/' + n])
             require(sha(files[n]) == expect, 'wrong early provider: ' + n)
             (early / n).write_bytes(files[n])
         for group in GROUPS[1:]:
@@ -189,6 +204,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip):
         for path in late.iterdir():
             path.chmod(0o644)
         result.update(release=base['release'], vendor_boot_sha256=sha(vendor), platform=platform,
+                      display={n: identity(files[n]) for n in TARGETS},
                       symbol_versions=count, early_dependencies=external, unrepresentable_aliases=skipped,
                       declared_firmware={m.path.name: m.firmware for m in selected if m.firmware},
                       stock=inventory, stock_aliases=aliases, split_btf={n: v[1] for n, v in new.items()},

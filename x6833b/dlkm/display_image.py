@@ -21,6 +21,11 @@ TEST11 = '5bf4600d49fe3277a921e92432b5ebf0dee108077036b37c1f5ef776ce3a5960'
 PROVIDERS = {DRM: '85e29cc0a61c3af264bef3bc547a87d417de221c90c759f40680f335e741b5d3', LED: led_lab.EARLY}
 MERGED = '9f0c9d09604fc349b48f194a25252223cca94937882855c63d7ee0a2eeccc373'
 DRM_NOTE = 'f1a7bd10482f61735fc4f970642b6951bb5bc5a751d5aeda609fa1b709edd8f5'
+# Stock-stage and peripheral guests are pinned to the same two stripped
+# providers. A new display build can be evaluated before revising these pins.
+TEST12 = '6a070c20d1bf0d4c83660e5ce589ea03cfa270f7e8cb24658500652fdc5430b0'
+TARGETS = {DRM: 'a53a088eb79bb2f03c73768671b306fcb22c1ebcc68e61f9c5edde6f45aae7ec',
+           LED: '94e325120d23ec17079ed2a60dbea39e64be55bc911fe36494d8b1ec32b24f58'}
 
 
 def identity(module):

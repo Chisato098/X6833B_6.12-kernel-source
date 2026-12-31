@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise a selected vendor_dlkm port on the exact TEST11 provider closure."""
+"""Exercise a selected vendor_dlkm port on the exact TEST12 provider closure."""
 import argparse
 import json
 from pathlib import Path
@@ -8,15 +8,15 @@ import re
 import subprocess
 import tempfile
 
+import baseline
 from build import digest
+from display_image import DRM, TARGETS
 import guest
 from pair import IMAGE_SHA, SYM_SHA, require
 import ports
 from test9_stage import ANDROID, REPORT, check_versions, norm, read_symvers
 from vcu_guest import clients
 
-STAGE = '2044da13bcf9bafff3836d3ad7dcfcbc6b90ed9e0d9564ea4351fa526a099e8b'
-DRM = '85e29cc0a61c3af264bef3bc547a87d417de221c90c759f40680f335e741b5d3'
 FPS_SYSFS = '''
 f=/sys/kernel/fpsgo/xgf/xgf_ema_dividend
 test "$(cat "$f")" = 5
@@ -113,9 +113,15 @@ def check_frames(text, btf):
     print('FPSGO frame and cadence checks per cycle:', rows[1][1])
 
 
+def display_providers(drm):
+    paths = {n: drm.with_name(n) for n in TARGETS}
+    require(drm.name == DRM and all(not p.is_symlink() and p.is_file() and digest(p) == TARGETS[n]
+                                    for n, p in paths.items()), 'expected both TEST12 display providers')
+    return paths
+
+
 def closure(stage, drm, bundle, trial, board, roots):
-    require(digest(stage / 'stages.json') == STAGE and digest(drm) == DRM, 'expected TEST11 and TEST2')
-    manifest = json.loads((stage / 'stages.json').read_text())
+    manifest, _ = baseline.checked(stage)
     paths = {}
     for part in ('vendor_boot', 'vendor_dlkm'):
         order = manifest[part]
@@ -125,7 +131,8 @@ def closure(stage, drm, bundle, trial, board, roots):
             rel = part + '/lib/modules/' + name
             require(digest(stage / rel) == manifest['sha256'][rel], 'modified dependency ' + name)
             paths[name] = stage / rel
-    paths['mediatek-drm.ko'] = drm
+    require(not TARGETS.keys() & board['modules'].keys(), 'would override a display provider')
+    paths.update(display_providers(drm))
     for name, expected in board['modules'].items():
         require(digest(trial / name) == expected, 'modified build: ' + name)
         paths[name] = trial / name

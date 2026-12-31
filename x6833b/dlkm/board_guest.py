@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise late board drivers alongside their TEST11 providers on diskless virt."""
+"""Exercise late board drivers alongside their TEST12 providers on diskless virt."""
 import argparse
 import json
 from pathlib import Path
@@ -12,13 +12,13 @@ import guest
 import ports
 import runtime
 from build import HERE, digest
+from display_image import MERGED
 from pair import IMAGE_SHA, SYM_SHA, require
 from ports_guest import closure
 from test9_stage import REPORT, check_versions, norm, read_symvers
 
 TESTS = HERE.parent / 'tests'
 MISC = HERE.parents[1] / 'kernel_device_modules-6.12/drivers/misc'
-MERGED = '9f0c9d09604fc349b48f194a25252223cca94937882855c63d7ee0a2eeccc373'
 POLICY = ['fair', 'look_around', 'shrink_slabd', 'trans_sched']
 DEVICES = ['fs3xxx_haptic', 'vcp']
 RAM = ('lifecycle', 'ff', 'rtp', 'stream')
@@ -28,7 +28,7 @@ def bindings(tree):
     def get(node, name, kind='s'):
         return subprocess.check_output(['fdtget', '-t', kind, tree, node, name], text=True).strip()
 
-    require(digest(tree) == MERGED, 'expected TEST11 with stock overlay')
+    require(digest(tree) == MERGED, 'expected TEST11/12 with stock overlay')
     fs = '/v908-legacy/legacy-i2c6/fshaptic@34'
     aw = '/soc/i2c@1101a000/awinic_haptic@58'
     vcp = '/soc/vcp@1ec00000'
