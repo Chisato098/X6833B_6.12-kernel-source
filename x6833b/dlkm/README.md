@@ -1,5 +1,29 @@
 # X6833B Linux 6.12 vendor modules
 
+## TEST18 diagnostic boot
+
+`6.12.121-android16-fontain-prjkt` keeps SELinux permissive on every boot
+with this kernel. Use it only for temporary log collection. Restore the original
+kernel afterward. Keep TEST17 `vendor_boot_a` and TEST16 `vendor_dlkm_a`
+unchanged. Read the [rollback, logging and build instructions](DIAGNOSTIC-BOOT.md)
+before use. The TEST17 OrangeFox data view requires the original kernel.
+
+| Image | SHA-256 |
+| --- | --- |
+| [TEST18 boot, 67,108,864 bytes](https://gofile.io/d/yvsUb3Cc) | `9aa00d1ce3375e9da446f783f3834e66f7eeb1c94b0b7daf79e12a2b5d53f40c` |
+| Original `boot_a` for rollback | `6dd012c5bab2d720396d93278cb63ffef2a9d050fe3e0b297245ba23ba66065b` |
+
+The diagnostic boot uses a local development key. The unlocked phone's
+bootloader may reject it. Prefer a one-time boot if supported.
+
+The boot v4 ramdisk and command line match TEST9. The kernel's 10,531 exports,
+CRCs, module certificate and base BTF match the original bundle. Android
+Toybox in QEMU returned the exact release and `Permissive` after policy load
+and `setenforce 1`. Both Android resolvers loaded 356 modules in order and
+matched 41 live split BTF records. The V753 gralloc and composer test passed
+six AFBC frames with simulated display hardware. The black screen remains under
+investigation. This build does not start ADB or automatically collect logs.
+
 ## TEST17 display trial
 
 On a matching unlocked X6833B with confirmed slot `_a`, working recovery
