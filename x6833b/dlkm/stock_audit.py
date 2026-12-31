@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Compare stock export names and consumer edges with the actual TEST22 modules."""
+"""Compare stock export names and consumer edges with verified live inventories."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -10,10 +10,10 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 
 from build import digest, module_versions, read_symvers
-from display_image import TEST22
+from display_image import TEST22, TEST23
 from pair import SYM_SHA, require, sha
 from resident import inventory
-from stock_guest import FULL, VIDEO_STAGES, check_stages, identities
+from stock_guest import FULL, VIDEO_STAGES, check_stages, identities, split_count
 from stock_stage import DLKM, GROUPS
 
 
@@ -39,22 +39,30 @@ def info(path, legacy=False):
 
 
 def audit(stock, stage, symvers, toolbox, ramdisk, output):
-    require(digest(symvers) == SYM_SHA and digest(stage / 'stages.json') == VIDEO_STAGES[TEST22, FULL],
-            'expected the pinned TEST22 stage and matching kernel exports')
     require(not output.exists() and not output.is_symlink(), 'use a new output folder')
     manifest = json.loads((stage / 'stages.json').read_text())
+    first = manifest['vendor_boot_sha256']
+    scripts = {
+        TEST22: ('c523ded77ab9ba382a4eb8ebbac27c2aeecb65b08d38f1bc003481d1d951a372',
+                 '4fc6f47e8be3f9426fc4525c6e9253d7e88a5e38abfd8f52e0eb365492e3ff16'),
+        TEST23: ('68cf94f0d510a3ba29b6544c938b0eb23e3c1332e61470a3041c30d6a2967166',
+                 '64e76358346d832abd7e66e27dee54df4a77b15b731c857691e1b31f8d86807e'),
+    }
+    require(first in scripts and digest(symvers) == SYM_SHA and
+            digest(stage / 'stages.json') == VIDEO_STAGES[first, FULL],
+            'expected a pinned stage and matching kernel exports')
     names = inventory(stock, manifest)
     files = DLKM['validate_source'](stage)
-    pins = {'vendor_boot_a.img': TEST22, 'test.img': FULL,
+    pins = {'vendor_boot_a.img': first, 'test.img': FULL,
             'identities': sha(identities(stage, manifest).encode()),
             'sums': sha(''.join(f'{h}  {n}\n' for n, h in sorted(files.items())).encode())}
-    for log, script in ((toolbox, 'c523ded77ab9ba382a4eb8ebbac27c2aeecb65b08d38f1bc003481d1d951a372'),
-                        (ramdisk, '4fc6f47e8be3f9426fc4525c6e9253d7e88a5e38abfd8f52e0eb365492e3ff16')):
+    live = f'LIVE-IDENTITIES:{356 + split_count(manifest)}'
+    for log, script in zip((toolbox, ramdisk), scripts[first]):
         trial = json.loads(log.with_suffix('.inputs.json').read_text())
         require(trial['script'] == script, 'wrong Android resolver script')
         text = log.read_text(errors='replace')
         require(all(trial['inputs'][key] == value for key, value in pins.items()) and
-                all(text.count(k + '\n') == 1 for k in ('STOCK:200', 'LIVE-IDENTITIES:397', 'X6833B-LAB-OK')),
+                all(text.count(k + '\n') == 1 for k in ('STOCK:200', live, 'X6833B-LAB-OK')),
                 'unmatched Android resolver run')
         check_stages(text, manifest)
     owners, versions = {}, read_symvers(symvers)
