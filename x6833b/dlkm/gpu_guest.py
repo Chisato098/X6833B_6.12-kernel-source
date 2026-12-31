@@ -167,23 +167,32 @@ def attach_display(pair, bundle, stage, files, btf, target, replay):
     import drm_guest as drm
     from drm_lab import DRM, REPLAY
     manifest = json.loads((stage / 'stages.json').read_text())
-    production = files['lib/modules/' + DRM]
+    key, replacement = 'lib/modules/' + DRM, 'lib/modules/' + REPLAY
+    production = stage / 'vendor_boot' / key
+    panel_key = 'vendor_boot/lib/modules/panel-x6833b.ko'
+    panel = stage / panel_key
+    require(files.get(key) == production and not production.is_symlink() and
+            list(files.values()).count(production) == 1 and replacement not in files and
+            REPLAY not in btf and DRM not in btf, 'expected a single staged DRM provider')
     virtual = drm.check_builds(pair, bundle, target, replay, True, True)
     require(manifest['vendor_boot_sha256'] == display_image.TEST14 and
-            digest(production) == display_image.TARGETS[DRM] and
+            digest(production) == manifest['sha256']['vendor_boot/' + key] == display_image.TARGETS[DRM] and
+            not panel.is_symlink() and digest(panel) == manifest['sha256'][panel_key] and
+            drm.code(production) == drm.code(target / DRM) and
+            drm.mode_bytes(panel, 'nt36672e_modes') == drm.mode_bytes(replay / REPLAY, 'hx_modes') and
             module_export_records(production) == module_export_records(replay / REPLAY),
-            'need the TEST14 DRM exports')
-    btf[REPLAY] = virtual['split_btf'][REPLAY]
-    result = {'lib/modules/' + REPLAY if p == production else k: replay / REPLAY if p == production else p
-              for k, p in files.items()}
+            'need the TEST14 DRM, panel timings and exports')
+    result = dict((replacement, replay / REPLAY) if k == key else (k, p) for k, p in files.items())
     mods = [REPORT['read_module'](p) for p in result.values()]
-    require({m.path.name for m in mods if norm(DRM) in m.depends} ==
+    require(all(mods) and len({norm(m.path.name) for m in mods}) == len(mods) and
+            {m.path.name for m in mods if norm(DRM) in m.depends} ==
             {'ccci_md_all.ko', 'thermal_interface.ko', 'ged.ko'}, 'unexpected DRM consumer')
     # Only the host verifier's dependency label changes. No ELF is patched;
     # the loader resolves all six imports against the test module's exports.
     audit = [replace(m, depends=tuple(norm(REPLAY) if n == norm(DRM) else n for n in m.depends)) for m in mods]
     count, errors = check_versions(audit, read_symvers(bundle / 'vmlinux.symvers'))
     require(not errors, str(errors[:5]))
+    btf[REPLAY] = virtual['split_btf'][REPLAY]
     return result, count
 
 
@@ -202,6 +211,11 @@ buffers=/sys/kernel/debug/dma_buf/bufinfo
 grep '^Total .* objects,' "$buffers" >/tmp/before
 for bits in 32 64; do
     timeout 45 /display$bits shared || { dmesg | tail -45; exit 1; }
+    if test -f /proc/mgq/job_status; then
+        test "$(cat /sys/module/virt_gpu_mem/parameters/record)" = ok
+        awk -v b="$bits" '/^ctx:/ {c=$2} /^job:/ {print "DISPLAY-QOS:" b ":" c ":" $2}' /proc/mgq/job_status
+    fi
+    test "$(cat /sys/module/tinysys_scmi/parameters/errors)" = 0
     grep '^Total .* objects,' "$buffers" >/tmp/after
     cmp /tmp/before /tmp/after
     echo "DISPLAY-CLEAN:$bits"
@@ -210,15 +224,25 @@ echo "DISPLAY-COUNTS:$(cat /sys/module/x6833b_hrt_test/parameters/kms_counts)"
 '''
 
 
-def check_display(text):
-    expected = [f'{label}:bits={bits} {detail}' for bits in (32, 64) for label, detail in (
-        ('KMS_PANEL', 'modes=3 planes=15 caps=0x9047'),
-        ('KMS_PRIME', 'UK=11.38 heaps=4 JS0=4 trigger=4 wait=4'),
-        ('KMS_TIMELINE', 'inputs=8 presents=4 queued=1 sf=0 matrices=4 cycle=1'))]
-    require(re.findall(r'^KMS_\w+:bits=.*$', text, re.M) == expected and
-            re.findall(r'^DISPLAY-CLEAN:.*$', text, re.M) == ['DISPLAY-CLEAN:32', 'DISPLAY-CLEAN:64'] and
-            re.findall(r'^DISPLAY-COUNTS:.*$', text, re.M) == ['DISPLAY-COUNTS:8 8 8 2 2 16 0'] and
-            not re.search('DRM_FAIL|import buf handle fail|create Fence Object failed|empty crtc state', text),
+def check_display(text, valid):
+    expected = []
+    contexts = re.findall(r'^KMS_PRIME:bits=\d+ .* ctx=(\d+)$', text, re.M)
+    require(len(contexts) == len(set(contexts)) == 2 and
+            not set(contexts).intersection(re.findall(r'^JM_PASS:.* ctx=(\d+) ', text, re.M)),
+            'missing or reused shared Mali context')
+    for bits, ctx in zip((32, 64), contexts):
+        expected += [f'KMS_PANEL:bits={bits} modes=3 planes=15 caps=0x9047',
+                     f'KMS_PRIME:bits={bits} UK=11.38 heaps=4 reexport=4 JS0=8 trigger=4 wait=4 ctx={ctx}',
+                     f'KMS_TIMELINE:bits={bits} inputs=8 presents=4 queued=1 sf=0 matrices=4 cycle=1']
+        if valid:
+            # The four second fragments become HEAD at work IDs 2, 5, 10,
+            # 13. The remaining trigger/wait soft jobs must not touch JS0.
+            expected.append(f'DISPLAY-QOS:{bits}:{ctx}:13')
+        expected.append(f'DISPLAY-CLEAN:{bits}')
+    expected.append('DISPLAY-COUNTS:8 8 8 2 2 16 16 0')
+    require([line for line in text.splitlines() if line.startswith(('KMS_', 'DISPLAY-'))] == expected and
+            not re.search('DRM_FAIL|import buf handle fail|create Fence Object failed|empty crtc state|'
+                          'lyeblob lost ID|NULL comp error|Cannot get color matrix blob', text),
             'incomplete dma-buf or sync file exchange')
 
 
@@ -333,8 +357,8 @@ echo MALI_UNBOUND
         require(text.count('Parse dt pt=(2,1,2)') == 1 and 'duplicate filename' not in text,
                 'wrong flashlight limits or duplicate registration')
     if display:
-        check_display(text)
-        print('ARM32/64: four DMA heaps, PRIME import, 16 OVL addresses, eight JS0 and eight release waits')
+        check_display(text, valid)
+        print('ARM32/64: four DMA heaps, PRIME round trips, 16 shared OVL buffers, 16 JS0 and eight release waits')
     if model:
         expect += ['MALI_ORPHAN' if baseline else 'MALI_BOUND']
         if llvm:

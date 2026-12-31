@@ -660,7 +660,7 @@ static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 			add(&draw, &layers[j], "NEXT_BUFF_IDX", req.index);
 		}
 		if (s && previous[0] >= 0)
-			jm_wait(s, previous[0], 4 * i + 3);
+			jm_wait(s, previous[0], 5 * i + 4);
 		CHECK(!commit(&draw, DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY));
 		check_signal(present.fd, 0);
 		for (int j = 0; j < 2; j++)
@@ -669,7 +669,7 @@ static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 		CHECK(!commit(&draw, DRM_MODE_ATOMIC_ALLOW_MODESET));
 		check_signal(present.fd, 1);
 		if (s && previous[0] >= 0)
-			jm_events(s->gpu, 3, 1);
+			jm_events(s->gpu, 4, 1);
 		read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);
 		CHECK(get(&display, "ACTIVE") && get(&display, "COLOR_TRANSFORM") == blob.blob_id);
 		EXPECT(0x2c, 3);
@@ -702,10 +702,10 @@ static void frame_sync(uint32_t bg, uint32_t fg, struct scanout *s)
 				add(&clear, &layers[j], "alpha", 65535);
 			}
 			if (s)
-				jm_wait(s, previous[1], 4 * i + 4);
+				jm_wait(s, previous[1], 5 * i + 5);
 			CHECK(!commit(&clear, DRM_MODE_ATOMIC_ALLOW_MODESET));
 			if (s)
-				jm_events(s->gpu, 3, 1);
+				jm_events(s->gpu, 4, 1);
 			if (i == 1)
 				check_signal(pending.fd, 1);
 			read_props(&display, crtc, DRM_MODE_OBJECT_CRTC);

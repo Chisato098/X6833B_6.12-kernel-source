@@ -18,6 +18,7 @@ struct shared_fb {
 
 struct scanout {
 	int gpu, stream;
+	uint32_t context;
 	void *tracking, *chain;
 	struct shared_fb pair[2][2];
 };
@@ -62,6 +63,7 @@ static void attach_fb(struct scanout *s, int i, const char *name)
 		.phandle = PTR(&b->dma), .type = 2, /* BASE_MEM_IMPORT_TYPE_UMM */
 	} };
 	struct drm_prime_handle prime = {};
+	struct statx original, exported;
 	union kbase_ioctl_mem_query q = {};
 	int heap = open(name, O_RDONLY | O_CLOEXEC);
 
@@ -81,6 +83,19 @@ static void attach_fb(struct scanout *s, int i, const char *name)
 	b->handle = prime.handle;
 	prime.handle = 0;
 	CHECK(!ioctl(fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) && prime.handle == b->handle);
+	/* Drop the allocator's descriptor. Subsequent GEM_SUBMIT and CPU reads
+	 * must use a re-export of this exact allocation, without copying it.
+	 */
+	prime.flags = DRM_CLOEXEC | DRM_RDWR;
+	prime.fd = -1;
+	CHECK(!ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime) && prime.fd >= 0 && prime.fd != b->dma);
+	CHECK(!statx(b->dma, "", AT_EMPTY_PATH, STATX_INO | STATX_SIZE, &original));
+	CHECK(!statx(prime.fd, "", AT_EMPTY_PATH, STATX_INO | STATX_SIZE, &exported));
+	CHECK(original.stx_ino && original.stx_ino == exported.stx_ino &&
+	      original.stx_dev_major == exported.stx_dev_major && original.stx_dev_minor == exported.stx_dev_minor &&
+	      original.stx_size == buffer.size && exported.stx_size == buffer.size);
+	CHECK(!close(b->dma));
+	b->dma = prime.fd;
 	CHECK(!create_fb_handle(b->handle, i & 1 ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_XBGR8888,
 				i & 1 ? PREMULT : 0, &b->fb) && b->fb);
 }
@@ -93,6 +108,7 @@ static void scanout_start(struct scanout *s)
 	};
 	struct kbase_ioctl_version_check uk = { .major = 11, .minor = 38 };
 	struct kbase_ioctl_set_flags flags = {};
+	struct kbase_ioctl_get_context_id id = { .id = ~0U };
 	struct kbase_ioctl_stream_create stream = { .name = "x6833b-display" };
 	union kbase_ioctl_mem_alloc alloc = { .in = { 1, 1, 0, 15 | (1 << 13) } };
 	int guard = open("/proc/device-tree/x6833b,sspm-ram", O_RDONLY);
@@ -103,6 +119,8 @@ static void scanout_start(struct scanout *s)
 	s->gpu = open("/dev/mali0", O_RDWR | O_CLOEXEC);
 	CHECK(s->gpu >= 0 && !ioctl(s->gpu, KBASE_IOCTL_VERSION_CHECK, &uk));
 	CHECK(uk.major == 11 && uk.minor == 38 && !ioctl(s->gpu, KBASE_IOCTL_SET_FLAGS, &flags));
+	CHECK(!ioctl(s->gpu, KBASE_IOCTL_GET_CONTEXT_ID, &id) && id.id != ~0U);
+	s->context = id.id;
 	s->tracking = mmap(NULL, 4096, PROT_NONE, MAP_SHARED, s->gpu, 3 * 4096);
 	CHECK(s->tracking != MAP_FAILED && !ioctl(s->gpu, KBASE_IOCTL_MEM_ALLOC, &alloc));
 	s->chain = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, s->gpu, alloc.out.gpu_va);
@@ -134,17 +152,22 @@ static void jm_render(struct scanout *s, struct shared_fb *pair, int frame)
 {
 	uint64_t ext[] = { PTR(pair[0].gpu_va) | 1, PTR(pair[1].gpu_va) | 1 };
 	struct jm_fence out = { .fd = -1, .stream = s->stream };
+	/* The JM completion handler publishes the new HEAD, if any, to GPU
+	 * BM. Queue both layers before the trigger so JS0 advances in place.
+	 */
 	struct jm_job jobs[] = {
-		{ .seq = 4 * frame + 1, .a = { .jc = PTR(s->chain), .id = 1, .extres = PTR(ext),
-			.count = 2, .request = 1 | (1 << 8) } }, /* fragment, external resources */
-		{ .seq = 4 * frame + 2, .a = { .jc = PTR(&out), .id = 2, .dep = { 1, 1 },
+		{ .seq = 5 * frame + 1, .a = { .jc = PTR(s->chain), .id = 1, .extres = PTR(&ext[0]),
+			.count = 1, .request = 1 | (1 << 8) } }, /* fragment, external resource */
+		{ .seq = 5 * frame + 2, .a = { .jc = PTR(s->chain) + 64, .id = 2, .dep = { 1, 1 },
+			.extres = PTR(&ext[1]), .count = 1, .request = 1 | (1 << 8) } },
+		{ .seq = 5 * frame + 3, .a = { .jc = PTR(&out), .id = 3, .dep = { 2, 1 },
 			.request = 0x202 } }, /* soft fence trigger */
 	};
-	struct kbase_ioctl_job_submit submit = { .addr = PTR(jobs), .nr_atoms = 2, .stride = sizeof(*jobs) };
+	struct kbase_ioctl_job_submit submit = { .addr = PTR(jobs), .nr_atoms = ARRAY_SIZE(jobs), .stride = sizeof(*jobs) };
 	struct sync_file_info info = {};
 
 	CHECK(!ioctl(s->gpu, KBASE_IOCTL_JOB_SUBMIT, &submit) && out.fd >= 0);
-	jm_events(s->gpu, 1, 2);
+	jm_events(s->gpu, 1, ARRAY_SIZE(jobs));
 	CHECK(!ioctl(out.fd, SYNC_IOC_FILE_INFO, &info) && info.status == 1 && info.num_fences == 1);
 	check_signal(out.fd, 1);
 }
@@ -156,7 +179,7 @@ static void jm_wait(struct scanout *s, int fence, int seq)
 {
 	struct kbase_ioctl_fence_validate valid = { .fd = fence };
 	struct jm_fence in = { .fd = fence, .stream = -1 };
-	struct jm_job job = { .seq = seq, .a = { .id = 3, .jc = PTR(&in), .request = 0x203 } };
+	struct jm_job job = { .seq = seq, .a = { .id = 4, .jc = PTR(&in), .request = 0x203 } };
 	struct kbase_ioctl_job_submit sub = { .addr = PTR(&job), .nr_atoms = 1, .stride = sizeof(job) };
 	struct pollfd p = { .fd = s->gpu, .events = POLLIN };
 
@@ -179,7 +202,8 @@ static void scanout_stop(struct scanout *s)
 	}
 	CHECK(!munmap(s->chain, 4096) && !munmap(s->tracking, 4096));
 	CHECK(!close(s->stream) && !close(s->gpu));
-	printf("KMS_PRIME:bits=%d UK=11.38 heaps=4 JS0=4 trigger=4 wait=4\n", BITS);
+	printf("KMS_PRIME:bits=%d UK=11.38 heaps=4 reexport=4 JS0=8 trigger=4 wait=4 ctx=%u\n",
+	       BITS, s->context);
 }
 
 #endif

@@ -2,6 +2,8 @@
 /* QEMU only. Kbuild includes the board CRTC before this file. */
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_simple_kms_helper.h>
+#include <linux/dma-buf.h>
+#include <linux/dma-resv.h>
 #include "mtk_drm_fb.h"
 #include "mtk_drm_gem.h"
 #include "kms_replay.h"
@@ -10,7 +12,7 @@ static struct mtk_drm_plane planes[OVL_LAYER_NR];
 static struct mtk_dsi output;
 static unsigned int frames, released, errors;
 static unsigned int presented, matrices, blanks, resumes;
-static unsigned int imported;
+static unsigned int imported, shared;
 
 static void free_buffer(struct drm_gem_object *obj)
 {
@@ -104,6 +106,40 @@ static void replay_begin(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
 	mutex_unlock(&priv->lyeblob_list_mutex);
 }
 
+/* Match the live HWC submission to the framebuffer. The independent KMS
+ * guest uses its own dumb objects and never reaches this check. The other
+ * guest must have exactly one Mali and one display attachment per buffer.
+ */
+static bool replay_shared(struct drm_plane_state *state, unsigned int session, unsigned int layer,
+			  struct drm_gem_object *obj)
+{
+	struct dma_buf *dma = obj->import_attach->dmabuf;
+	struct dma_buf_attachment *a;
+	struct mtk_fence_info *info = mtk_fence_get_layer_info(session, layer);
+	struct mtk_fence_buf_info *buf;
+	unsigned int idx = to_mtk_plane_state(state)->pending.prop_val[PLANE_PROP_NEXT_BUFF_IDX];
+	unsigned int count = 0, gpu = 0, ovl = 0, fences = 0;
+
+	if (!info || !info->inited || !idx || !dma || obj->resv != dma->resv ||
+	    obj->size != dma->size || !dma_resv_trylock(dma->resv))
+		return false;
+	list_for_each_entry(a, &dma->attachments, node) {
+		count++;
+		if (a == obj->import_attach && a->dev == obj->dev->dev)
+			ovl++;
+		else if (!strcmp(dev_name(a->dev), "70180000.mali") && a->dev->driver &&
+			 !strcmp(a->dev->driver->name, "mali"))
+			gpu++;
+	}
+	dma_resv_unlock(dma->resv);
+	mutex_lock(&info->sync_lock);
+	list_for_each_entry(buf, &info->buf_list, list)
+		if (buf->idx == idx && buf->layer_id == layer && buf->buf_hnd == dma)
+			fences++;
+	mutex_unlock(&info->sync_lock);
+	return count == 2 && gpu == 1 && ovl == 1 && fences == 1;
+}
+
 /* The IRQ and physical encoder are absent on virt. Consume the actual
  * pending indices and subtractors from the RAM packet after plane updates.
  * The primary session exists only in the timeline client.
@@ -132,6 +168,10 @@ static void replay_flush(struct drm_crtc *crtc, struct drm_atomic_state *atomic)
 		if (replay_read_ovl(crtc->dev, &addr, NULL) || !addr ||
 		    mtk_fb_get_dma(fb) != addr || mtk_drm_fb_is_secure(fb) ||
 		    obj->size != mtk_fb_get_size(fb) || !to_mtk_gem_obj(obj)->sg)
+			errors++;
+		if (replay_shared(planes[i].base.state, session, i, obj))
+			shared++;
+		else
 			errors++;
 		imported++;
 	}
@@ -183,8 +223,8 @@ static void replay_enable(struct drm_crtc *crtc, struct drm_atomic_state *atomic
  */
 static int replay_counts(char *buf, const struct kernel_param *param)
 {
-	return sysfs_emit(buf, "%u %u %u %u %u %u %u\n", frames, presented,
-			  matrices, blanks, resumes, imported, errors);
+	return sysfs_emit(buf, "%u %u %u %u %u %u %u %u\n", frames, presented,
+			  matrices, blanks, resumes, imported, shared, errors);
 }
 
 static const struct kernel_param_ops counts_ops = { .get = replay_counts };
