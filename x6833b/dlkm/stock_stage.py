@@ -13,7 +13,7 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 from baseline import checked
 from build import BOARD_PROVIDERS, HERE, LOCAL_INPUTS, board_sources, digest, image_btf
-from display_image import TARGETS, TEST13, TEST14, identity
+from display_image import RELEASES, TEST13, identity
 import gpu_lab
 from pair import CERT_SHA, IMAGE_SHA, SYM_SHA, recovery_files, require, sha
 import ports
@@ -158,10 +158,11 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
             'incorrect kernel bundle')
     btf = sha(image_btf(image))
     vendor = vendor_boot.read_bytes()
-    require(sha(vendor) in (TEST13, TEST14), 'expected TEST13 or TEST14')
-    require(sha(vendor) != TEST14 or gpu is not None, 'TEST14 needs both production GPU builds')
+    targets = RELEASES.get(sha(vendor))
+    require(targets, 'unexpected vendor_boot release')
+    require(sha(vendor) == TEST13 or gpu is not None, 'need both production GPU builds')
     files, platform = recovery_files(vendor)
-    require(platform == base['platform'] and TARGETS.keys() <= set(base['vendor_boot']) and
+    require(platform == base['platform'] and targets.keys() <= set(base['vendor_boot']) and
             files['modules.load'] == files['modules.load.recovery'] and
             files['modules.load'].decode().splitlines() == base['vendor_boot'] and
             files['modules.builtin'] == (bundle / 'modules.builtin').read_bytes(), 'changed early providers')
@@ -179,7 +180,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
         early.mkdir(parents=True)
         late.mkdir(parents=True)
         for n in base['vendor_boot']:
-            expect = TARGETS.get(n, base['sha256']['vendor_boot/lib/modules/' + n])
+            expect = targets.get(n, base['sha256']['vendor_boot/lib/modules/' + n])
             require(sha(files[n]) == expect, 'wrong early provider: ' + n)
             (early / n).write_bytes(files[n])
         for group in GROUPS[1:]:
@@ -219,7 +220,7 @@ def build(baseline, vendor_boot, bundle, board, perf, gc, output, strip, gpu=Non
         for path in late.iterdir():
             path.chmod(0o644)
         result.update(release=base['release'], vendor_boot_sha256=sha(vendor), platform=platform,
-                      display={n: identity(files[n]) for n in TARGETS},
+                      display={n: identity(files[n]) for n in targets},
                       symbol_versions=count, early_dependencies=external, unrepresentable_aliases=skipped,
                       declared_firmware={m.path.name: m.firmware for m in selected if m.firmware},
                       stock=inventory, stock_aliases=aliases, split_btf={n: v[1] for n, v in new.items()},

@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 import backlight_guest as pwm
 from build import digest, module_versions
 import board_dt
-from display_image import MERGED, TARGETS, TEST13, TEST14, identity
+from display_image import MERGED, RELEASES, TARGETS, TEST13, identity
 import fox_report
 import guest
 from package import expected_dependencies
@@ -231,13 +231,14 @@ def execute(boot, test9, vendor_boot, pair, stage, wrapped, bundle, fixture, bus
     first = digest(vendor_boot)
     require(len(source) == 174 and image.stat().st_size == CAPACITY and report['sha256'] == digest(image)
             and digest(pair / 'Image') == IMAGE_SHA and first == manifest['vendor_boot_sha256']
-            and digest(merged) == {TEST13: MERGED, TEST14: board_dt.MERGED}.get(first), 'wrong guest inputs')
-    if first == TEST14:
+            and first in RELEASES and digest(merged) == (MERGED if first == TEST13 else board_dt.MERGED),
+            'wrong guest inputs')
+    if first != TEST13:
         require(report['sha256'] == fox_report.DLKM and split_count(manifest) == 39 and
-                manifest['symbol_versions'] == 20211, 'incomplete TEST14 pair')
+                manifest['symbol_versions'] == 20211, 'incomplete GPU pair')
     records = REPACK['unpack'](vendor_boot.read_bytes())[0]
     display = {n: identity(records['lib/modules/' + n][1]) for n in TARGETS}
-    require({n: v['sha256'] for n, v in display.items()} == TARGETS and display == manifest['display'] and
+    require({n: v['sha256'] for n, v in display.items()} == RELEASES[first] and display == manifest['display'] and
             records['lib/modules/modules.load'][1].decode().splitlines() == manifest['vendor_boot'],
             'first stage mismatch')
     indexes = sha(expected_dependencies(stage / DLKM['PREFIX']))

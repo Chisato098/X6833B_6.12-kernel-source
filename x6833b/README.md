@@ -1,5 +1,10 @@
 # Infinix X6833B Linux 6.12 development port
 
+See [the TEST15 display trial](dlkm/README.md#test15-display-trial) for the
+paired raw images, SHA-256 values, OrangeFox diagnostics and rollback. The
+last confirmed animation was on TEST10. A usable Android screen still needs
+confirmation on a phone.
+
 This branch starts at `RapStuff/android_kernel_tecno_mt6789@53dbd6ba4b2c635a96ecb40e736e121e31a0d14b` (Linux 6.12.121). The X6833B device data was read from slot `_a` on V908, Android 14, MT6789. Raw images, the running device tree, and vendor binaries remain outside this repository.
 
 | KJ7 reference | X6833B adaptation |

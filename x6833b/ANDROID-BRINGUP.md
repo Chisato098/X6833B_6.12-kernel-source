@@ -8,18 +8,36 @@ matching Image, module certificate, configuration and providers together.
 Kleaf KMI checks, module signature protection, OEM authentication, ROM identity
 checks and storage verification stay enabled.
 
-**Android has not been booted on the physical phone.** Successful registration
-on QEMU does not establish working MT6789 peripherals or compatibility with
-the installed HiOS HALs. In particular, Mali r54p1 versus stock r32p1,
-Trustonic/KeyMint/Gatekeeper, SCP/ADSP firmware, camera sensors and charging
-still require device-specific validation. Do not flash these offline outputs.
+**Device evidence:** the TEST10/TEST2 pair displayed the Android boot
+animation, followed by a black screen. The animation disappeared on TEST14.
+The latest normal Android console excerpt spans seconds 36–55. It shows
+`system_server`, a CRTC0 suspend/resume, 1080 × 2460 at 120 Hz and brightness
+changes. It also records four decoder capability timeouts with service
+restarts. The excerpt lacks early initialization and build IDs. It cannot
+establish which image was running or why the screen was black.
+
+[TEST15](dlkm/README.md#test15-display-trial) isolates the DRM changes from
+codec work. QEMU exercises module loading, shared buffers and display state
+transitions. The real panel, Mali rendering, HiOS lock screen, Trustonic,
+SCP/ADSP firmware and camera still require device validation. Keep the offline
+build products separate from the paired raw trial images.
 
 OrangeFox E2 is a separate known-working baseline. Its input `boot.img` and
 recovery fragment are not changed by the Android staging or filesystem tools.
 The E2 image SHA-256 remains
 `8cdfc76453fa739d43d8a6b52b13aea7acb58d313941f46f8ad89f73ae5adeaf`.
 
-## Inventory, providers and load stages
+## Current inventory
+
+`dlkm/stock_stage.py` checks all 202 stock requests against the 6.12
+providers. Of these, 38 resolve in `vendor_boot`, 138 in the automatic late
+list, 10 via distinct init requests and 14 via optional modules. `lzo` and
+`lzo-rle` are built in. Eight helpers bring the automatic late list to 146.
+There are 186 early and 170 late modules. Two init repeats are checked
+separately. Provider selection and loading do not prove identical OEM
+behaviour on the phone. The older inventories below refer to earlier builds.
+
+## Earlier inventory, providers and load stages
 
 `stock/vendor_dlkm.load` has 178 entries. Twelve vendor `.rc` insmod requests,
 including two repeats from the main list, and 14 optional modules account for

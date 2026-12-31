@@ -1,4 +1,66 @@
-# X6833B 6.12: TEST11 display trial with vendor_dlkm TEST2
+# X6833B Linux 6.12 vendor modules
+
+## TEST15 display trial
+
+Use only on the matching X6833B ROM, with an unlocked bootloader, confirmed
+slot `_a`, and a working recovery and rollback path. Keep `boot.img` and
+the current slot. The new file is the first row. Leave `vendor_dlkm_a`
+alone if it already matches the second row. Do not wipe data, resize logical
+partitions or change vbmeta. The AVB `NONE` footers provide local integrity
+checks; a locked device needs authorization by its parent vbmeta.
+
+| Partition | Raw image | SHA-256 |
+| --- | --- | --- |
+| `vendor_boot_a` | [TEST15](https://gofile.io/d/BBwJIjrz), 67,108,864 bytes | `9f3867ff127d5f1a1418fb415c42d56ccadbe71b0346937d835e448392e487a8` |
+| `vendor_dlkm_a` | [TEST14](https://gofile.io/d/SgMQPjIJ), 37,847,040 bytes | `ebdbb08d5361d8a0550957ae35ff82f52b36f1c3b71f26333a6ecd959c1d616e` |
+| `boot_a` | keep existing kernel | `6dd012c5bab2d720396d93278cb63ffef2a9d050fe3e0b297245ba23ba66065b` |
+
+The two independent builds are byte-identical. Relative to TEST14 the
+recovery archive changes only `lib/modules/mediatek-drm.ko`, `e3-stage.sha256`
+and `cek11`. The device tree, panel, PWM, LED, SSPM, Mali and EROFS image are
+unchanged. The DRM build ID is `729ee261a9bc364dd8ec647ff666bc4e0f076743`.
+The module restores `SKIP_CONFIG`, retains the color transform blob through
+the atomic state lifetime and preserves the single linear CCORR configuration
+when HiOS supplies a non-linear matrix. The codec trials are separate.
+
+The V753 Android `libdrm.so` client found all 23 expected CRTC properties
+in QEMU, compared to 22 on TEST14. It also exercised three modes, 15 planes,
+the dim layer, blank and resume. Both OrangeFox runs checked 215 checksums,
+186 early modules, live DRM/BTF, eight PWM states and read-only mapping
+checks. These tests cannot confirm physical scanout or the lock screen.
+
+If Android goes dark, try one sleep/wake cycle. On the **first** return to
+OrangeFox open Terminal and run `sh /cek11` before rebooting again. A photo
+of the report is enough. It counts sampled OVL configurations, RDMA0 EOF
+progress, boot animation events and VCU timeouts without reading pixels or
+uploading data. An absent event may have rolled out of pstore. No ADB is
+needed. The last pair that showed an animation was [TEST10 vendor_boot](https://gofile.io/d/p6uqmG7G)
+with [TEST2 vendor_dlkm](https://gofile.io/d/8NfbkAXk); the display still
+went black afterwards. Their hashes are in the historical table below.
+
+### Reproducing the display pair
+
+Use the pinned TEST11 base, stock overlay, paired BSP and tools described
+below. Supply the production outputs for DRM, LED, board, performance,
+storage, SSPM and Mali. Use new output directories for each build.
+
+```sh
+python3 "$D/display_image.py" "$TEST11" "$BUNDLE" "$DRM" "$LED" "$STOCK_DTBO_0" \
+    "$LLVM/bin/llvm-strip" "$TOOLS/bin/avbtool" "$OUT/fox" --orangefox
+python3 "$D/stock_stage.py" "$TEST2_STAGE" "$OUT/fox/vendor_boot.img" "$BUNDLE" \
+    "$BOARD" "$PERF" "$GC" "$OUT/stage" --strip "$LLVM/bin/llvm-strip" --gpu "$SSPM" "$MALI"
+python3 "$D/erofs.py" "$OUT/stage" "$OUT/stage.erofs" "$TOOLS/bin" "$P/Image" "$P/virt/lab.dtb" "$BUSYBOX"
+python3 "$D/wrap.py" "$OUT/stage.erofs" "$TOOLS" "$OUT/wrapped"
+```
+
+`stages.json` SHA-256: `8881cc754a036cb40aa1eb7e51d64bf7ac04a77f66eaba874f9a0fab829ee512`.
+The late image has 170 modules and four metadata files. The paired inventory
+covers 202 requests, 46 aliases and 20,211 symbol versions. Both `toolbox`
+and `toolbox_ramdisk` loaded all 356 modules in the expected order, with
+356 matching build IDs and 39 matching live split BTF records. See the
+[current inventory](../ANDROID-BRINGUP.md#current-inventory) for the split.
+
+## Historical TEST11 display trial with vendor_dlkm TEST2
 
 Target: `6.12.121-android16-7-4k-x6833b-bsp`, build ID
 `79ccd7a1bd7024a859a16a5a68693f6c9b298723`, slot `_a` only. TEST11 is an
@@ -177,7 +239,7 @@ bad IDs, zero padding, reply copyback and shutdown. QEMU lacks the MediaTek
 IOMMU. The guest driver and test peer are excluded from the board package.
 The full-load test uses the board driver without emulating a hardware codec.
 
-## What goes into the test
+## Historical TEST2 inventory
 
 `pair.py` checks both images, the 10,531 kernel exports against the BSP symbol
 versions and namespaces, BTF, configuration and the original signed `zram.ko`.
