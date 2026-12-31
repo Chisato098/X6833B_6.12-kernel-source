@@ -25,6 +25,9 @@
 #include "mtk_drm_trace.h"
 #include "mtk_disp_pq_helper.h"
 #include "mtk_debug.h"
+#ifdef X6833B_DRM_LEGACY
+#include "x6833b_drm.h"
+#endif
 
 #include <linux/workqueue.h>
 #include <linux/delay.h>
@@ -98,10 +101,18 @@ static int disp_gamma_create_gce_pkt(struct mtk_ddp_comp *comp, struct cmdq_pkt 
 	if (*pkt)
 		return 0;
 
-	if (mtk_crtc->gce_obj.client[CLIENT_PQ])
+	if (!IS_ERR_OR_NULL(mtk_crtc->gce_obj.client[CLIENT_PQ]))
 		*pkt = cmdq_pkt_create(mtk_crtc->gce_obj.client[CLIENT_PQ]);
-	else
+	else if (!IS_ERR_OR_NULL(mtk_crtc->gce_obj.client[CLIENT_CFG]))
 		*pkt = cmdq_pkt_create(mtk_crtc->gce_obj.client[CLIENT_CFG]);
+	else
+		return -ENODEV;
+	if (IS_ERR_OR_NULL(*pkt)) {
+		int ret = *pkt ? PTR_ERR(*pkt) : -ENOMEM;
+
+		*pkt = NULL;
+		return ret;
+	}
 
 	return 0;
 }
@@ -198,118 +209,276 @@ static void disp_gamma_bypass(struct mtk_ddp_comp *comp, int bypass,
 	mutex_unlock(&primary_data->data_lock);
 }
 
-static int disp_gamma_write_sram(struct mtk_ddp_comp *comp,
-	int lock, enum GAMMA_CMDQ_TYPE cmd_type)
+static int disp_gamma_word(struct cmdq_pkt *pkt, struct cmdq_reuse *word, bool reuse,
+			   dma_addr_t addr, u32 value, u32 mask)
 {
-	int i, j, block_num, offset = 0;
-	int ret = 0;
-	unsigned int write_value = 0;
-	unsigned int config_value = 0;
+	if (!reuse)
+		return cmdq_pkt_write_value_addr_reuse(pkt, addr, value, mask, word);
+	word->val = value;
+	cmdq_pkt_reuse_value(pkt, word);
+	return 0;
+}
+
+/* Both the normal upload and resume packets use the same bank layout.
+ * Compute any MT6789 software gains from the original 12-bit table once.
+ */
+static int disp_gamma_build_sram(struct mtk_ddp_comp *comp, enum GAMMA_CMDQ_TYPE cmd_type,
+				 const struct DISP_GAMMA_12BIT_LUT_T *lut, const u32 *gain)
+{
 	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
-	struct mtk_disp_gamma_primary *primary_data = gamma->primary_data;
-	struct DISP_GAMMA_12BIT_LUT_T *gamma_12b_lut = &primary_data->gamma_12b_lut;
-	struct cmdq_pkt *handle = NULL;
-	struct cmdq_reuse *reuse_lut;
+	struct mtk_disp_gamma_primary *p = gamma->primary_data;
+	struct cmdq_reuse *words = gamma->reuse_gamma_lut[cmd_type];
+	struct cmdq_pkt **pkt = &p->sram_pkt[cmd_type];
+	bool reuse = gamma->pkt_reused[cmd_type];
+	unsigned int i, j, blocks, offset = 0;
+	u32 value;
+	int ret;
 
-	if (!gamma_12b_lut) {
-		PQ_ERR("%s: gamma_12b_lut null\n", __func__);
+	lockdep_assert_held(&p->data_lock);
+	if (!lut || lut->hw_id == DISP_GAMMA_TOTAL)
 		return -EFAULT;
-	}
-
-	if (lock)
-		mutex_lock(&gamma->primary_data->data_lock);
-
-	if (gamma_12b_lut->hw_id == DISP_GAMMA_TOTAL) {
-		PQ_ERR("%s: table not initialized\n", __func__);
-		ret = -EFAULT;
-		goto gamma_write_lut_unlock;
-	}
-
-	if (gamma->primary_data->data_mode == HW_12BIT_MODE_IN_10BIT) {
-		block_num = DISP_GAMMA_12BIT_LUT_SIZE / DISP_GAMMA_BLOCK_SIZE;
-	} else if (gamma->primary_data->data_mode == HW_12BIT_MODE_IN_8BIT) {
-		block_num = DISP_GAMMA_LUT_SIZE / DISP_GAMMA_BLOCK_SIZE;
-	} else {
-		PQ_ERR("%s: g_gamma_data_mode is error\n", __func__);
-		ret = -EFAULT;
-		goto gamma_write_lut_unlock;
-	}
-
-	reuse_lut = gamma->reuse_gamma_lut[cmd_type];
-	handle = primary_data->sram_pkt[cmd_type];
-
-	if (handle == NULL) {
-		ret = -EFAULT;
-		PQ_ERR("%s: handle null\n", __func__);
-		goto gamma_write_lut_unlock;
-	}
-	handle->no_pool = true;
-
-	if (gamma->primary_data->table_out_sel == 1)
-		gamma->primary_data->table_config_sel = 0;
+	if (p->data_mode == HW_12BIT_MODE_IN_10BIT)
+		blocks = DISP_GAMMA_12BIT_LUT_SIZE / DISP_GAMMA_BLOCK_SIZE;
+	else if (p->data_mode == HW_12BIT_MODE_IN_8BIT)
+		blocks = DISP_GAMMA_LUT_SIZE / DISP_GAMMA_BLOCK_SIZE;
 	else
-		gamma->primary_data->table_config_sel = 1;
+		return -EINVAL;
+	ret = disp_gamma_create_gce_pkt(comp, pkt);
+	if (ret)
+		return ret;
+	(*pkt)->no_pool = true;
+	p->table_config_sel = !p->table_out_sel;
+	value = (p->table_config_sel << 1) | p->table_out_sel;
+	ret = disp_gamma_word(*pkt, &words[offset++], reuse,
+			      comp->regs_pa + DISP_GAMMA_SHADOW_SRAM, value, 3);
+	for (i = 0; !ret && i < blocks; i++) {
+		value = i | (p->data_mode - 1) << 2;
+		ret = disp_gamma_word(*pkt, &words[offset++], reuse,
+				      comp->regs_pa + DISP_GAMMA_BANK, value, 7);
+		for (j = 0; !ret && j < DISP_GAMMA_BLOCK_SIZE; j++) {
+			u32 index = i * DISP_GAMMA_BLOCK_SIZE + j;
+			u32 rg = lut->lut_0[index], b = lut->lut_1[index];
+			dma_addr_t base = comp->regs_pa + j * 4;
 
-	if ((int)(gamma_12b_lut->lut_0[0] & 0x3FF) -
-		(int)(gamma_12b_lut->lut_0[510] & 0x3FF) > 0) {
-		config_value = 0x4;
-		DDPINFO("decreasing LUT\n");
-	} else {
-		config_value = 0;
-		DDPINFO("Incremental LUT\n");
-	}
+			if (gain) {
+				u32 red = ((rg & 0xfff) * gain[gain_r] + 4096) >> 13;
+				u32 green = (((rg >> 12) & 0xfff) * gain[gain_g] + 4096) >> 13;
 
-	write_value = (gamma->primary_data->table_config_sel << 1) |
-			gamma->primary_data->table_out_sel;
-
-	if (!gamma->pkt_reused[cmd_type]) {
-		cmdq_pkt_write_value_addr_reuse(handle, comp->regs_pa + DISP_GAMMA_SHADOW_SRAM,
-				write_value, 0x3, &reuse_lut[offset++]);
-		for (i = 0; i < block_num; i++) {
-			write_value = i | (gamma->primary_data->data_mode - 1) << 2;
-			cmdq_pkt_write_value_addr_reuse(handle, comp->regs_pa + DISP_GAMMA_BANK,
-					write_value, 0x7, &reuse_lut[offset++]);
-			for (j = 0; j < DISP_GAMMA_BLOCK_SIZE; j++) {
-				write_value = gamma_12b_lut->lut_0[i * DISP_GAMMA_BLOCK_SIZE + j];
-				cmdq_pkt_write_value_addr_reuse(handle, comp->regs_pa + DISP_GAMMA_LUT_0 + j * 4,
-					write_value, ~0, &reuse_lut[offset++]);
-				write_value = gamma_12b_lut->lut_1[i * DISP_GAMMA_BLOCK_SIZE + j];
-				cmdq_pkt_write_value_addr_reuse(handle, comp->regs_pa + DISP_GAMMA_LUT_1 + j * 4,
-					write_value, ~0, &reuse_lut[offset++]);
+				rg = red | (green << 12);
+				b = ((b & 0xfff) * gain[gain_b] + 4096) >> 13;
 			}
+			ret = disp_gamma_word(*pkt, &words[offset++], reuse,
+					      base + DISP_GAMMA_LUT_0, rg, ~0);
+			if (!ret)
+				ret = disp_gamma_word(*pkt, &words[offset++], reuse,
+						      base + DISP_GAMMA_LUT_1, b, ~0);
 		}
-		cmdq_pkt_write_value_addr_reuse(handle, comp->regs_pa + DISP_GAMMA_CFG,
-				config_value, GAMMA_LUT_TYPE, &reuse_lut[offset++]);
-		gamma->pkt_reused[cmd_type] = true;
-	} else {
-		reuse_lut[offset].val = write_value;
-		cmdq_pkt_reuse_value(handle, &reuse_lut[offset++]);
-		for (i = 0; i < block_num; i++) {
-			reuse_lut[offset].val = i | (gamma->primary_data->data_mode - 1) << 2;
-			cmdq_pkt_reuse_value(handle, &reuse_lut[offset++]);
-			for (j = 0; j < DISP_GAMMA_BLOCK_SIZE; j++) {
-				reuse_lut[offset].val = gamma_12b_lut->lut_0[i * DISP_GAMMA_BLOCK_SIZE + j];
-				cmdq_pkt_reuse_value(handle, &reuse_lut[offset++]);
-
-				reuse_lut[offset].val = gamma_12b_lut->lut_1[i * DISP_GAMMA_BLOCK_SIZE + j];
-				cmdq_pkt_reuse_value(handle, &reuse_lut[offset++]);
-			}
-		}
-		reuse_lut[offset].val = config_value;
-		cmdq_pkt_reuse_value(handle, &reuse_lut[offset++]);
 	}
+	value = (lut->lut_0[0] & 0x3ff) > (lut->lut_0[510] & 0x3ff) ? GAMMA_LUT_TYPE : 0;
+	if (!ret)
+		ret = disp_gamma_word(*pkt, &words[offset], reuse,
+				      comp->regs_pa + DISP_GAMMA_CFG, value, GAMMA_LUT_TYPE);
+	if (ret) {
+		/* A partial packet has no complete set of reusable instructions. */
+		cmdq_pkt_destroy(*pkt);
+		*pkt = NULL;
+		gamma->pkt_reused[cmd_type] = false;
+		if (comp->mtk_crtc->is_dual_pipe && gamma->companion)
+			comp_to_gamma(gamma->companion)->pkt_reused[cmd_type] = false;
+		return ret;
+	}
+	gamma->pkt_reused[cmd_type] = true;
+	return 0;
+}
 
-gamma_write_lut_unlock:
-	if (lock)
-		mutex_unlock(&gamma->primary_data->data_lock);
+static int disp_gamma_write_sram(struct mtk_ddp_comp *comp, enum GAMMA_CMDQ_TYPE cmd_type)
+{
+	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
+	int ret;
 
-	if (cmd_type == GAMMA_USERSPACE)
-		gamma->lut_updated = true;
-	if (cmd_type == GAMMA_RESUME)
-		gamma->lut_updated = false;
-
+	ret = disp_gamma_build_sram(comp, cmd_type, &gamma->primary_data->gamma_12b_lut, NULL);
+	if (!ret)
+		gamma->lut_updated = cmd_type == GAMMA_USERSPACE;
 	return ret;
 }
+
+#ifdef X6833B_DRM_LEGACY
+/* X6833B has one explicit-flip GAMMA0 and no hardware RGB multipliers. */
+static bool x6833b_manual_gamma(struct mtk_ddp_comp *comp)
+{
+	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
+
+	return comp->id == DDP_COMPONENT_GAMMA0 && !comp->mtk_crtc->is_dual_pipe &&
+		!gamma->auto_flip && gamma->data && !gamma->data->support_gamma_gain &&
+		gamma->primary_data && gamma->primary_data->data_mode == HW_12BIT_MODE_IN_10BIT;
+}
+
+static const u32 *x6833b_frame_gain(struct mtk_ddp_comp *comp,
+				    const struct mtk_drm_pq_param *request)
+{
+	const struct DISP_AAL_PARAM *param = request->data;
+	struct pq_common_data *pq = comp->mtk_crtc->pq_data;
+	const u32 *gain;
+
+	if ((request->cmd & 0xffff) != PQ_AAL_SET_PARAM ||
+	    pq->new_persist_property[DISP_PQ_CCORR_SILKY_BRIGHTNESS] ||
+	    !pq->new_persist_property[DISP_PQ_GAMMA_SILKY_BRIGHTNESS])
+		return NULL;
+	gain = param->silky_bright_gain;
+	/* Zero-filled optional fields from older services must not turn a
+	 * complete curve black. Unity restores the original unscaled LUT.
+	 */
+	if (!(gain[0] | gain[1] | gain[2]) ||
+	    (gain[0] == 8192 && gain[1] == 8192 && gain[2] == 8192) ||
+	    gain[0] > 8192 || gain[1] > 8192 || gain[2] > 8192)
+		return NULL;
+	return gain;
+}
+
+struct mtk_ddp_comp *x6833b_gamma_target(struct mtk_drm_crtc *crtc,
+					const struct mtk_drm_pq_param *request)
+{
+	u32 cmd = request->cmd & 0xffff;
+	struct mtk_ddp_comp *comp;
+	struct mtk_disp_gamma_primary *p;
+	const u32 *gain;
+
+	if (cmd != PQ_GAMMA_SET_12BIT_GAMMALUT && cmd != PQ_AAL_SET_PARAM)
+		return NULL;
+	comp = mtk_ddp_comp_sel_in_cur_crtc_path(crtc, MTK_DISP_GAMMA, 0);
+	if (IS_ERR_OR_NULL(comp) || !x6833b_manual_gamma(comp))
+		return NULL;
+	if (cmd == PQ_GAMMA_SET_12BIT_GAMMALUT)
+		return comp;
+	p = comp_to_gamma(comp)->primary_data;
+	gain = x6833b_frame_gain(comp, request);
+	guard(mutex)(&p->data_lock);
+	if (p->gamma_12b_lut.hw_id != DISP_GAMMA0 || !atomic_read(&p->gamma_sram_hw_init))
+		return NULL;
+	if (!!gain != !!p->sb_param.gain_range ||
+	    (gain && memcmp(p->sb_param.gain, gain, sizeof(p->sb_param.gain))))
+		return comp;
+	return NULL;
+}
+
+/* Write the inactive bank first. The display packet must not select it until
+ * all 2048 LUT words have reached SRAM. On failure the old curve remains
+ * the sole source for resume and the next upload targets the same bank.
+ */
+static int x6833b_gamma_upload(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt,
+			      enum GAMMA_CMDQ_TYPE type, const struct DISP_GAMMA_12BIT_LUT_T *lut,
+			      const u32 *gain, u32 relay)
+{
+	struct mtk_disp_gamma_primary *p = comp_to_gamma(comp)->primary_data;
+	struct cmdq_pkt *sram;
+	int ret;
+
+	ret = disp_gamma_build_sram(comp, type, lut, gain);
+	if (ret)
+		return ret;
+	sram = p->sram_pkt[type];
+	if (cmdq_pkt_refinalize(sram) < 0 || cmdq_pkt_flush(sram) < 0)
+		return -EIO;
+	ret = cmdq_pkt_write(pkt, comp->cmdq_base, comp->regs_pa + DISP_GAMMA_SHADOW_SRAM,
+			     p->table_config_sel ? 3 : 0, 3);
+	if (ret)
+		return ret;
+	return cmdq_pkt_write(pkt, comp->cmdq_base, comp->regs_pa + DISP_GAMMA_CFG,
+			      GAMMA_LUT_EN | (relay ? GAMMA_RELAY_MODE : 0),
+			      GAMMA_LUT_EN | GAMMA_RELAY_MODE);
+}
+
+int x6833b_gamma_commit(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt,
+			const struct mtk_drm_pq_param *request)
+{
+	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
+	struct mtk_disp_gamma_primary *p = gamma->primary_data;
+	const struct DISP_GAMMA_12BIT_LUT_T *lut = &p->gamma_12b_lut;
+	const u32 *gain = x6833b_frame_gain(comp, request);
+	bool direct = (request->cmd & 0xffff) == PQ_GAMMA_SET_12BIT_GAMMALUT;
+	u32 relay;
+	int ret;
+
+	lockdep_assert_held(&comp->mtk_crtc->lock);
+	if (direct)
+		lut = request->data;
+	if (disp_gamma_acquire_clock(comp))
+		return -EAGAIN;
+	ret = mtk_vidle_pq_power_get(__func__);
+	if (ret) {
+		disp_gamma_release_clock(comp);
+		return -EAGAIN;
+	}
+	mutex_lock(&p->data_lock);
+	relay = p->relay_state & ~BIT(PQ_FEATURE_DEFAULT);
+	if (lut->hw_id != DISP_GAMMA0 || (!direct && !atomic_read(&p->gamma_sram_hw_init))) {
+		ret = direct ? -EINVAL : -EAGAIN;
+		goto out;
+	}
+	ret = x6833b_gamma_upload(comp, pkt, GAMMA_USERSPACE, lut, gain, relay);
+	if (ret)
+		goto out;
+	mtk_vidle_user_power_release_by_gce(DISP_VIDLE_USER_DISP_CMDQ, pkt);
+	mtk_vblank_config_rec_end_cal(comp->mtk_crtc, pkt, PQ_HELPER_CONFIG);
+	/* MT6789 uses a video-mode DSI. Wait for this frame's EOF flip before
+	 * publishing its table, independently of the synchronous SRAM upload.
+	 */
+	if (cmdq_pkt_flush(pkt) < 0) {
+		ret = -EIO;
+		goto out;
+	}
+	if (direct)
+		p->gamma_12b_lut = *lut;
+	if (gain)
+		memcpy(p->sb_param.gain, gain, sizeof(p->sb_param.gain));
+	p->sb_param.gain_range = gain ? 8192 : 0;
+	p->table_out_sel = p->table_config_sel;
+	p->need_refinalize = false;
+	gamma->lut_updated = true;
+	p->relay_state = relay;
+	atomic_set(&p->gamma_sram_hw_init, 1);
+out:
+	if (ret)
+		p->table_config_sel = p->table_out_sel;
+	mutex_unlock(&p->data_lock);
+	mtk_vidle_pq_power_put(__func__);
+	disp_gamma_release_clock(comp);
+	return ret;
+}
+
+static void x6833b_gamma_config(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt)
+{
+	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
+	struct mtk_disp_gamma_primary *p = gamma->primary_data;
+	const u32 *gain = p->sb_param.gain_range ? p->sb_param.gain : NULL;
+	int ret;
+
+	if (p->gamma_12b_lut.hw_id != DISP_GAMMA0)
+		goto bypass;
+	if (p->need_refinalize) {
+		ret = x6833b_gamma_upload(comp, pkt, GAMMA_RESUME, &p->gamma_12b_lut,
+					  gain, p->relay_state);
+		if (ret) {
+			p->table_config_sel = p->table_out_sel;
+			goto bypass;
+		}
+		p->table_out_sel = p->table_config_sel;
+		p->need_refinalize = false;
+		gamma->lut_updated = false;
+		return;
+	}
+	cmdq_pkt_write(pkt, comp->cmdq_base, comp->regs_pa + DISP_GAMMA_SHADOW_SRAM,
+		       p->table_out_sel ? 3 : 0, 3);
+	cmdq_pkt_write(pkt, comp->cmdq_base, comp->regs_pa + DISP_GAMMA_CFG,
+		       GAMMA_LUT_EN | (p->relay_state ? GAMMA_RELAY_MODE : 0),
+		       GAMMA_LUT_EN | GAMMA_RELAY_MODE);
+	return;
+bypass:
+	/* Keep the panel usable without a LUT and retry at the next config. */
+	cmdq_pkt_write(pkt, comp->cmdq_base, comp->regs_pa + DISP_GAMMA_CFG,
+		       GAMMA_RELAY_MODE, GAMMA_LUT_EN | GAMMA_RELAY_MODE);
+}
+#endif
 
 static int disp_gamma_write_sram_v2(struct mtk_ddp_comp *comp,
 	int lock, enum GAMMA_CMDQ_TYPE cmd_type)
@@ -547,13 +716,13 @@ static int disp_gamma_update_sram(struct mtk_ddp_comp *comp, struct cmdq_pkt *ha
 	struct mtk_disp_gamma *gamma = comp_to_gamma(comp);
 
 	if (gamma->auto_flip == 0) {
-		if (disp_gamma_write_sram(comp, 0, cmd_type) < 0) {
+		if (disp_gamma_write_sram(comp, cmd_type) < 0) {
 			PQ_ERR("%s: failed\n", __func__);
 			ret = -EFAULT;
 			return ret;
 		}
 		if ((comp->mtk_crtc != NULL) && comp->mtk_crtc->is_dual_pipe) {
-			if (disp_gamma_write_sram(gamma->companion, 0, cmd_type) < 0) {
+			if (disp_gamma_write_sram(gamma->companion, cmd_type) < 0) {
 				PQ_ERR("%s: comp_gamma1 failed\n", __func__);
 				ret = -EFAULT;
 				return ret;
@@ -1028,6 +1197,13 @@ static void disp_gamma_config(struct mtk_ddp_comp *comp,
 
 	mutex_lock(&primary_data->data_lock);
 	if (atomic_read(&primary_data->gamma_sram_hw_init) != 0) {
+#ifdef X6833B_DRM_LEGACY
+		if (x6833b_manual_gamma(comp)) {
+			x6833b_gamma_config(comp, handle);
+			mutex_unlock(&primary_data->data_lock);
+			return;
+		}
+#endif
 		if (pq_data->new_persist_property[DISP_PQ_GAMMA_SILKY_BRIGHTNESS] ||
 			gamma->primary_data->hwc_ctl_silky_brightness_support)
 			disp_gamma_write_gain_reg(comp, handle, 0, &gamma->primary_data->sb_param);
@@ -1039,7 +1215,7 @@ static void disp_gamma_config(struct mtk_ddp_comp *comp,
 			if (gamma->auto_flip == 0) {
 				if (primary_data->need_refinalize) {
 					if (gamma->lut_updated)
-						disp_gamma_write_sram(comp, 0, GAMMA_RESUME);
+						disp_gamma_write_sram(comp, GAMMA_RESUME);
 					if (gamma->is_right_pipe ||!comp->mtk_crtc->is_dual_pipe)
 						disp_gamma_flush_sram(comp, GAMMA_RESUME);
 					primary_data->need_refinalize = false;

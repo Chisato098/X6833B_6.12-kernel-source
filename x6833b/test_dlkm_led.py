@@ -43,11 +43,13 @@ class LedTest(unittest.TestCase):
         for bits in start:
             rows.extend(f'PQ_PWM:bits={bits} level={v} ns={v * 39385 // 4095}' for v in start[bits] + values)
             rows.append(f'PQ_RECOVERED:bits={bits} timeout=1 alloc=2 relay=3')
+            rows.append(f'PQ_GAMMA:bits={bits} rgb=1024 bypass=1 resume=2')
             rows.append(f'PQ_PATH:bits={bits} routes=21 hist=6')
-        rows += ['PQ_STOP:packets=0 completions=80 waits=92 lut=4 reused=10270 error=0', 'PQ_UNLOADED']
+        rows += ['PQ_STOP:packets=0 completions=90 waits=105 lut=20 reused=45188 flips=18 error=0', 'PQ_UNLOADED']
         text = '\n'.join(rows)
         self.assertEqual(drm_guest.validate_picture(text, 'A', 'B'), 58)
-        for value in ('level=1 ns=9', 'level=0 ns=0', 'level=2123', 'reused=10270', 'LED_REBOUND',
-                      'B  /sys/kernel/btf/leds_mtk', 'PQ_PATH:bits=64', 'packets=0', 'timeout=1', 'waits=92'):
+        for value in ('level=1 ns=9', 'level=0 ns=0', 'level=2123', 'reused=45188', 'LED_REBOUND',
+                      'B  /sys/kernel/btf/leds_mtk', 'PQ_PATH:bits=64', 'packets=0', 'timeout=1', 'waits=105',
+                      'flips=18', 'rgb=1024', 'resume=2'):
             with self.assertRaises(ValueError):
                 drm_guest.validate_picture(text.replace(value, '?', 1), 'A', 'B')

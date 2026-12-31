@@ -6,6 +6,8 @@ struct drm_device;
 struct drm_file;
 struct drm_mtk_layering_info;
 struct file;
+struct cmdq_pkt;
+struct mtk_ddp_comp;
 struct mtk_drm_crtc;
 struct mtk_drm_panels_info;
 struct mtk_drm_pq_param;
@@ -19,5 +21,9 @@ long x6833b_pq_ioctl(struct file *file, unsigned int cmd, void __user *arg);
 int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
 		    struct mtk_drm_pq_param *request, unsigned int trigger);
 void x6833b_ccorr_level(struct mtk_drm_crtc *crtc, int connector, int level);
+struct mtk_ddp_comp *x6833b_gamma_target(struct mtk_drm_crtc *crtc,
+					const struct mtk_drm_pq_param *request);
+int x6833b_gamma_commit(struct mtk_ddp_comp *comp, struct cmdq_pkt *pkt,
+			const struct mtk_drm_pq_param *request);
 
 #endif

@@ -89,9 +89,10 @@ def validate_picture(text, btf, led_btf=None):
             not re.search('DRM_FAIL|Unknown symbol|X6833B-LAB-FAIL|invalid module format|'
                           'module verification failed|disagrees about version|can not find leds by', text, re.I),
             'PQ callback, module or removal error')
-    stop = re.findall(r'PQ_STOP:packets=0 completions=(\d+) waits=(\d+) lut=4 reused=10270 error=0', text)
+    stop = re.findall(r'PQ_STOP:packets=0 completions=(\d+) waits=(\d+) lut=20 reused=45188 flips=18 error=0', text)
     require(re.findall(r'^PQ_RECOVERED:bits=(\d+) timeout=1 alloc=2 relay=3$', text, re.M) == ['32', '64'] and
-            len(stop) == 1 and int(stop[0][0]) >= 40 and int(stop[0][1]) == int(stop[0][0]) + 12,
+            re.findall(r'^PQ_GAMMA:bits=(\d+) rgb=1024 bypass=1 resume=2$', text, re.M) == ['32', '64'] and
+            len(stop) == 1 and int(stop[0][0]) >= 80 and int(stop[0][1]) == int(stop[0][0]) + 15,
             'missing gamma bank flips, completion, failure recovery or packet cleanup')
     return len(expected)
 

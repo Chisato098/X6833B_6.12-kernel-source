@@ -1017,6 +1017,7 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 	bool is_atomic_commit = cmdq_handle;
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
 	bool need_wait_done = false;
+	struct mtk_ddp_comp *manual_gamma = NULL;
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	int status = prepared ? -ENODEV : 0;
 
@@ -1038,6 +1039,9 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 			return -EINVAL;
 		}
 		requests[0] = *prepared;
+#ifdef X6833B_DRM_LEGACY
+		manual_gamma = x6833b_gamma_target(mtk_crtc, prepared);
+#endif
 	} else if (copy_from_user(&requests, params->data, sizeof(*requests) * cmds_len)) {
 		mtk_drm_trace_end();
 
@@ -1065,7 +1069,8 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 	/* Record Vblank start timestamp */
 	mtk_vblank_config_rec_start(mtk_crtc, pq_cmdq_handle, PQ_HELPER_CONFIG);
 
-	if (is_pq_frame_cfg_need_wait_done(mtk_crtc, requests, cmds_len) && pq_data) {
+	if (pq_data && (manual_gamma ||
+			is_pq_frame_cfg_need_wait_done(mtk_crtc, requests, cmds_len))) {
 		int ret;
 
 		CRTC_MMP_MARK(index, pq_frame_config, (unsigned long)pq_cmdq_handle, atomic_read(&pq_data->cfg_done));
@@ -1133,6 +1138,13 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 						status = -EINVAL;
 						continue;
 					}
+					/* The explicit flip and its SRAM cache commit together.
+					 * Keep the AAL component callback for gain updates.
+					 */
+					if (comp == manual_gamma) {
+						status = 0;
+						continue;
+					}
 					status = mtk_ddp_comp_pq_frame_config(comp, pq_cmdq_handle,
 							cmd, prepared->data, usize);
 					if (!status && cmd == PQ_AAL_INIT_REG)
@@ -1168,10 +1180,28 @@ static int pq_frame_config(struct drm_crtc *crtc, struct cmdq_pkt *cmdq_handle,
 			}
 		}
 	}
-	if (!is_atomic_commit)
+#ifdef X6833B_DRM_LEGACY
+	if (!status && manual_gamma) {
+		bool delay = check_trigger == CHECK_TRIGGER_DELAY ||
+			mtk_crtc->msync2.msync_frame_status;
+
+		DDP_MUTEX_LOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
+		status = -EAGAIN;
+		if (mtk_crtc->enabled && !manual_gamma->blank_mode) {
+			mtk_drm_idlemgr_kick(__func__, crtc, 0);
+			mtk_vidle_user_power_keep(DISP_VIDLE_USER_CRTC);
+			status = x6833b_gamma_commit(manual_gamma, pq_cmdq_handle, prepared);
+			if (!status && check_trigger && !mtk_drm_use_retrigger(priv))
+				mtk_crtc_check_trigger(mtk_crtc, delay, false);
+			mtk_vidle_user_power_release(DISP_VIDLE_USER_CRTC);
+		}
+		DDP_MUTEX_UNLOCK_CONDITION(&mtk_crtc->lock, __func__, __LINE__, false);
+	}
+#endif
+	if (!is_atomic_commit && !manual_gamma)
 		mtk_vidle_user_power_release_by_gce(DISP_VIDLE_USER_DISP_CMDQ, pq_cmdq_handle);
 
-	if (status) {
+	if (status || manual_gamma) {
 		cmdq_pkt_destroy(pq_cmdq_handle);
 		if (need_wait_done) {
 			atomic_set(&pq_data->cfg_done, 1);
@@ -1389,6 +1419,11 @@ int x6833b_pq_apply(struct drm_device *dev, struct drm_file *file,
 
 		/* The 5.10 first word selects CCORR0. 6.12 selects its transfer function. */
 		coef->linear = READ_ONCE(comp_to_ccorr(comp)->is_linear);
+	}
+	if (trigger && (cmd == PQ_AAL_SET_PARAM || cmd == PQ_GAMMA_SET_12BIT_GAMMALUT)) {
+		guard(mutex)(&x6833b_property_lock);
+
+		return pq_frame_config(crtc, NULL, &ctl, true, request);
 	}
 	if (trigger)
 		return pq_frame_config(crtc, NULL, &ctl, true, request);

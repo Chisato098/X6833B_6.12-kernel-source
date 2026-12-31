@@ -42,9 +42,9 @@ static struct pq_common_data pq;
 static struct cmdq_client channel;
 static u32 regs[ARRAY_SIZE(path)][4096];
 static u32 sram[2][2][1024];
-static unsigned int packets, completions, wait_eof, sram_loads, updates;
+static unsigned int packets, completions, wait_eof, sram_loads, updates, flips;
 static int error;
-static bool fail_flush, fail_upload, fail_create;
+static bool fail_flush, fail_upload, fail_create, fail_word;
 static struct led_classdev *backlight;
 
 #define REG(engine, off) regs[engine][(off) / 4]
@@ -121,6 +121,10 @@ s32 replay_pkt_write_value_addr_reuse(struct cmdq_pkt *pkt, dma_addr_t addr,
 				      u32 value, u32 mask, struct cmdq_reuse *reuse)
 {
 	reuse->offset = packet(pkt)->count;
+	if (fail_word && reuse->offset == 777) {
+		fail_word = false;
+		return -ENOMEM;
+	}
 	return replay_pkt_write(pkt, NULL, addr, value, mask);
 }
 
@@ -136,9 +140,15 @@ void replay_pkt_reuse_value(struct cmdq_pkt *pkt, struct cmdq_reuse *reuse)
 	updates++;
 }
 
+static bool is_sram(struct cmdq_pkt *pkt)
+{
+	return pkt == gamma_state.sram_pkt[GAMMA_USERSPACE] ||
+		pkt == gamma_state.sram_pkt[GAMMA_RESUME];
+}
+
 s32 replay_pkt_refinalize(struct cmdq_pkt *pkt)
 {
-	if (pkt != gamma_state.sram_pkt[0] || packet(pkt)->count != 2054)
+	if (!is_sram(pkt) || packet(pkt)->count != 2054)
 		error = -EPROTO;
 	return error;
 }
@@ -147,20 +157,31 @@ s32 replay_pkt_flush(struct cmdq_pkt *pkt)
 {
 	struct replay_packet *p = packet(pkt);
 
-	if (pkt == gamma_state.sram_pkt[0] && fail_upload) {
-		fail_upload = false;
-		return -EIO;
-	}
-	if (pkt == gamma_state.sram_pkt[0])
+	if (is_sram(pkt)) {
+		if (fail_upload) {
+			fail_upload = false;
+			return -EIO;
+		}
 		sram_loads++;
-	else if (!p->waits)
-		error = -EPROTO;
+	} else {
+		if (!p->waits) {
+			error = -EPROTO;
+			return error;
+		}
+		if (fail_flush) {
+			fail_flush = false;
+			return -EIO;
+		}
+		completions++;
+	}
 	for (unsigned int i = 0; i < p->count; i++) {
 		struct replay_write *w = &p->writes[i];
 		u32 *reg = &REG(w->engine, w->offset);
 
 		*reg = (*reg & ~w->mask) | (w->value & w->mask);
-		if (pkt == gamma_state.sram_pkt[0] && w->engine == GAMMA &&
+		if (p->waits && w->engine == GAMMA && w->offset == 0x14)
+			flips++;
+		if (is_sram(pkt) && w->engine == GAMMA &&
 		    w->offset >= 0x700 && w->offset < 0xf00) {
 			u32 bank = (REG(GAMMA, 0x14) >> 1) & 1;
 			u32 block = REG(GAMMA, 0x100) & 3;
@@ -174,13 +195,10 @@ s32 replay_pkt_flush(struct cmdq_pkt *pkt)
 
 s32 replay_pkt_flush_threaded(struct cmdq_pkt *pkt, cmdq_async_flush_cb cb, void *data)
 {
-	if (fail_flush) {
-		fail_flush = false;
-		return -EIO;
-	}
-	if (replay_pkt_flush(pkt))
-		return error;
-	completions++;
+	int ret = replay_pkt_flush(pkt);
+
+	if (ret)
+		return ret;
 	cb((struct cmdq_cb_data){ .data = data });
 	return 0;
 }
@@ -304,21 +322,61 @@ void replay_pq_stop(void)
 	kfree(correction.disp_ccorr_coef);
 	list_del(&dsi.encoder.head);
 	screen = NULL;
-	pr_notice("PQ_STOP:packets=%u completions=%u waits=%u lut=%u reused=%u error=%d\n",
-		  packets, completions, wait_eof, sram_loads, updates, error);
+	pr_notice("PQ_STOP:packets=%u completions=%u waits=%u lut=%u reused=%u flips=%u error=%d\n",
+		  packets, completions, wait_eof, sram_loads, updates, flips, error);
+}
+
+static int check_gain(u32 seed, u32 red, u32 green, u32 blue)
+{
+	u32 bank = REG(GAMMA, 0x14) & 1;
+
+	if (!atomic_read(&pq.cfg_done) || (REG(GAMMA, 0x20) & 11) != 2 ||
+	    bank != (flips & 1) || bank != gamma_state.table_out_sel ||
+	    atomic_read(&ga.clock_ref) != 1 || gamma_state.need_refinalize)
+		return -EPROTO;
+	for (u32 i = 0; i < 1024; i++) {
+		u32 r = i + seed, g = 2 * i + seed, b = i + 2 * seed;
+
+		if (gamma_state.gamma_12b_lut.lut_0[i] != (r | (g << 12)) ||
+		    gamma_state.gamma_12b_lut.lut_1[i] != b ||
+		    sram[bank][0][i] != (DIV_ROUND_CLOSEST(r * red, 8192U) |
+					 (DIV_ROUND_CLOSEST(g * green, 8192U) << 12)) ||
+		    sram[bank][1][i] != DIV_ROUND_CLOSEST(b * blue, 8192U))
+			return -EBADMSG;
+	}
+	return 0;
 }
 
 static int check_lut(u32 seed)
 {
-	u32 bank = REG(GAMMA, 0x14) & 1;
+	return check_gain(seed, 8192, 8192, 8192);
+}
 
-	if (!atomic_read(&pq.cfg_done) || (REG(GAMMA, 0x20) & 3) != 2 ||
-	    bank != (sram_loads & 1) || atomic_read(&ga.clock_ref) != 1)
+static int resume_gamma(bool fail, bool reset)
+{
+	struct mtk_ddp_config cfg = { .w = 1080, .h = 2460 };
+	struct cmdq_pkt *pkt = replay_pkt_create(&channel);
+	u32 bank = gamma_state.table_out_sel;
+	int ret;
+
+	if (IS_ERR_OR_NULL(pkt))
+		return -ENOMEM;
+	if (reset) {
+		memset(regs[GAMMA], 0, sizeof(regs[GAMMA]));
+		memset(sram, 0, sizeof(sram));
+		gamma_state.need_refinalize = true;
+	}
+	fail_upload = fail;
+	replay_pkt_wait_no_clear(pkt, EVENT_ID);
+	path[GAMMA]->funcs->config(path[GAMMA], &cfg, pkt);
+	ret = replay_pkt_flush(pkt);
+	replay_pkt_destroy(pkt);
+	if (ret || fail_upload || gamma_state.need_refinalize != fail ||
+	    (gamma_state.table_out_sel == bank) != fail)
 		return -EPROTO;
-	for (u32 i = 0; i < 1024; i++)
-		if (sram[bank][0][i] != seed + i || sram[bank][1][i] != seed * 2 + i)
-			return -EBADMSG;
-	return 0;
+	if (fail)
+		return (REG(GAMMA, 0x20) & 3) == 1 ? 0 : -EIO;
+	return check_gain(14, 1024, 6144, 8192);
 }
 
 /* The only control channel on the lab card supplies frame edges and checks
@@ -422,7 +480,7 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 		fail_upload = true;
 		break;
 	case 21:
-		if (fail_upload || gamma_state.table_out_sel != 1 || !atomic_read(&pq.cfg_done))
+		if (fail_upload || fail_flush || !atomic_read(&pq.cfg_done))
 			return -EPROTO;
 		return check_lut(13);
 	case 22:
@@ -471,6 +529,17 @@ int replay_control(struct drm_device *dev, void *data, struct drm_file *file)
 		    gamma_state.relay_state || light.relay_state || dither.relay_state)
 			return -EPROTO;
 		break;
+	case 34:
+		fail_word = true;
+		break;
+	case 35:
+		return check_gain(14, 4096, 6144, 8192);
+	case 36:
+		return check_gain(14, 1024, 6144, 8192);
+	case 37:
+	case 38:
+	case 39:
+		return resume_gamma(cmd == 37, cmd != 38);
 	default:
 		return -EINVAL;
 	}

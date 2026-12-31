@@ -2665,6 +2665,13 @@ int disp_gamma_set_silky_brightness_gain(struct mtk_drm_crtc *mtk_crtc,
 		__func__, connector_id, bl, ess20_spect_param->flag,
 		ess20_spect_param->ELVSSPN);
 
+#ifdef X6833B_DRM_LEGACY
+	/* The single MT6789 gamma engine has no multiplier registers. The PQ
+	 * helper includes its gain-adjusted table in this same frame.
+	 */
+	if (!comp_to_gamma(comp)->data->support_gamma_gain)
+		return 0;
+#endif
 	disp_gamma_set_gain(comp, handle, gain, silky_gain_range);
 
 	return 0;

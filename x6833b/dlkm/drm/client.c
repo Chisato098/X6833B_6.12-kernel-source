@@ -541,6 +541,7 @@ static void collect(int fd, int expected)
 static void picture_color(int fd, uint32_t *prop)
 {
 	uint32_t *data = guarded(8196);
+	uint32_t *param = guarded(288);
 	uint32_t win[] = {1, 10, 12, 720, 900}, mode[] = {0, 2};
 	uint32_t on = 1, off = 0, unlock = 2;
 
@@ -555,11 +556,18 @@ static void picture_color(int fd, uint32_t *prop)
 	edge(fd, 12);
 	for (int seed = 13; seed <= 14; seed++) {
 		for (int i = 0; i < 1024; i++) {
-			data[1 + i] = i + seed;
+			data[1 + i] = (i + seed) | ((2 * i + seed) << 12);
 			data[1025 + i] = i + seed * 2;
+		}
+		if (BITS == 32 && seed == 13) {
+			edge(fd, 34);
+			CHECK(ioctl(fd, 0xe004645d, data) < 0 && errno == ENOMEM);
 		}
 		if (seed == 14) {
 			edge(fd, 20);
+			CHECK(ioctl(fd, 0xe004645d, data) < 0 && errno == EIO);
+			edge(fd, 21);
+			edge(fd, 17);
 			CHECK(ioctl(fd, 0xe004645d, data) < 0 && errno == EIO);
 			edge(fd, 21);
 		}
@@ -598,8 +606,33 @@ static void picture_color(int fd, uint32_t *prop)
 	prop[8] = prop[9] = 1;
 	CHECK(!ioctl(fd, 0xc080645f, prop));
 	edge(fd, 19);
+	param[63] = 1638;
+	param[67] = 4096;
+	param[68] = 6144;
+	param[69] = 8192;
+	for (int i = 0; i < 2; i++) {
+		CHECK(!ioctl(fd, 0xc1206472, param));
+		edge(fd, 35);
+	}
+	param[67] = 1024;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	edge(fd, 36);
+	edge(fd, 37);
+	edge(fd, 38);
+	edge(fd, 39);
+	param[67] = param[68] = param[69] = 0;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	edge(fd, 14);
+	param[67] = 4096;
+	param[68] = 6144;
+	param[69] = 8192;
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	edge(fd, 35);
 	prop[8] = prop[9] = 0;
 	CHECK(!ioctl(fd, 0xc080645f, prop));
+	CHECK(!ioctl(fd, 0xc1206472, param));
+	edge(fd, 14);
+	printf("PQ_GAMMA:bits=%d rgb=1024 bypass=1 resume=2\n", BITS);
 	edge(fd, 17);
 	CHECK(ioctl(fd, 0xc0086483, mode) < 0 && errno == EIO);
 	CHECK(!ioctl(fd, 0xc0086483, mode));
