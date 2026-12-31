@@ -11,19 +11,30 @@
 #include "mtk-scp-audio-pcm.h"
 
 static DEFINE_MUTEX(scp_audio_mutex_request_dram);
+DEFINE_MUTEX(scp_audio_mem_lock);
+
+/* The AFE can outlive the speaker component during card removal. Keep the
+ * pool until its last hw_free, and do not reuse the same RAM in the interim.
+ */
+static struct gen_pool *retired_pool;
+static struct scp_afe_buffer {
+	struct snd_pcm_substream *owner;
+	unsigned long addr;
+	size_t bytes;
+} afe_buffers[3]; /* DL, UL, reference */
 
 /*
  * gen_pool_create - create a new special memory pool
  * @min_alloc_order: log base 2 of number of bytes each bitmap bit represents
  * @nid: node id of the node the pool structure should be allocated on, or -1
  */
-int scp_aud_gen_pool_create(int min_alloc_order, int nid)
+static int scp_aud_gen_pool_create(struct mtk_scp_audio_base *scp_audio,
+				   int min_alloc_order, int nid)
 {
 	int ret = 0;
 	unsigned long va_start;
 	size_t va_chunk;
 	struct gen_pool *genpool;
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
 	struct scp_audio_reserve_mem *scp_audio_rsv_mem;
 
 	if (!scp_audio)
@@ -53,19 +64,16 @@ int scp_aud_gen_pool_create(int min_alloc_order, int nid)
 	}
 
 	scp_audio->genpool = genpool;
-	pr_info(
-		"%s success to add chunk va_start= 0x%lx va_chunk = %zu genpool = %p\n",
-		__func__, va_start, va_chunk, genpool);
-	//TODO dump_mtk_adsp_gen_pool();
 	return ret;
 }
 
-/* Probe-error unwind only: no PCM buffers have been exposed at this point. */
+/* Called after detaching both transports and unregistering the ASoC component. */
 void scp_audio_free_message_pool(struct mtk_scp_audio_base *scp_audio)
 {
 	struct gen_pool *pool = scp_audio->genpool;
 	unsigned int id;
 
+	lockdep_assert_held(&scp_audio_mem_lock);
 	if (!pool)
 		return;
 	for (id = 0; id < SCP_AUD_TASK_DAI_NUM; id++) {
@@ -73,6 +81,7 @@ void scp_audio_free_message_pool(struct mtk_scp_audio_base *scp_audio)
 		struct audio_dsp_dram *a2d = &task->msg_atod_share_buf;
 		struct audio_dsp_dram *d2a = &task->msg_dtoa_share_buf;
 
+		scp_audio_free_sharemem_ring(task, pool);
 		if (a2d->va_addr)
 			gen_pool_free(pool, a2d->va_addr, a2d->size);
 		if (d2a->va_addr)
@@ -80,33 +89,42 @@ void scp_audio_free_message_pool(struct mtk_scp_audio_base *scp_audio)
 		memset(a2d, 0, sizeof(*a2d));
 		memset(d2a, 0, sizeof(*d2a));
 	}
-	gen_pool_destroy(pool);
+	if (gen_pool_avail(pool) != gen_pool_size(pool))
+		retired_pool = pool;
+	else
+		gen_pool_destroy(pool);
 	scp_audio->genpool = NULL;
 }
 
-int mtk_scp_audio_init_mem(void)
+static int init_pool_locked(struct mtk_scp_audio_base *scp_audio)
 {
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
 	struct scp_audio_reserve_mem *scp_audio_rsv_mem;
 	struct scp_aud_task_base *task_base;
+	enum scp_reserve_mem_id_t id = SCP_SPK_MEM_ID;
 	unsigned long vaddr;
 	dma_addr_t paddr;
 	int ret;
 
+	lockdep_assert_held(&scp_audio_mem_lock);
 	if (!scp_audio)
 		return -ENODEV;
-	if (scp_audio->genpool)
+	if (retired_pool || scp_audio->genpool)
 		return -EBUSY;
 	scp_audio_rsv_mem = &scp_audio->rsv_mem;
 
-	scp_audio_rsv_mem->phy_addr =
-		scp_get_reserve_mem_phys(SCP_SPK_MEM_ID);
-	scp_audio_rsv_mem->va_addr = (unsigned long long)
-		scp_get_reserve_mem_virt(SCP_SPK_MEM_ID);
-	scp_audio_rsv_mem->vir_addr =
-		(unsigned char *)scp_get_reserve_mem_virt(SCP_SPK_MEM_ID);
-	scp_audio_rsv_mem->size =
-		scp_get_reserve_mem_size(SCP_SPK_MEM_ID);
+#ifdef MTK_AUDIO_IPI_X6833B
+	/* MT6789 firmware predates AOV. Only the 5.10 table ends in a
+	 * 100 KiB speaker pool at 13 with no region 14.
+	 */
+	static_assert(SCP_AOV_MEM_ID == 13 && SCP_SPK_MEM_ID == 14);
+	id = SCP_AOV_MEM_ID;
+	if (scp_get_reserve_mem_size(id) != 0x19000 || scp_get_reserve_mem_size(SCP_SPK_MEM_ID))
+		return -EINVAL;
+#endif
+	scp_audio_rsv_mem->phy_addr = scp_get_reserve_mem_phys(id);
+	scp_audio_rsv_mem->va_addr = scp_get_reserve_mem_virt(id);
+	scp_audio_rsv_mem->vir_addr = (unsigned char *)scp_audio_rsv_mem->va_addr;
+	scp_audio_rsv_mem->size = scp_get_reserve_mem_size(id);
 
 	if (!scp_audio_rsv_mem->phy_addr) {
 		pr_info("%s(), scp audio rsv mem phy_addr error\n", __func__);
@@ -123,13 +141,13 @@ int mtk_scp_audio_init_mem(void)
 		return -ENODEV;
 	}
 
-	ret = scp_aud_gen_pool_create(MIN_SCP_AUD_SHIFT, -1);
+	ret = scp_aud_gen_pool_create(scp_audio, MIN_SCP_AUD_SHIFT, -1);
 	if (ret)
 		return ret;
 	memset_io((void *)scp_audio_rsv_mem->vir_addr, 0, scp_audio_rsv_mem->size);
 
-	//init A2D/D2A share mem
-	task_base = get_taskbase_by_daiid(SCP_AUD_TASK_SPK_PROCESS_ID);
+	task_base = &scp_audio->task_base[SCP_AUD_TASK_SPK_PROCESS_ID];
+	spin_lock_init(&task_base->ringbuf_lock);
 	vaddr = gen_pool_alloc(scp_audio->genpool, A2D_SHAREMEM_SIZE);
 	if (!vaddr) {
 		pr_info("%s(), alloc ATOD mem vaddr Fail!!!\n", __func__);
@@ -142,13 +160,6 @@ int mtk_scp_audio_init_mem(void)
 	task_base->msg_atod_share_buf.va_addr = vaddr;
 	task_base->msg_atod_share_buf.vir_addr = (char *)vaddr;
 	task_base->msg_atod_share_buf.size = A2D_SHAREMEM_SIZE;
-
-	dev_info(scp_audio->dev,
-		 "%s(), a2d mem pa=0x%llx, va=0x%lx, size=0x%llx\n",
-		 __func__,
-		 paddr,
-		 vaddr,
-		 task_base->msg_atod_share_buf.size);
 
 	vaddr = gen_pool_alloc(scp_audio->genpool, D2A_SHAREMEM_SIZE);
 	if (!vaddr) {
@@ -163,42 +174,45 @@ int mtk_scp_audio_init_mem(void)
 	task_base->msg_dtoa_share_buf.vir_addr = (char *)vaddr;
 	task_base->msg_dtoa_share_buf.size = D2A_SHAREMEM_SIZE;
 
-	dev_info(scp_audio->dev,
-		 "%s(), d2a mem pa=0x%llx, va=0x%lx, size=0x%llx\n",
-		 __func__,
-		 paddr,
-		 vaddr,
-		 task_base->msg_dtoa_share_buf.size);
-	dev_info(scp_audio->dev,
-		 "%s(), scp reserve mem pa=0x%llx, va=0x%p, size=0x%llx\n",
-		 __func__,
-		 scp_audio_rsv_mem->phy_addr,
-		 scp_audio_rsv_mem->vir_addr,
-		 scp_audio_rsv_mem->size);
 	return 0;
 free_pool:
 	scp_audio_free_message_pool(scp_audio);
 	return ret;
 }
+
+int scp_audio_init_pool(struct mtk_scp_audio_base *audio)
+{
+	guard(mutex)(&scp_audio_mem_lock);
+	return init_pool_locked(audio);
+}
+
+int mtk_scp_audio_init_mem(void)
+{
+	guard(mutex)(&scp_audio_mem_lock);
+	return init_pool_locked(get_scp_audio_base());
+}
 EXPORT_SYMBOL_GPL(mtk_scp_audio_init_mem);
+
+static struct scp_afe_buffer *find_buffer(struct snd_pcm_substream *substream)
+{
+	int i;
+
+	lockdep_assert_held(&scp_audio_mem_lock);
+	if (!substream || !substream->runtime)
+		return NULL;
+	for (i = 0; i < ARRAY_SIZE(afe_buffers); i++)
+		if (afe_buffers[i].owner == substream)
+			return &afe_buffers[i];
+	return NULL;
+}
 
 bool is_scp_genpool_addr_valid(struct snd_pcm_substream *substream)
 {
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct gen_pool *genpool;
+	struct scp_afe_buffer *buf;
 
-	if (scp_audio == NULL)
-		return false;
-
-	genpool = scp_audio->genpool;
-	if (genpool == NULL) {
-		pr_debug("%s genpool == NULL\n", __func__);
-		return false;
-	}
-
-	return gen_pool_has_addr(genpool,
-				 (unsigned long)substream->runtime->dma_area,
-				 substream->runtime->dma_bytes);
+	guard(mutex)(&scp_audio_mem_lock);
+	buf = find_buffer(substream);
+	return buf && (unsigned long)substream->runtime->dma_area == buf->addr;
 }
 EXPORT_SYMBOL(is_scp_genpool_addr_valid);
 
@@ -211,25 +225,23 @@ int scp_audio_allocate_sharemem_ring(struct scp_aud_task_base *taskbase,
 	unsigned long vaddr;
 	dma_addr_t paddr;
 
-	if (genpool == NULL) {
-		pr_warn("%s genpool == NULL\n", __func__);
-		return -1;
-	}
+	if (!taskbase || !genpool || !size || size > INT_MAX)
+		return -EINVAL;
+	if (taskbase->ring_share_buf.va_addr)
+		return -EBUSY;
 
 	buf_bridge = &(taskbase->share_hw_buf.aud_buffer.buf_bridge);
 	ring_buf = &taskbase->ring_buf;
 
 	/* allocate VA with gen pool */
 	vaddr = gen_pool_alloc(genpool, size);
-	if (!vaddr) {
-		pr_info("%s(), alloc pcm mem vaddr Fail!!!\n", __func__);
-		return -1;
-	}
+	if (!vaddr)
+		return -ENOMEM;
 
 	paddr = gen_pool_virt_to_phys(genpool, vaddr);
-	if (paddr < 0) {
-		pr_info("%s(), alloc pcm mem paddr Fail!!!\n", __func__);
-		return -1;
+	if (!paddr || paddr == (phys_addr_t)-1) {
+		gen_pool_free(genpool, vaddr, size);
+		return -EFAULT;
 	}
 
 	taskbase->ring_share_buf.phy_addr = paddr;
@@ -247,24 +259,20 @@ EXPORT_SYMBOL(scp_audio_allocate_sharemem_ring);
 int scp_audio_free_sharemem_ring(struct scp_aud_task_base *taskbase,
 				 struct gen_pool *genpool)
 {
-	struct ringbuf_bridge *buf_bridge;
-	struct RingBuf *ring_buf;
+	struct audio_dsp_dram *buf;
 
-	if (genpool == NULL) {
-		pr_warn("%s genpool == NULL\n", __func__);
-		return -1;
-	}
-
-	buf_bridge = &(taskbase->share_hw_buf.aud_buffer.buf_bridge);
-	ring_buf = &taskbase->ring_buf;
-
-	if (ring_buf->pBufBase != NULL) {
-		gen_pool_free(genpool, (unsigned long)ring_buf->pBufBase,
-		ring_buf->bufLen);
-		RingBuf_Bridge_Clear(buf_bridge);
-		RingBuf_Clear(ring_buf);
-	} else
-		pr_info("%s ring_buf->pBufBase = null\n", __func__);
+	if (!taskbase || !genpool)
+		return -EINVAL;
+	buf = &taskbase->ring_share_buf;
+	if (!buf->va_addr)
+		return 0;
+	if (!buf->size || !gen_pool_has_addr(genpool, buf->va_addr, buf->size))
+		return -EINVAL;
+	/* Clear before releasing the allocation to other streams. */
+	RingBuf_Bridge_Clear(&taskbase->share_hw_buf.aud_buffer.buf_bridge);
+	RingBuf_Clear(&taskbase->ring_buf);
+	gen_pool_free(genpool, buf->va_addr, buf->size);
+	memset(buf, 0, sizeof(*buf));
 
 	return 0;
 }
@@ -272,44 +280,50 @@ EXPORT_SYMBOL(scp_audio_free_sharemem_ring);
 
 int mtk_scp_allocate_mem(struct snd_pcm_substream *substream, unsigned int size)
 {
-	struct snd_dma_buffer *dma_buf = &substream->dma_buffer;
-	struct snd_soc_pcm_runtime *rtd = substream->private_data;
-	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	//struct scp_audio_reserve_mem *scp_audio_rsv_mem = &scp_audio->rsv_mem;
-	//int buf_offset;
+	struct mtk_scp_audio_base *scp_audio;
+	struct snd_soc_pcm_runtime *rtd;
+	struct snd_dma_buffer *dma_buf;
+	struct scp_afe_buffer *buf;
 	unsigned long vaddr;
 	dma_addr_t paddr;
+	int id;
 
-	if (scp_audio == NULL)
-		return -1;
-
-	if (id != scp_audio->dl_memif &&
-	    id != scp_audio->ul_memif &&
-	    id != scp_audio->ref_memif) {
-		pr_info("%s(), not match scp audio memif\n", __func__);
-		return -1;
-	}
-
-	//if (!scp_audio_rsv_mem->phy_addr ||
-	//    !scp_audio_rsv_mem->vir_addr ||
-	//    !scp_audio_rsv_mem->size) {
-	//	pr_info("%s(), scp audio rsv mem error\n");
-	//	return -1;
-	//}
+	guard(mutex)(&scp_audio_mem_lock);
+	scp_audio = get_scp_audio_base();
+	if (!scp_audio || !scp_audio->genpool)
+		return -ENODEV;
+	if (!substream || !substream->runtime || !substream->pcm ||
+	    !substream->pcm->card || !size || size > scp_audio->rsv_mem.size)
+		return -EINVAL;
+	rtd = substream->private_data;
+	if (!rtd || !rtd->dais || !snd_soc_rtd_to_cpu(rtd, 0))
+		return -EINVAL;
+	id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+	if (id == scp_audio->dl_memif)
+		buf = &afe_buffers[0];
+	else if (id == scp_audio->ul_memif)
+		buf = &afe_buffers[1];
+	else if (id == scp_audio->ref_memif)
+		buf = &afe_buffers[2];
+	else
+		return -EINVAL;
+	if (buf->owner || find_buffer(substream))
+		return -EBUSY;
 
 	vaddr = gen_pool_alloc(scp_audio->genpool, size);
-	if (!vaddr) {
-		pr_info("%s(), alloc afe mem vaddr Fail!!!\n", __func__);
-		return -1;
-	}
+	if (!vaddr)
+		return -ENOMEM;
 
 	paddr = gen_pool_virt_to_phys(scp_audio->genpool, vaddr);
-	if (paddr < 0) {
-		pr_info("%s(), alloc afe mem paddr Fail!!!\n", __func__);
-		return -1;
+	if (!paddr || paddr == (phys_addr_t)-1) {
+		gen_pool_free(scp_audio->genpool, vaddr, size);
+		return -EFAULT;
 	}
 
+	buf->owner = substream;
+	buf->addr = vaddr;
+	buf->bytes = size;
+	dma_buf = &substream->dma_buffer;
 	dma_buf->dev.type = SNDRV_DMA_TYPE_DEV;
 	dma_buf->dev.dev = substream->pcm->card->dev;
 	dma_buf->private_data = NULL;
@@ -318,46 +332,34 @@ int mtk_scp_allocate_mem(struct snd_pcm_substream *substream, unsigned int size)
 	dma_buf->area = (char *)vaddr;
 	substream->runtime->dma_addr = dma_buf->addr;
 	substream->runtime->dma_area = dma_buf->area;
-
-	dev_info(scp_audio->dev,
-		"%s(), scp audio VA:0x%p,PA:0x%llx,size:%zu,using_sram=0\n",
-		__func__,
-		dma_buf->area,
-		dma_buf->addr,
-		dma_buf->bytes);
+	substream->runtime->dma_bytes = size;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_scp_allocate_mem);
 
 int mtk_scp_free_mem(struct snd_pcm_substream *substream)
 {
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	unsigned char **vaddr = &substream->runtime->dma_area;
-	size_t *size = &substream->runtime->dma_bytes;
+	struct mtk_scp_audio_base *scp_audio;
+	struct scp_afe_buffer *buf;
 	struct gen_pool *genpool;
 
-	if (scp_audio == NULL)
-		return -1;
-
-	genpool = scp_audio->genpool;
-	if (genpool == NULL) {
-		pr_warn("%s() genpool == NULL\n", __func__);
-		return -1;
-	}
-
-	if (!vaddr || !size)
+	guard(mutex)(&scp_audio_mem_lock);
+	scp_audio = get_scp_audio_base();
+	genpool = scp_audio ? scp_audio->genpool : retired_pool;
+	if (!genpool)
+		return -ENODEV;
+	buf = find_buffer(substream);
+	if (!buf || (unsigned long)substream->runtime->dma_area != buf->addr)
 		return -EINVAL;
-
-	if (!gen_pool_has_addr(genpool, (unsigned long)*vaddr, *size)) {
-		pr_warn("%s() vaddr is not in genpool\n", __func__);
-		return -EFAULT;
-	}
-
-	/* allocate VA with gen pool */
-	if (*vaddr) {
-		gen_pool_free(genpool, (unsigned long)*vaddr, *size);
-		*vaddr = NULL;
-		*size = 0;
+	gen_pool_free(genpool, buf->addr, buf->bytes);
+	memset(buf, 0, sizeof(*buf));
+	substream->runtime->dma_area = NULL;
+	substream->runtime->dma_addr = 0;
+	substream->runtime->dma_bytes = 0;
+	release_snd_dmabuffer(&substream->dma_buffer);
+	if (retired_pool && gen_pool_avail(genpool) == gen_pool_size(genpool)) {
+		retired_pool = NULL;
+		gen_pool_destroy(genpool);
 	}
 
 	return 0;

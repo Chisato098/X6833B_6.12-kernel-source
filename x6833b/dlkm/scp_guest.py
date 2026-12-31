@@ -122,9 +122,9 @@ rmmod virt_scp
 '''
 
 
-def peer_files(probes, bundle, stage, rv=False, mailbox=False):
+def peer_files(probes, bundle, stage, rv=False, mailbox=False, speaker=False):
     tests = json.loads((probes / 'build.json').read_text())
-    optional = {'virt-rv.ko': rv, 'virt-mailbox.ko': mailbox}
+    optional = {'virt-rv.ko': rv, 'virt-mailbox.ko': mailbox, 'virt-speaker.ko': speaker}
     require(tests['image'] == IMAGE_SHA and tests['ports'] == 'scp-test' and
             tests['kernel_symvers'] == digest(bundle / 'vmlinux.symvers') == SYM_SHA and
             tests['modules'].keys() - optional.keys() == {'virt-fmeter.ko', 'virt-scp.ko'} and
@@ -143,10 +143,18 @@ def execute(pair, bundle, stage, drm, trial, probes, merged, fixture, busybox, f
     modules = {'mtk-scp-audio.ko', 'mtk-scp-audiocommon.ko', 'scp.ko', 'audio_ipi.ko'}
     board['modules'] = {n: h for n, h in board['modules'].items() if n in modules}
     root = 'mtk_scp_audiocommon' if mode == 'mailbox' else 'mtk_scp_audio'
-    rv = mode == 'rv'
+    speaker = mode == 'speaker'
+    rv = mode == 'rv' or speaker
     require(not rv or llvm, 'RV tests require both HAL clients')
     files, _ = closure(stage, drm, bundle, trial, board, [norm(SPM), root])
-    actions = 'set -eu\ncd /lib/modules\n'
+    # Keep the guest's checksums and HAL results separate from concurrent
+    # serial printk output. Include the transcript on errors too.
+    actions = '''set -eu
+cd /lib/modules
+exec 3>&1
+exec >/tmp/checks
+trap 'cat /tmp/checks >&3' EXIT
+'''
     for path in list(files):
         name = Path(path).name
         if name == 'scp.ko':
@@ -195,6 +203,8 @@ key=$(cat /sys/class/misc/audio_ipi/dev)
 mknod /dev/audio_ipi c ${key%:*} ${key#*:}
 for bits in 32 64; do timeout 30 /client$bits; done
 '''
+        elif name == 'mtk-scp-audio.ko' and speaker:
+            actions += (HERE / 'ports/pcm_guest.sh').read_text() + '\n'
         elif name == 'mtk-scp-audio.ko':
             actions += '''for pass in 1 2 3; do
     insmod mtk-scp-audio.ko
@@ -210,7 +220,7 @@ done
             actions += 'insmod ' + name + '\n'
     if rv:
         actions += 'echo RV-IRQS:$(cat /sys/module/virt_rv/parameters/replies)\nrmmod virt_rv\n'
-    files.update(peer_files(probes, bundle, stage, rv, mode == 'mailbox'))
+    files.update(peer_files(probes, bundle, stage, rv, mode == 'mailbox', speaker))
     count, errors = check_versions([REPORT['read_module'](f) for f in files.values()],
                                    read_symvers(bundle / 'vmlinux.symvers'))
     require(not errors, str(errors[:3]))
@@ -218,8 +228,13 @@ done
         work = Path(tmp).resolve()
         if llvm:
             files.update({p.name: p for p in clients(llvm, work, HERE / 'ports/audio_client.c')})
-        tree, registers = tree_file(fixture, merged, work, spi=138 if mode == 'wrong-irq' else 137,
+        tree, registers = tree_file(fixture, merged, work, audio=speaker, spi=138 if mode == 'wrong-irq' else 137,
                                     mailbox=mode == 'mailbox' or rv)
+        if speaker:
+            files['pcm'] = work / 'pcm'
+            subprocess.run(['aarch64-linux-gnu-gcc', '-Os', '-static', '-Wall', '-Wextra', '-Werror',
+                            HERE / 'ports/pcm_client.c', '-o', files['pcm']], check=True)
+            subprocess.run(['fdtput', tree, '/', 'x6833b,speaker-ram'], check=True)
         if rv:
             subprocess.run(['fdtput', tree, '/', 'x6833b,rv-ram'], check=True)
         if mode == 'mailbox':
@@ -244,6 +259,8 @@ done
                 remote.acks >= 6 and f'RV-IRQS:{remote.acks}\n' in text and 'VIRT-RV: reply failed' not in text,
                 f'RV DMA mismatch: {remote.regions}, {remote.acks} replies')
         print('RV:', len(remote.audio), 'requests;', remote.acks, 'ACKs via mailbox IRQ')
+        if speaker:
+            validate_speaker(text, remote.audio)
     else:
         require(not remote.audio, 'unexpected audio traffic with stock DT')
     if llvm:
@@ -257,6 +274,27 @@ done
             text.count(board['split_btf']['mtk-scp-audio.ko'] + '  /sys/kernel/btf/mtk_scp_audio\n') == 3,
             'missing audio lifecycle checks')
     print(mode, len(files), 'objects,', count, 'versions checked')
+
+
+def validate_speaker(text, traffic):
+    for line in ('VIRT-PCM: busy pin preserved on probe failure',
+                 'VIRT-PCM: last AFE buffer released after unbind'):
+        require(text.count(line) == 1, 'missing probe rollback: ' + line)
+    for line in ('VIRT-PCM: two 128-byte descriptors, three AFE routes, pool 102400',
+                 'VIRT-PCM: IPI 42, wire scene 26, 1024 bytes consumed, five rejects',
+                 'VIRT-PCM: closed, late IRQ ignored, pool restored',
+                 'PCM-OK: 48000 Hz stereo S16_LE, 512 frames written, 256 consumed'):
+        require(text.count(line) == 3, 'incomplete ALSA playback: ' + line)
+    # These offsets are calculated from the unchanged 14 entries of scp-mem-tbl.
+    # Two 128-byte descriptors each occupy one 256-byte genpool allocation.
+    desc = [(5, 32, 0, struct.pack('<4Q', 0x73780a00, 0, 128, 0)),
+            (6, 32, 0, struct.pack('<4Q', 0x73780b00, 0, 128, 0)), (26, 0, 0, b'')]
+    address = struct.pack('<Q', 0x73780a00)
+    play = [(1, 0, 0, b''), (4, 8, 0, address), (3, 8, 0, address), (10, 8, 0, address),
+            (15, 1, 0, b''), (16, 1, 0, b''), (9, 1, 0, b''), (2, 0, 0, b'')]
+    actual = [(msg, a, b, data) for scene, msg, a, b, data in traffic if scene == 26 and msg != 0x277d]
+    require(actual == desc * 2 + (desc + play) * 3, f'unexpected PCM commands: {actual!r}')
+    print('ASoC: three 48 kHz streams, 21 direct IRQs, busy pin and late AFE release verified')
 
 
 def validate(text, mode):
@@ -280,6 +318,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in 'pair bundle stage drm trial probes merged fixture busybox firmware log'.split():
         parser.add_argument(name, type=Path)
-    parser.add_argument('--mode', choices=('board', 'wrong-irq', 'mailbox', 'rv'), default='board')
+    parser.add_argument('--mode', choices=('board', 'wrong-irq', 'mailbox', 'rv', 'speaker'), default='board')
     parser.add_argument('--llvm', type=Path, help='exercise both stock audio HAL layouts')
     execute(**vars(parser.parse_args()))

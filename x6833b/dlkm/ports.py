@@ -18,9 +18,11 @@ PERF_MODES = ('pnp', 'perf', 'perf-test')
 GC_MODES = ('gc', 'gc-test')
 GC_PROVIDERS = ['mtk_disp_notify', 'transsion_tranlog']
 BOARD_TESTS = {'tran-sched-probe', 'scp-audio-iter-test', 'fs3001-lifecycle-test'}
-SCP_TESTS = {'virt-fmeter': 'clk_common', 'virt-scp': 'scp', 'virt-rv': 'scp',
-             'virt-mailbox': 'mtk_scp_audiocommon'}
+SCP_TESTS = {'virt-fmeter': {'clk_common'}, 'virt-scp': {'scp'}, 'virt-rv': {'scp'},
+             'virt-mailbox': {'mtk_scp_audiocommon'},
+             'virt-speaker': {'mtk_scp_audio', 'scp', 'mtk_tinysys_ipi'}}
 TINYSYS = {'scp.ko': '5c6f82b79470b96550a56dcdaabd3e033116ffc87e59e863134526a3d72ff4c9',
+           'mtk-scp-audio.ko': 'f6068b893216d63d748e244d135ffa2883abaa5088517e798b33762ccba6ab0a',
            'mtk-scp-audiocommon.ko': 'f04a6adc7616e777488c76bfcc0bd0151f6a6fd9af010e75c71a703624d04d5a',
            'audio_ipi.ko': '183e1993b83f9e4f918d132521672d793c97b7691adf778c365b08009010e218'}
 AUDIO_IMPORTS = set(('hook_scp_ipi_queue_recv_msg_handler is_audio_mbox_init_done is_scp_ready '
@@ -46,7 +48,8 @@ def prepare(src, out, mode):
     if mode == 'scp-test':
         for n in SCP_TESTS:
             files[n + '.c'] = HERE / 'ports' / (n + '.c')
-        return files, ['clk-common', 'scp', 'mtk-scp-audiocommon'], set(SCP_TESTS)
+        return files, ['clk-common', 'scp', 'mtk-scp-audiocommon', 'mtk-scp-audio',
+                       'mtk_tinysys_ipi'], set(SCP_TESTS)
     if mode == 'board-test':
         for n in sorted(BOARD_TESTS):
             files[n + '.c'] = HERE.parent / 'tests' / (n + '.c')
@@ -128,6 +131,19 @@ def verify_providers(bundle, out):
                 exports.keys() - ref_exports.keys() != extras:
             raise ValueError('unexpected provider or export contract: ' + name)
         ref, actual = [REPORT['read_module'](p) for p in (before, after)]
+        if name == 'mtk-scp-audio.ko':
+            required = {'audio_scp_register_client', 'audio_scp_unregister_client', 'mtk_ipi_register',
+                        'mtk_ipi_unregister', 'audio_task_register_callback', 'audio_task_unregister_callback',
+                        'disable_irq', 'enable_irq', 'synchronize_srcu', 'snd_soc_unregister_component',
+                        'gen_pool_avail', 'gen_pool_destroy', 'is_audio_mbox_init_done'}
+            before_api, after_api = (module_versions(p)[0] for p in (before, after))
+            if set(ref.depends) != set(actual.depends) or ref.aliases != actual.aliases or \
+                    ref.vermagic != actual.vermagic or not required <= after_api.keys() or \
+                    {'scp_A_register_notify', 'tasklet_setup'} & after_api.keys() or \
+                    any(after_api[k] != before_api[k] for k in after_api.keys() & before_api.keys()):
+                raise ValueError('unexpected SCP PCM lifecycle or ABI')
+            result[name] = {'reference': h, 'exports': len(exports), 'transports': sorted(actual.depends)}
+            continue
         if name == 'mtk-scp-audiocommon.ko':
             legacy = {s.replace('scp-audio-mbox', 'scp_audio_mbox') for s in ref.aliases}
             if set(actual.depends) != set(ref.depends) or set(actual.aliases) != set(ref.aliases) | legacy or \
@@ -162,9 +178,9 @@ def verify_providers(bundle, out):
 
 def verify(bundle, out, mode):
     if mode == 'scp-test':
-        for n, provider in SCP_TESTS.items():
+        for n, providers in SCP_TESTS.items():
             m = REPORT['read_module'](out / (n + '.ko'))
-            if m.depends != (provider,) or module_export_records(m.path):
+            if set(m.depends) != providers or module_export_records(m.path):
                 raise ValueError('unexpected SCP test interface: ' + n)
         return {'fixtures': sorted(SCP_TESTS)}
     if mode == 'board-test':

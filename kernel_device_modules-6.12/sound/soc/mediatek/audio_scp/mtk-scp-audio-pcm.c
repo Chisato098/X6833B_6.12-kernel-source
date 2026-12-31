@@ -7,11 +7,15 @@
 #include "scp.h"
 #include "mtk-scp-audio-mem-control.h"
 #include "scp_audio_iter.h"
+#include <linux/srcu.h>
+#include <audio_ipi_wire.h>
 #include <audio_task_manager.h>
 
-static int rv_standby_flag;//TODO
+static bool rv_standby = true;
 static struct mtk_base_afe *audio_afe;
-static struct mbox_msg *mbox_msg_temp;
+DEFINE_STATIC_SRCU(scp_pcm_readers);
+static bool pcm_active;
+static unsigned int speaker_irq;
 static int mscpSpkProcessEnable;
 //#define DEBUG_VERBOSE_IRQ
 //#define DEBUG_VERBOSE
@@ -50,20 +54,28 @@ int scp_audio_dai_register(struct platform_device *pdev, struct mtk_scp_audio_ba
 	return 0;
 };
 
+static void scp_afe_detach(void *data)
+{
+	guard(mutex)(&scp_audio_mem_lock);
+	if (audio_afe == data)
+		audio_afe = NULL;
+}
+
 int scp_set_audio_afe(struct mtk_base_afe *afe)
 {
-	audio_afe = afe;
-	return 0;
+	int ret;
+
+	guard(mutex)(&scp_audio_mem_lock);
+	if (!afe || !afe->dev || !afe->memif || afe->memif_size <= 0)
+		return -EINVAL;
+	if (audio_afe)
+		return audio_afe == afe ? 0 : -EBUSY;
+	ret = devm_add_action(afe->dev, scp_afe_detach, afe);
+	if (!ret)
+		audio_afe = afe;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(scp_set_audio_afe);
-
-struct mtk_base_afe *scp_get_audio_afe(void)
-{
-	if (audio_afe == NULL)
-		pr_info("%s audio_afe == NULL", __func__);
-
-	return audio_afe;
-}
 
 /* scene <--> dai mapping */
 int get_scene_by_daiid(int id)
@@ -113,22 +125,24 @@ int get_feature_by_daiid(int id)
 	return scp_audio_feature[id];
 }
 
-int get_daiid_by_afeid(int id)
+static int scp_dai_by_memif(int id)
 {
 	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
 
-	if (scp_audio == NULL)
+	lockdep_assert_held(&scp_audio_mem_lock);
+	if (!scp_audio || id < 0)
 		return -1;
-	//TODO if (id < 0 || id >= SCP_AUD_TASK_DAI_NUM) {
-	//	pr_info("%s(), id err: %d\n", __func__, id);
-	//	return -1;
-	//}
 	if (id == scp_audio->ul_memif ||
 	    id == scp_audio->dl_memif ||
 	    id == scp_audio->ref_memif)
 		return SCP_AUD_TASK_SPK_PROCESS_ID;
-	else
-		return -1;
+	return -1;
+}
+
+int get_daiid_by_afeid(int id)
+{
+	guard(mutex)(&scp_audio_mem_lock);
+	return scp_dai_by_memif(id);
 }
 EXPORT_SYMBOL(get_daiid_by_afeid);
 
@@ -208,75 +222,34 @@ EXPORT_SYMBOL(mtk_scp_audio_ipi_send);
 /* get scene for ipi set/get buf API */
 int mtk_get_ipi_buf_scene_rv(void)
 {
-	int task_scene = -1;
-
-	if (rv_standby_flag)
-		return task_scene;
-
-	//TODO if (get_task_attr(AUDIO_TASK_CALL_FINAL_ID,
-	//		  ADSP_TASK_ATTR_RUNTIME) > 0)
-	task_scene = TASK_SCENE_RV_SPK_PROCESS;
-	//else {
-	//	pr_info("%s(), spk process not enabled\n", __func__);
-	//	return result;
-	//}
-
-	return task_scene;
+	return READ_ONCE(rv_standby) ? -1 : TASK_SCENE_RV_SPK_PROCESS;
 }
 EXPORT_SYMBOL(mtk_get_ipi_buf_scene_rv);
 
 int send_task_sharemem_to_scp(struct mtk_scp_audio_base *scp_audio, int daiid)
 {
-	int ret = 0;
 	struct scp_aud_task_base *task_base;
-	struct ipi_msg_t ipi_msg;
+	struct audio_dsp_dram msg = {};
+	int ret, scene;
 
-	pr_info("%s(+)\n", __func__);
-
-	if (scp_audio == NULL) {
-		pr_info("%s scp_audio == NULL\n", __func__);
-		return -1;
-	}
-
-	if (daiid < 0 || daiid >= SCP_AUD_TASK_DAI_NUM) {
-		pr_info("%s daiid = %d\n", __func__, daiid);
-		return -1;
-	}
-
-	task_base = get_taskbase_by_daiid(daiid);
-
-	/* send share message to scp side */
-	memcpy((void *)task_base->ipi_payload_buf,
-	       (void *)&task_base->msg_atod_share_buf,
-	       sizeof(struct audio_dsp_dram));
-
-	ret = audio_send_ipi_msg(
-		&ipi_msg, get_scene_by_daiid(daiid),
-		AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
-		AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_MSGA2DSHAREMEM,
-		sizeof(struct audio_dsp_dram), 0,
-		(char *)task_base->ipi_payload_buf);
+	if (!scp_audio || daiid < 0 || daiid >= SCP_AUD_TASK_DAI_NUM)
+		return -EINVAL;
+	task_base = &scp_audio->task_base[daiid];
+	scene = get_scene_by_daiid(daiid);
+	/* Retain the 32-byte firmware layout. AP virtual addresses have no
+	 * meaning on RV; only the bus address and byte count are shared.
+	 */
+	static_assert(sizeof(msg) == MAX_PAYLOAD_SIZE);
+	msg.phy_addr = task_base->msg_atod_share_buf.phy_addr;
+	msg.size = task_base->msg_atod_share_buf.size;
+	ret = mtk_scp_audio_ipi_send(scene, AUDIO_IPI_PAYLOAD, AUDIO_IPI_MSG_BYPASS_ACK,
+				     AUDIO_DSP_TASK_MSGA2DSHAREMEM, sizeof(msg), 0, (char *)&msg);
 	if (ret)
-		pr_info("%s(), dai [%d]send a2d ipi fail\n",
-			__func__, daiid);
-
-	/* send share message to SCP side */
-	memcpy((void *)task_base->ipi_payload_buf,
-	       (void *)&task_base->msg_dtoa_share_buf,
-	       sizeof(struct audio_dsp_dram));
-
-	ret = audio_send_ipi_msg(
-		&ipi_msg, get_scene_by_daiid(daiid),
-		AUDIO_IPI_LAYER_TO_DSP, AUDIO_IPI_PAYLOAD,
-		AUDIO_IPI_MSG_BYPASS_ACK, AUDIO_DSP_TASK_MSGD2ASHAREMEM,
-		sizeof(struct audio_dsp_dram), 0,
-		(char *)task_base->ipi_payload_buf);
-	if (ret)
-		pr_info("%s(), dai [%d]send d2a ipi fail\n",
-			__func__, daiid);
-
-	pr_info("%s(-)\n", __func__);
-	return 0;
+		return ret;
+	msg.phy_addr = task_base->msg_dtoa_share_buf.phy_addr;
+	msg.size = task_base->msg_dtoa_share_buf.size;
+	return mtk_scp_audio_ipi_send(scene, AUDIO_IPI_PAYLOAD, AUDIO_IPI_MSG_BYPASS_ACK,
+				      AUDIO_DSP_TASK_MSGD2ASHAREMEM, sizeof(msg), 0, (char *)&msg);
 }
 
 int get_audio_mem_type(struct snd_pcm_substream *substream)
@@ -365,13 +338,20 @@ int afe_pcm_ipi_to_scp(int command, struct snd_pcm_substream *substream,
 {
 	int ret = 0, daiid;
 	struct audio_hw_buffer *audio_hwbuf;
-	struct mtk_base_afe_memif *memif = &afe->memif[dai->id];
+	struct mtk_base_afe_memif *memif;
 	struct scp_aud_task_base *task_base;
 	const char *task_name;
 	unsigned long vaddr;
 	dma_addr_t paddr;
 
-	daiid = get_daiid_by_afeid(dai->id);
+	if (!afe || !afe->memif || !dai || dai->id < 0 || dai->id >= afe->memif_size ||
+	    !substream || !substream->runtime)
+		return -EINVAL;
+	guard(mutex)(&scp_audio_mem_lock);
+	if (READ_ONCE(rv_standby))
+		return -ENODEV;
+	memif = &afe->memif[dai->id];
+	daiid = scp_dai_by_memif(dai->id);
 	if (daiid < 0 || daiid >= SCP_AUD_TASK_DAI_NUM)
 		return -1;
 	task_name = get_taskname_by_daiid(daiid);
@@ -379,7 +359,7 @@ int afe_pcm_ipi_to_scp(int command, struct snd_pcm_substream *substream,
 
 	pr_info("%s(), %s send cmd 0x%x\n", __func__, task_name, command);
 
-	if (task_base->msg_atod_share_buf.phy_addr <= 0 ||
+	if (!task_base || !task_base->msg_atod_share_buf.phy_addr ||
 	    !task_base->msg_atod_share_buf.va_addr) {
 		pr_warn("%s msg_atod_share_buf error!\n", __func__);
 		return -1;
@@ -397,11 +377,9 @@ int afe_pcm_ipi_to_scp(int command, struct snd_pcm_substream *substream,
 		 * or send to task with prepare status
 		 */
 
-		set_aud_buf_attr(audio_hwbuf,
-				 substream,
-				 params,
-				 memif->irq_usage,
-				 dai);
+		ret = set_aud_buf_attr(audio_hwbuf, substream, params, memif->irq_usage, dai);
+		if (ret < 0)
+			return ret;
 		ret = mtk_scp_audio_ipi_send(get_scene_by_daiid(daiid),
 				       AUDIO_IPI_PAYLOAD,
 				       AUDIO_IPI_MSG_NEED_ACK,
@@ -412,11 +390,9 @@ int afe_pcm_ipi_to_scp(int command, struct snd_pcm_substream *substream,
 				       &paddr);
 		break;
 	case AUDIO_DSP_TASK_PCM_HWFREE:
-		set_aud_buf_attr(audio_hwbuf,
-				 substream,
-				 params,
-				 memif->irq_usage,
-				 dai);
+		ret = set_aud_buf_attr(audio_hwbuf, substream, params, memif->irq_usage, dai);
+		if (ret < 0)
+			return ret;
 		/* send to task with prepare status */
 		ret = mtk_scp_audio_ipi_send(get_scene_by_daiid(daiid),
 				       AUDIO_IPI_MSG_ONLY,
@@ -435,24 +411,28 @@ int afe_pcm_ipi_to_scp(int command, struct snd_pcm_substream *substream,
 }
 EXPORT_SYMBOL_GPL(afe_pcm_ipi_to_scp);
 
-void mtk_reset_memif_sharemem(int memif_num)
+static struct mtk_base_afe_memif *scp_memif(int id)
 {
-	struct mtk_base_afe_memif *memif;
+	lockdep_assert_held(&scp_audio_mem_lock);
+	if (!audio_afe || !audio_afe->memif || id < 0 || id >= audio_afe->memif_size)
+		return NULL;
+	return &audio_afe->memif[id];
+}
 
-	if (audio_afe == NULL)
-		return;
+static void mtk_reset_memif_sharemem(int id)
+{
+	struct mtk_base_afe_memif *memif = scp_memif(id);
 
-	if (memif_num >= 0) {
-		memif = &audio_afe->memif[memif_num];
-		if (memif && memif->use_scp_share_mem)
-			memif->use_scp_share_mem = 0;
-	}
+	if (memif)
+		memif->use_scp_share_mem = 0;
 }
 
 void mtk_reset_scp_audio_sharemem(void)
 {
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
+	struct mtk_scp_audio_base *scp_audio;
 
+	guard(mutex)(&scp_audio_mem_lock);
+	scp_audio = get_scp_audio_base();
 	if (scp_audio == NULL)
 		return;
 	mtk_reset_memif_sharemem(scp_audio->dl_memif);
@@ -460,18 +440,21 @@ void mtk_reset_scp_audio_sharemem(void)
 	mtk_reset_memif_sharemem(scp_audio->ref_memif);
 }
 
-int mtk_reinit_scp_audio(void)
+static int mtk_reinit_scp_audio(void)
 {
 	int ret = 0, scene = 0, daiid = 0;
 
 	for (daiid = 0; daiid < SCP_AUD_TASK_DAI_NUM; daiid++) {
-		send_task_sharemem_to_scp(get_scp_audio_base(), daiid);
+		ret = send_task_sharemem_to_scp(get_scp_audio_base(), daiid);
+		if (ret)
+			return ret;
 		scene = get_scene_by_daiid(daiid);
 		ret = mtk_scp_audio_ipi_send(scene, AUDIO_IPI_MSG_ONLY,
 					     AUDIO_IPI_MSG_BYPASS_ACK,
 					     AUDIO_DSP_TASK_RESET,
 					     0, 0, NULL);
-		pr_info("%s scene = %d\n", __func__, scene);
+		if (ret)
+			return ret;
 	}
 	return ret;
 }
@@ -483,12 +466,11 @@ int scp_audio_pcm_recover_event(struct notifier_block *this,
 	switch (event) {
 	case SCP_EVENT_READY: {
 		pr_info("%s(), SCP_EVENT_READY\n", __func__);
-		mtk_reinit_scp_audio();
-		rv_standby_flag = 0;
+		WRITE_ONCE(rv_standby, !!mtk_reinit_scp_audio());
 		break;
 	}
 	case SCP_EVENT_STOP:
-		rv_standby_flag = 1;
+		WRITE_ONCE(rv_standby, true);
 		mtk_reset_scp_audio_sharemem(); //Release memif ctrl back to AP
 		pr_info("%s(), SCP_EVENT_STOP\n", __func__);
 		break;
@@ -526,124 +508,58 @@ static int is_scp_ready_get(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
-static int scp_dl_sharemem_get(struct snd_kcontrol *kcontrol,
-			       struct snd_ctl_elem_value *ucontrol)
+enum scp_audio_route { ROUTE_DL, ROUTE_UL, ROUTE_IV };
+
+static int scp_sharemem_control(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol, bool set)
 {
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
+	struct soc_mixer_control *ctl = (void *)kcontrol->private_value;
+	struct mtk_scp_audio_base *audio;
 	struct mtk_base_afe_memif *memif;
-	int memif_num = -1;
+	long level;
 
-	if (scp_audio == NULL)
-		return -1;
-
-	memif_num = scp_audio->dl_memif;
-
-	if (memif_num < 0)
-		return 0;
-
-	memif = &audio_afe->memif[memif_num];
-	ucontrol->value.integer.value[0] = memif->use_scp_share_mem;
-
-	return 0;
-}
-
-static int scp_dl_sharemem_set(struct snd_kcontrol *kcontrol,
-			       struct snd_ctl_elem_value *ucontrol)
-{
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct mtk_base_afe_memif *memif;
-	int memif_num = -1;
-
-	if (scp_audio == NULL)
-		return -1;
-
-	memif_num = scp_audio->dl_memif;
-	if (memif_num >= 0) {
-		memif = &audio_afe->memif[memif_num];
-		memif->use_scp_share_mem = ucontrol->value.integer.value[0];
+	guard(mutex)(&scp_audio_mem_lock);
+	audio = get_scp_audio_base();
+	if (!audio)
+		return -ENODEV;
+	switch (ctl->shift) {
+	case ROUTE_DL:
+		memif = scp_memif(audio->dl_memif);
+		break;
+	case ROUTE_UL:
+		memif = scp_memif(audio->ul_memif);
+		break;
+	case ROUTE_IV:
+		memif = scp_memif(audio->ref_memif);
+		break;
+	default:
+		return -EINVAL;
 	}
-
-	return 0;
-}
-
-static int scp_ul_sharemem_get(struct snd_kcontrol *kcontrol,
-			       struct snd_ctl_elem_value *ucontrol)
-{
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct mtk_base_afe_memif *memif;
-	int memif_num = -1;
-
-	if (scp_audio == NULL)
-		return -1;
-
-	memif_num = scp_audio->ul_memif;
-
-	if (memif_num < 0)
+	if (!memif)
+		return -ENODEV;
+	if (!set) {
+		ucontrol->value.integer.value[0] = memif->use_scp_share_mem;
 		return 0;
-
-	memif = &audio_afe->memif[memif_num];
-	ucontrol->value.integer.value[0] = memif->use_scp_share_mem;
-
-	return 0;
-}
-
-static int scp_ul_sharemem_set(struct snd_kcontrol *kcontrol,
-			       struct snd_ctl_elem_value *ucontrol)
-{
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct mtk_base_afe_memif *memif;
-	int memif_num = -1;
-
-	if (scp_audio == NULL)
-		return -1;
-
-	memif_num = scp_audio->ul_memif;
-	if (memif_num >= 0) {
-		memif = &audio_afe->memif[memif_num];
-		memif->use_scp_share_mem = ucontrol->value.integer.value[0];
 	}
-
-	return 0;
-}
-
-static int scp_ref_sharemem_get(struct snd_kcontrol *kcontrol,
-			       struct snd_ctl_elem_value *ucontrol)
-{
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct mtk_base_afe_memif *memif;
-	int memif_num = -1;
-
-	if (scp_audio == NULL)
-		return -1;
-
-	memif_num = scp_audio->ref_memif;
-
-	if (memif_num < 0)
+	level = ucontrol->value.integer.value[0];
+	if (level != 0 && level != 1)
+		return -EINVAL;
+	if (level && READ_ONCE(rv_standby))
+		return -EAGAIN;
+	if (memif->use_scp_share_mem == level)
 		return 0;
-
-	memif = &audio_afe->memif[memif_num];
-	ucontrol->value.integer.value[0] = memif->use_scp_share_mem;
-
-	return 0;
+	memif->use_scp_share_mem = level;
+	return 1;
 }
 
-static int scp_ref_sharemem_set(struct snd_kcontrol *kcontrol,
-			       struct snd_ctl_elem_value *ucontrol)
+static int scp_sharemem_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
 {
-	struct mtk_scp_audio_base *scp_audio = get_scp_audio_base();
-	struct mtk_base_afe_memif *memif;
-	int memif_num = -1;
+	return scp_sharemem_control(kcontrol, ucontrol, false);
+}
 
-	if (scp_audio == NULL)
-		return -1;
-
-	memif_num = scp_audio->ref_memif;
-	if (memif_num >= 0) {
-		memif = &audio_afe->memif[memif_num];
-		memif->use_scp_share_mem = ucontrol->value.integer.value[0];
-	}
-
-	return 0;
+static int scp_sharemem_set(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+{
+	return scp_sharemem_control(kcontrol, ucontrol, true);
 }
 
 static const struct snd_kcontrol_new scp_audio_platform_kcontrols[] = {
@@ -652,19 +568,33 @@ static const struct snd_kcontrol_new scp_audio_platform_kcontrols[] = {
 		       scp_spk_process_enable_set),
 	SOC_SINGLE_EXT("is_scp_ready", SND_SOC_NOPM, 0, 0xffff, 0,
 		       is_scp_ready_get, NULL),
-	SOC_SINGLE_EXT("mtk_scp_spk_dl_scenario",
-		       SND_SOC_NOPM, 0, 0x1, 0,
-		       scp_dl_sharemem_get,
-		       scp_dl_sharemem_set),
-	SOC_SINGLE_EXT("mtk_scp_spk_ul_scenario",
-		       SND_SOC_NOPM, 0, 0x1, 0,
-		       scp_ul_sharemem_get,
-		       scp_ul_sharemem_set),
-	SOC_SINGLE_EXT("mtk_scp_spk_iv_scenario",
-		       SND_SOC_NOPM, 0, 0x1, 0,
-		       scp_ref_sharemem_get,
-		       scp_ref_sharemem_set),
+	SOC_SINGLE_EXT("mtk_scp_spk_dl_scenario", SND_SOC_NOPM, ROUTE_DL, 1, 0,
+		       scp_sharemem_get, scp_sharemem_set),
+	SOC_SINGLE_EXT("mtk_scp_spk_ul_scenario", SND_SOC_NOPM, ROUTE_UL, 1, 0,
+		       scp_sharemem_get, scp_sharemem_set),
+	SOC_SINGLE_EXT("mtk_scp_spk_iv_scenario", SND_SOC_NOPM, ROUTE_IV, 1, 0,
+		       scp_sharemem_get, scp_sharemem_set),
 };
+
+/* Both the direct mailbox interrupt and the queued IPI can reference the
+ * current PCM stream. Stop new readers and wait before releasing its ring.
+ */
+static void scp_pcm_quiesce(void)
+{
+	/* Pair with the acquire in both RX paths before waiting for readers. */
+	smp_store_release(&pcm_active, false);
+	synchronize_srcu(&scp_pcm_readers);
+}
+
+static void scp_pcm_release(struct mtk_scp_audio_base *audio,
+			    struct scp_aud_task_base *task, struct snd_pcm_substream *stream)
+{
+	if (!task->ring_share_buf.va_addr)
+		return;
+	scp_audio_free_sharemem_ring(task, audio->genpool);
+	release_snd_dmabuffer(&stream->dma_buffer);
+	audio->release_dram_resource(audio->dev);
+}
 
 static int mtk_scp_audio_pcm_open(struct snd_soc_component *component,
 		struct snd_pcm_substream *substream)
@@ -686,8 +616,14 @@ static int mtk_scp_audio_pcm_open(struct snd_soc_component *component,
 		return -1;
 	}
 
+	if (READ_ONCE(rv_standby))
+		return -EAGAIN;
+	if (task_base->substream)
+		return -EBUSY;
 	memcpy((void *)(&(runtime->hw)), (void *)scp_aud->scp_audio_hardware,
 	       sizeof(struct snd_pcm_hardware));
+	runtime->hw.buffer_bytes_max = min_t(size_t, runtime->hw.buffer_bytes_max,
+					     gen_pool_avail(scp_aud->genpool));
 
 	scp_register_feature(feature_id);
 	/* send to task with open information */
@@ -730,6 +666,9 @@ static int mtk_scp_audio_pcm_close(struct snd_soc_component *component,
 		return -1;
 	}
 
+	if (task_base->substream != substream)
+		return -EINVAL;
+	scp_pcm_quiesce();
 	/* send to task with close information */
 	ret = mtk_scp_audio_ipi_send(get_scene_by_daiid(id),
 				     AUDIO_IPI_MSG_ONLY,
@@ -740,6 +679,7 @@ static int mtk_scp_audio_pcm_close(struct snd_soc_component *component,
 
 	scp_deregister_feature(feature_id);
 
+	scp_pcm_release(snd_soc_component_get_drvdata(component), task_base, substream);
 	task_base->substream = NULL;
 
 	return ret;
@@ -764,32 +704,18 @@ static int mtk_scp_audio_pcm_hw_params(struct snd_soc_component *component,
 		return -1;
 	}
 
+	if (task_base->substream != substream || READ_ONCE(rv_standby))
+		return -EAGAIN;
+	scp_pcm_quiesce();
+	scp_pcm_release(scp_audio, task_base, substream);
 	reset_audiobuffer_hw(&task_base->share_hw_buf);
 	reset_audiobuffer_hw(&task_base->temp_work_buf);
-	RingBuf_Reset(&task_base->ring_buf);
-
-	scp_audio->request_dram_resource(scp_audio->dev);
-
-	/* if already allocate , free it.*/
-	if (substream->dma_buffer.area) {
-		ret = scp_audio_free_sharemem_ring(task_base,
-						   scp_audio->genpool);
-		if (!ret)
-			release_snd_dmabuffer(&substream->dma_buffer);
-	}
-	if (ret < 0) {
-		pr_warn("%s err\n", __func__);
-		return -1;
-	}
-
-	/* allocate ring buffer wioth share memory */
 	ret = scp_audio_allocate_sharemem_ring(task_base,
 					       params_buffer_bytes(params),
 					       scp_audio->genpool);
-	if (ret < 0) {
-		pr_warn("%s err\n", __func__);
-		return -1;
-	}
+	if (ret < 0)
+		return ret;
+	scp_audio->request_dram_resource(scp_audio->dev);
 
 #ifdef DEBUG_VERBOSE
 	//dump_audio_dram(&task_base->msg_atod_share_buf);
@@ -828,18 +754,15 @@ static int mtk_scp_audio_pcm_hw_params(struct snd_soc_component *component,
 #endif
 
 	/* send to task with hw_param information , buffer and pcm attribute */
-	mtk_scp_audio_ipi_send(get_scene_by_daiid(id),
-			       AUDIO_IPI_PAYLOAD,
-			       AUDIO_IPI_MSG_NEED_ACK, AUDIO_DSP_TASK_HWPARAM,
-			       sizeof(task_base->msg_atod_share_buf.phy_addr),
-			       0,
-			       (char *)&task_base->msg_atod_share_buf.phy_addr);
-
-	return ret;
-
+	ret = mtk_scp_audio_ipi_send(get_scene_by_daiid(id), AUDIO_IPI_PAYLOAD,
+				     AUDIO_IPI_MSG_NEED_ACK, AUDIO_DSP_TASK_HWPARAM,
+				     sizeof(task_base->msg_atod_share_buf.phy_addr), 0,
+				     (char *)&task_base->msg_atod_share_buf.phy_addr);
+	if (!ret)
+		return 0;
 error:
-	pr_err("%s err\n", __func__);
-	return -1;
+	scp_pcm_release(scp_audio, task_base, substream);
+	return ret;
 }
 
 static int mtk_scp_audio_pcm_hw_free(struct snd_soc_component *component,
@@ -859,6 +782,9 @@ static int mtk_scp_audio_pcm_hw_free(struct snd_soc_component *component,
 		return -1;
 	}
 
+	if (!task_base->ring_share_buf.va_addr)
+		return 0;
+	scp_pcm_quiesce();
 	/* send to task with free status */
 	ret = mtk_scp_audio_ipi_send(get_scene_by_daiid(id),
 				     AUDIO_IPI_MSG_ONLY,
@@ -869,17 +795,8 @@ static int mtk_scp_audio_pcm_hw_free(struct snd_soc_component *component,
 		pr_info("%s ret[%d]\n", __func__, ret);
 
 
-	if (scp_audio->genpool != NULL && substream->dma_buffer.area) {
-		ret = scp_audio_free_sharemem_ring(task_base,
-						   scp_audio->genpool);
-		if (!ret)
-			release_snd_dmabuffer(&substream->dma_buffer);
-	}
-
-	/* reset buf setting */
-	ret = reset_audiobuffer_hw(&task_base->share_hw_buf);
-
-	scp_audio->release_dram_resource(scp_audio->dev);
+	scp_pcm_release(scp_audio, task_base, substream);
+	reset_audiobuffer_hw(&task_base->share_hw_buf);
 
 	return ret;
 }
@@ -893,7 +810,7 @@ static int mtk_scp_audio_pcm_hw_prepare(struct snd_soc_component *component,
 	int id = cpu_dai->id;
 	struct scp_aud_task_base *task_base = get_taskbase_by_daiid(id);
 	void *ipi_audio_buf; /* dsp <-> audio data struct */
-	struct audio_hw_buffer *hw_buf = &task_base->share_hw_buf;
+	struct audio_hw_buffer *hw_buf;
 	const char *task_name = get_taskname_by_daiid(id);
 
 	pr_info("%s(), %s\n", __func__, task_name);
@@ -902,6 +819,10 @@ static int mtk_scp_audio_pcm_hw_prepare(struct snd_soc_component *component,
 		return -1;
 	}
 
+	if (!task_base->ring_share_buf.va_addr || READ_ONCE(rv_standby))
+		return -EAGAIN;
+	scp_pcm_quiesce();
+	hw_buf = &task_base->share_hw_buf;
 	/* The data type of stop_threshold in userspace is unsigned int.
 	 * However its data type in kernel space is unsigned long.
 	 * It needs to convert to ULONG_MAX in kernel space
@@ -932,13 +853,14 @@ static int mtk_scp_audio_pcm_hw_prepare(struct snd_soc_component *component,
 	       sizeof(struct audio_hw_buffer));
 
 	/* send to task with prepare status */
-	mtk_scp_audio_ipi_send(get_scene_by_daiid(id),
-			       AUDIO_IPI_PAYLOAD,
-			       AUDIO_IPI_MSG_NEED_ACK,
-			       AUDIO_DSP_TASK_PREPARE,
-			       sizeof(task_base->msg_atod_share_buf.phy_addr),
-			       0,
-			       (char *)&task_base->msg_atod_share_buf.phy_addr);
+	ret = mtk_scp_audio_ipi_send(get_scene_by_daiid(id), AUDIO_IPI_PAYLOAD,
+				     AUDIO_IPI_MSG_NEED_ACK, AUDIO_DSP_TASK_PREPARE,
+				     sizeof(task_base->msg_atod_share_buf.phy_addr), 0,
+				     (char *)&task_base->msg_atod_share_buf.phy_addr);
+	if (!ret) {
+		/* Publish the prepared stream and ring before accepting periods. */
+		smp_store_release(&pcm_active, true);
+	}
 	return ret;
 }
 
@@ -1212,8 +1134,13 @@ static bool mtk_scp_aud_check_exception(struct mtk_scp_audio_base *scp_aud,
 
 	/* reset message */
 	if (ipi_msg && ipi_msg->param2 == SCP_DL_CONSUME_RESET) {
+		unsigned long flags;
+
 		pr_info("%s() %s scp audio reset\n", __func__, task_name);
+		spin_lock_irqsave(&task_base->ringbuf_lock, flags);
 		RingBuf_Reset(&task_base->ring_buf);
+		RingBuf_Bridge_Reset(&task_base->share_hw_buf.aud_buffer.buf_bridge);
+		spin_unlock_irqrestore(&task_base->ringbuf_lock, flags);
 		snd_pcm_period_elapsed(task_base->substream);
 		return true;
 	}
@@ -1231,67 +1158,31 @@ static bool mtk_scp_aud_check_exception(struct mtk_scp_audio_base *scp_aud,
 
 }
 
-static void mtk_scp_aud_dl_consume_handler(struct mtk_scp_audio_base *scp_aud,
-				       struct ipi_msg_t *ipi_msg, int id)
+static void scp_pcm_consume(struct scp_aud_task_base *task, u64 read)
 {
-	struct scp_aud_task_base *task_base = get_taskbase_by_daiid(id);
-	spinlock_t *ringbuf_lock = &task_base->ringbuf_lock;
-	struct snd_pcm_substream *substream;
-	unsigned long flags = 0;
+	struct snd_pcm_substream *stream = task->substream;
+	struct ringbuf_bridge *bridge = &task->share_hw_buf.aud_buffer.buf_bridge;
+	struct RingBuf *ring = &task->ring_buf;
+	unsigned long flags;
+	u64 delta;
 
-	if (!task_base) {
-		pr_info("%s(), task base NULL!\n", __func__);
+	if (!stream || stream->stream != SNDRV_PCM_STREAM_PLAYBACK || !snd_pcm_running(stream))
 		return;
-	}
-
-	if (!task_base->substream) {
-		pr_info("%s(), substream NULL!\n", __func__);
-		return;
-	}
-
-	if (!snd_pcm_running(task_base->substream)) {
-		pr_info("%s(), substream not running!\n", __func__);
-		return;
-	}
-	substream = task_base->substream;
-
-
-	// handle for no restart pcm, copy audio_hw_buffer from msg payload, others from share mem
-	if ((substream->runtime->stop_threshold > substream->runtime->start_threshold) && ipi_msg) {
-		memcpy((void *)&task_base->temp_work_buf, ipi_msg->payload,
-		       sizeof(struct audio_hw_buffer));
-	} else {
-		unsigned long long read, base, end;
-
-		read = mbox_msg_temp->pRead;
-		base = task_base->temp_work_buf.aud_buffer.buf_bridge.pBufBase;
-		end = task_base->temp_work_buf.aud_buffer.buf_bridge.pBufEnd;
-		if (read < base || read > end) {
-			pr_info("%s(), wrong readidx 0x%llx from SCP!\n", __func__, read);
-			return;
-		}
-		task_base->temp_work_buf.aud_buffer.buf_bridge.pRead = mbox_msg_temp->pRead;
-	}
-
-	spin_lock_irqsave(ringbuf_lock, flags);
-	task_base->share_hw_buf.aud_buffer.buf_bridge.pRead =
-		task_base->temp_work_buf.aud_buffer.buf_bridge.pRead;
-#ifdef DEBUG_VERBOSE_IRQ
-	dump_rbuf_s("dl_consume before sync", &task_base->ring_buf);
-	dump_rbuf_bridge_s("dl_consume before sync",
-			   &task_base->share_hw_buf.aud_buffer.buf_bridge);
-#endif
-	sync_ringbuf_readidx(
-		&task_base->ring_buf,
-		&task_base->share_hw_buf.aud_buffer.buf_bridge);
-
-	spin_unlock_irqrestore(ringbuf_lock, flags);
-
-#ifdef DEBUG_VERBOSE_IRQ
-	dump_rbuf_s("dl_consume after sync", &task_base->ring_buf);
-#endif
-	/* notify subsream */
-	snd_pcm_period_elapsed(task_base->substream);
+	spin_lock_irqsave(&task->ringbuf_lock, flags);
+	if (!bridge->bufLen || read < bridge->pBufBase || read > bridge->pBufEnd)
+		goto invalid;
+	delta = read >= bridge->pRead ? read - bridge->pRead :
+		bridge->bufLen - (bridge->pRead - read);
+	if (!delta || delta > ring->datacount)
+		goto invalid;
+	RingBuf_update_readptr(ring, delta);
+	bridge->pRead = read == bridge->pBufEnd ? bridge->pBufBase : read;
+	bridge->datacount = ring->datacount;
+	spin_unlock_irqrestore(&task->ringbuf_lock, flags);
+	snd_pcm_period_elapsed(stream);
+	return;
+invalid:
+	spin_unlock_irqrestore(&task->ringbuf_lock, flags);
 }
 
 static void mtk_scp_aud_dl_handler(struct mtk_scp_audio_base *scp_aud,
@@ -1334,7 +1225,7 @@ static void mtk_scp_aud_ul_handler(struct mtk_scp_audio_base *scp_aud,
 		return;
 	}
 
-	if (!task_base->substream) {
+	if (!task_base->substream || task_base->substream->stream != SNDRV_PCM_STREAM_CAPTURE) {
 		pr_info("%s substream NULL\n", __func__);
 		return;
 	}
@@ -1426,16 +1317,19 @@ void scp_aud_ipi_handler(struct mtk_scp_audio_base *scp_aud,
 	case AUDIO_DSP_TASK_IRQUL:
 		mtk_scp_aud_ul_handler(scp_aud, ipi_msg, id);
 		break;
-	case AUDIO_DSP_TASK_DL_CONSUME_DATA:
+	case AUDIO_DSP_TASK_DL_CONSUME_DATA: {
+		struct audio_hw_buffer hw;
+
 		/* check exceptions in consume message */
 		if (mtk_scp_aud_check_exception(scp_aud, ipi_msg, id))
 			break;
-
-		/* Handle consume message for the platforms
-		 * which not support audio IRQ.
-		 */
-		mtk_scp_aud_dl_consume_handler(scp_aud, ipi_msg, id);
+		if (ipi_msg->data_type != AUDIO_IPI_PAYLOAD || ipi_msg->payload_size != sizeof(hw))
+			break;
+		static_assert(sizeof(hw) <= sizeof(ipi_msg->payload));
+		memcpy(&hw, ipi_msg->payload, sizeof(hw));
+		scp_pcm_consume(&scp_aud->task_base[id], hw.aud_buffer.buf_bridge.pRead);
 		break;
+	}
 	default:
 		break;
 	}
@@ -1444,19 +1338,15 @@ void scp_aud_ipi_handler(struct mtk_scp_audio_base *scp_aud,
 void scp_audio_pcm_ipi_recv(struct ipi_msg_t *ipi_msg)
 {
 	struct mtk_scp_audio_base *scp_aud = get_scp_audio_base();
+	int idx;
 
-	if (ipi_msg == NULL) {
-		pr_info("%s ipi_msg == NULL\n", __func__);
+	if (!scp_aud || !ipi_msg || ipi_msg->task_scene != TASK_SCENE_RV_SPK_PROCESS)
 		return;
-	}
-
-	if (!is_audio_task_dsp_ready(ipi_msg->task_scene)) {
-		pr_info("%s(), is_scp_ready send false\n", __func__);
-		return;
-	}
-
-	if (scp_aud->ipi_ops.ipi_handler)
+	idx = srcu_read_lock(&scp_pcm_readers);
+	/* Match prepare and quiesce across the audio queue and the direct IRQ. */
+	if (smp_load_acquire(&pcm_active) && !READ_ONCE(rv_standby))
 		scp_aud->ipi_ops.ipi_handler(scp_aud, ipi_msg);
+	srcu_read_unlock(&scp_pcm_readers, idx);
 }
 
 static snd_pcm_uframes_t mtk_scp_audio_pcm_pointer_ul
@@ -1517,73 +1407,93 @@ static snd_pcm_uframes_t mtk_scp_audiohw_pcm_pointer
 		return mtk_scp_audio_pcm_pointer_ul(substream);
 }
 
-static int scp_audio_mbox_recv_handler(unsigned int id,
-				void *prdata,
-				void *data,
-				unsigned int len)
+static int scp_audio_mbox_recv_handler(unsigned int id, void *prdata, void *data, unsigned int len)
 {
-	int daiid;
+	struct mtk_scp_audio_base *audio = prdata;
+	struct mbox_msg msg;
+	int idx;
 
-	memcpy((void *)mbox_msg_temp, data, sizeof(struct mbox_msg));
-	daiid = get_daiid_by_scene(mbox_msg_temp->scene_id);
-	mtk_scp_aud_dl_consume_handler(get_scp_audio_base(), NULL, daiid);
-
+	if (id != IPI_IN_RV_SPK_PROCESS || !audio || !data || len < sizeof(msg))
+		return -EINVAL;
+	memcpy(&msg, data, sizeof(msg));
+	/* The direct mailbox carries a full 32-bit scene, unlike the IPI header. */
+	if (msg.scene_id != audio_scene_to_wire(TASK_SCENE_RV_SPK_PROCESS))
+		return -EINVAL;
+	idx = srcu_read_lock(&scp_pcm_readers);
+	/* Pair with prepare before touching the ring in IRQ context. */
+	if (smp_load_acquire(&pcm_active) && !READ_ONCE(rv_standby))
+		scp_pcm_consume(&audio->task_base[SCP_AUD_TASK_SPK_PROCESS_ID], msg.pRead);
+	srcu_read_unlock(&scp_pcm_readers, idx);
 	return 0;
 }
 
-static void scp_audio_tasklet_hdl(struct tasklet_struct *t)
+int scp_audio_attach(struct mtk_scp_audio_base *audio)
 {
-	int daiid = get_daiid_by_scene(mbox_msg_temp->scene_id);
-	struct scp_aud_task_base *task_base = get_taskbase_by_daiid(daiid);
+	struct mtk_mbox_device *boxes = scp_ipidev.mbdev;
+	struct mtk_mbox_pin_recv *pin;
+	void *buf;
+	int ret, irq;
 
-	pr_debug("%s(), scene: %x, msgid: %x, read: %llx, work read: %llx",
-		__func__,
-		mbox_msg_temp->scene_id,
-		mbox_msg_temp->msg_id,
-		mbox_msg_temp->pRead,
-		task_base->temp_work_buf.aud_buffer.buf_bridge.pRead);
-	mtk_scp_aud_dl_consume_handler(get_scp_audio_base(), NULL, daiid);
+	static_assert(SCP_AUD_TASK_DAI_NUM == 1);
+	static_assert(IPI_IN_RV_SPK_PROCESS < SCP_IPI_COUNT);
+	if (!scp_ipidev.ipi_inited || !scp_ipidev.table || !boxes || !boxes->info_table)
+		return -ENODEV;
+	pin = scp_ipidev.table[IPI_IN_RV_SPK_PROCESS].pin_recv;
+	if (!pin || pin->mbox >= boxes->count || pin->chan_id != IPI_IN_RV_SPK_PROCESS ||
+	    pin->recv_opt != MBOX_RECV_MESSAGE || pin->cb_ctx_opt != MBOX_CB_IN_ISR ||
+	    pin->msg_size < sizeof(struct mbox_msg) / MBOX_SLOT_SIZE)
+		return -EINVAL;
+#ifdef MTK_AUDIO_IPI_X6833B
+	static_assert(IPI_IN_RV_SPK_PROCESS == 42 && RVSPKPROCESS_FEATURE_ID == 14);
+	if (pin->mbox != 2 || pin->msg_size != 8)
+		return -EINVAL;
+#endif
+	irq = boxes->info_table[pin->mbox].irq_num;
+	if (irq <= 0)
+		return -ENXIO;
+	/* The mailbox copies all eight slots before calling the consumer of
+	 * the first four. The receive buffer must hold the entire pin.
+	 */
+	buf = devm_kcalloc(audio->dev, pin->msg_size, MBOX_SLOT_SIZE, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	ret = audio_task_register_callback(TASK_SCENE_RV_SPK_PROCESS, scp_audio_pcm_ipi_recv);
+	if (ret)
+		return ret;
+	/* Registration updates the IRQ handler, buffer and private data separately. */
+	disable_irq(irq);
+	ret = mtk_ipi_register(&scp_ipidev, IPI_IN_RV_SPK_PROCESS,
+			       scp_audio_mbox_recv_handler, audio, buf);
+	enable_irq(irq);
+	if (ret != IPI_ACTION_DONE) {
+		audio_task_unregister_callback(TASK_SCENE_RV_SPK_PROCESS, scp_audio_pcm_ipi_recv);
+		return ret == IPI_DUPLEX ? -EBUSY : -ENODEV;
+	}
+	speaker_irq = irq;
+	return 0;
+}
+
+void scp_audio_detach(struct mtk_scp_audio_base *audio)
+{
+	struct mtk_mbox_pin_recv *pin = scp_ipidev.table[IPI_IN_RV_SPK_PROCESS].pin_recv;
+
+	WRITE_ONCE(rv_standby, true);
+	/* disable_irq() synchronizes the shared line. No deferred tasklet
+	 * retains this device or its receive buffer past the handler.
+	 */
+	disable_irq(speaker_irq);
+	if (pin->prdata == audio)
+		mtk_ipi_unregister(&scp_ipidev, IPI_IN_RV_SPK_PROCESS);
+	enable_irq(speaker_irq);
+	speaker_irq = 0;
+	audio_task_unregister_callback(TASK_SCENE_RV_SPK_PROCESS, scp_audio_pcm_ipi_recv);
+	scp_pcm_quiesce();
 }
 
 static int mtk_scp_audio_probe(struct snd_soc_component *component)
 {
-	int ret = 0, id = 0;
-	struct mtk_scp_audio_base *scp_audio = snd_soc_component_get_drvdata(component);
-	struct scp_aud_task_base *task_base;
-
-	pr_info("%s scp_audio = %p\n", __func__, scp_audio);
-	//scp_audio_wakelock = aud_wake_lock_init(NULL, "scp_audio_wakelock");
-
-	//if (scp_audio_wakelock == NULL)
-		//pr_info("%s init scp_audio_wakelock error\n", __func__);
-
-	ret = snd_soc_add_component_controls(component,
-				      scp_audio_platform_kcontrols,
-				      ARRAY_SIZE(scp_audio_platform_kcontrols));
-
-	for (id = 0; id < SCP_AUD_TASK_DAI_NUM; id++) {
-		task_base = get_taskbase_by_daiid(id);
-		spin_lock_init(&task_base->ringbuf_lock);
-		ret = audio_task_register_callback(get_scene_by_daiid(id),
-						   scp_audio_pcm_ipi_recv);
-		if (ret < 0)
-			return ret;
-	}
-
-	mbox_msg_temp = devm_kzalloc(component->dev, sizeof(struct mbox_msg),
-				 GFP_KERNEL);
-	if (!mbox_msg_temp)
-		return -ENOMEM;
-
-	mtk_ipi_register(&scp_ipidev, IPI_IN_RV_SPK_PROCESS,
-			 (void *)scp_audio_mbox_recv_handler, NULL,
-			 mbox_msg_temp);
-	tasklet_setup(&scp_audio->tasklet, scp_audio_tasklet_hdl);
-
-	if (ret)
-		pr_info("%s add_component err ret = %d\n", __func__, ret);
-
-	return ret;
+	return snd_soc_add_component_controls(component, scp_audio_platform_kcontrols,
+					      ARRAY_SIZE(scp_audio_platform_kcontrols));
 }
 
 const struct snd_soc_component_driver mtk_scp_audio_pcm_platform = {

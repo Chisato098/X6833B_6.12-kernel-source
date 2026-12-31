@@ -8,9 +8,10 @@
 #include <linux/of_address.h>
 #include <linux/pm_runtime.h>
 #include <sound/soc.h>
+#include "mtk-scp-audio-base.h"
+#include <audio_task_manager.h>
 #include "scp_audio_ipi.h"
 #include "scp.h"
-#include "mtk-scp-audio-base.h"
 #include "mtk-scp-audio-pcm.h"
 #include "mtk-scp-audio-mem-control.h"
 
@@ -25,6 +26,7 @@
 			 SNDRV_PCM_FMTBIT_S24_LE |\
 			 SNDRV_PCM_FMTBIT_S32_LE)
 static struct mtk_scp_audio_base *local_scp_audio;
+static DEFINE_MUTEX(scp_audio_bind_lock);
 
 static const struct snd_pcm_hardware scp_audio_hardware = {
 	.info = (SNDRV_PCM_INFO_MMAP |
@@ -42,22 +44,20 @@ static const struct snd_pcm_hardware scp_audio_hardware = {
 	.fifo_size = 0,
 };
 
-int set_scp_audio_base(struct mtk_scp_audio_base *pScpAudio)
-{
-	if (pScpAudio == NULL)
-		pr_info("%s pScpAudio == NULL", __func__);
-
-	local_scp_audio = pScpAudio;
-	return 0;
-}
-
 void *get_scp_audio_base(void)
 {
-	if (local_scp_audio == NULL)
-		pr_warn("%s local_scp_audio == NULL", __func__);
-	return local_scp_audio;
+	/* Readers must see the pool and callbacks initialized by probe. */
+	return smp_load_acquire(&local_scp_audio);
 }
 EXPORT_SYMBOL(get_scp_audio_base);
+
+static void scp_audio_drop_pool(struct mtk_scp_audio_base *audio)
+{
+	guard(mutex)(&scp_audio_mem_lock);
+	/* Withdraw the instance after both RX paths have been drained. */
+	smp_store_release(&local_scp_audio, NULL);
+	scp_audio_free_message_pool(audio);
+}
 
 /* user-space event notify */
 static int scp_user_event_notify(struct notifier_block *nb,
@@ -93,7 +93,7 @@ static int scp_user_event_notify(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
-struct notifier_block scp_uevent_notifier = {
+static struct notifier_block scp_uevent_notifier = {
 	.notifier_call = scp_user_event_notify,
 };
 
@@ -105,24 +105,27 @@ static int scp_audio_dev_probe(struct platform_device *pdev)
 {
 	struct mtk_scp_audio_base *scp_audio;
 	struct scp_audio_task_attr task_attr = {};
-	int ret = 0;
-	//struct device *dev;
+	struct device *dev = &pdev->dev;
+	int ret;
+
+	if (!is_audio_mbox_init_done())
+		return dev_err_probe(dev, -ENODEV, "SCP audio mailbox unavailable\n");
+	if (of_property_count_u32_elems(dev->of_node, "scp-spk-process-enable") !=
+	    SND_SCP_AUDIO_DTS_SIZE)
+		return dev_err_probe(dev, -EINVAL, "expected enable, DL, UL and reference\n");
 
 	ret = of_property_read_u32_array(pdev->dev.of_node,
 					 "scp-spk-process-enable",
 					 (unsigned int *)&task_attr,
 					 SND_SCP_AUDIO_DTS_SIZE);
-	if (ret != 0) {
+	if (ret)
 		return dev_err_probe(&pdev->dev, ret,
 				     "missing scp-spk-process-enable configuration\n");
-	} else {
-		pr_info("%s enable=0x%x, 0x%x 0x%x 0x%x\n", __func__,
-			task_attr.default_enable,
-			task_attr.dl_memif,
-			task_attr.ul_memif,
-			task_attr.ref_memif);
-		init_scp_spk_process_enable(task_attr.default_enable);
-	}
+#ifdef MTK_AUDIO_IPI_X6833B
+	if (task_attr.default_enable > 1 || task_attr.dl_memif != 4 ||
+	    task_attr.ul_memif != 15 || task_attr.ref_memif != 19)
+		return dev_err_probe(dev, -EINVAL, "unexpected MT6789 speaker routing\n");
+#endif
 
 	scp_audio = devm_kzalloc(&pdev->dev, sizeof(struct mtk_scp_audio_base),
 				 GFP_KERNEL);
@@ -133,12 +136,12 @@ static int scp_audio_dev_probe(struct platform_device *pdev)
 	scp_audio->ul_memif = task_attr.ul_memif;
 	scp_audio->ref_memif = task_attr.ref_memif;
 
-	/*  register scp audio dai driver*/
-	scp_audio_dai_register(pdev, scp_audio);
+	ret = scp_audio_dai_register(pdev, scp_audio);
+	if (ret)
+		return ret;
 	scp_audio->scp_audio_hardware = &scp_audio_hardware;
 
-	scp_audio->dev = &pdev->dev;
-	//dev = scp_audio->dev;
+	scp_audio->dev = dev;
 
 	scp_audio->request_dram_resource = scp_audio_dram_request;
 	scp_audio->release_dram_resource = scp_audio_dram_release;
@@ -146,35 +149,58 @@ static int scp_audio_dev_probe(struct platform_device *pdev)
 	scp_audio->ipi_ops.ipi_message_callback = scp_audio_pcm_ipi_recv;
 	scp_audio->ipi_ops.ipi_handler = scp_aud_ipi_handler;
 
+	/* The public AFE helpers have no device argument. Publish one complete
+	 * set of buffers, before the transport can deliver READY or an IRQ.
+	 */
+	guard(mutex)(&scp_audio_bind_lock);
+	if (local_scp_audio)
+		return -EBUSY;
+	ret = scp_audio_init_pool(scp_audio);
+	if (ret)
+		return dev_err_probe(dev, ret, "SCP audio reserved memory unavailable\n");
+	init_scp_spk_process_enable(task_attr.default_enable);
 	platform_set_drvdata(pdev, scp_audio);
-	pm_runtime_enable(&pdev->dev);
-	set_scp_audio_base(scp_audio);
-	ret = mtk_scp_audio_init_mem();
-	if (ret) {
-		set_scp_audio_base(NULL);
-		pm_runtime_disable(&pdev->dev);
-		return dev_err_probe(&pdev->dev, ret,
-				     "SCP audio shared memory unavailable\n");
-	}
+	pm_runtime_enable(dev);
+	/* Pair with get_scp_audio_base() in the AFE and notifier paths. */
+	smp_store_release(&local_scp_audio, scp_audio);
+	ret = scp_audio_attach(scp_audio);
+	if (ret)
+		goto release;
+	ret = audio_scp_register_client(&scp_audio_recover_notifier);
+	if (ret)
+		goto detach;
+	ret = audio_scp_register_client(&scp_uevent_notifier);
+	if (ret)
+		goto remove_recovery;
+	ret = snd_soc_register_component(dev, &mtk_scp_audio_pcm_platform,
+					 scp_audio->dai_drivers, scp_audio->num_dai_drivers);
+	if (!ret)
+		return 0;
+	audio_scp_unregister_client(&scp_uevent_notifier);
+remove_recovery:
+	audio_scp_unregister_client(&scp_audio_recover_notifier);
+detach:
+	scp_audio_detach(scp_audio);
+release:
+	scp_audio_drop_pool(scp_audio);
+	pm_runtime_disable(dev);
+	platform_set_drvdata(pdev, NULL);
+	return dev_err_probe(dev, ret, "SCP audio setup failed\n");
+}
 
-	pr_info("dev name %s\n", pdev->name);
-	ret = snd_soc_register_component(&pdev->dev,
-					 &mtk_scp_audio_pcm_platform,
-					 scp_audio->dai_drivers,
-					 scp_audio->num_dai_drivers);
-	if (ret) {
-		dev_info(&pdev->dev, "%s() err_platform: %d\n", __func__, ret);
-		scp_audio_free_message_pool(scp_audio);
-		set_scp_audio_base(NULL);
-		pm_runtime_disable(&pdev->dev);
-		return ret;
-	}
+static void scp_audio_dev_remove(struct platform_device *pdev)
+{
+	struct mtk_scp_audio_base *audio = platform_get_drvdata(pdev);
 
-	scp_A_register_notify(&scp_audio_recover_notifier);
-	scp_A_register_notify(&scp_uevent_notifier);
-
-	pr_info("%s done, ret:%d\n", __func__, ret);
-	return 0;
+	guard(mutex)(&scp_audio_bind_lock);
+	audio_scp_unregister_client(&scp_uevent_notifier);
+	audio_scp_unregister_client(&scp_audio_recover_notifier);
+	scp_audio_detach(audio);
+	snd_soc_unregister_component(&pdev->dev);
+	mtk_reset_scp_audio_sharemem();
+	scp_audio_drop_pool(audio);
+	pm_runtime_disable(&pdev->dev);
+	platform_set_drvdata(pdev, NULL);
 }
 
 static const struct of_device_id scp_audio_dt_match[] = {
@@ -190,6 +216,7 @@ static struct platform_driver scp_audio_driver = {
 		   .of_match_table = scp_audio_dt_match,
 	},
 	.probe = scp_audio_dev_probe,
+	.remove = scp_audio_dev_remove,
 };
 
 module_platform_driver(scp_audio_driver);

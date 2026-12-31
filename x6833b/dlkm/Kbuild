@@ -44,6 +44,7 @@ mtk-scp-audio_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/scp/include
 	-I$(mtk)/audio_ipi/include -I$(vendor)/sound/soc/mediatek/audio_scp
 mtk-scp-audiocommon_flags := $(mtk-scp-audio_flags) -I$(mtk)/adsp/include \
 	-I$(mtk)/scp/rv -DCONFIG_MTK_TINYSYS_SCP_SUPPORT_MODULE=1
+mtk-scp-audio_flags += -DMTK_AUDIO_IPI_X6833B
 scp_flags := -I$(vendor)/include -I$(mtk)/include -I$(mtk)/include/mt-plat \
 	-I$(mtk)/scp/include -I$(mtk)/scp/rv -I$(vendor)/drivers/clk/mediatek \
 	-I$(vendor)/sound/soc/mediatek/common -I$(mtk)/aee/aed \

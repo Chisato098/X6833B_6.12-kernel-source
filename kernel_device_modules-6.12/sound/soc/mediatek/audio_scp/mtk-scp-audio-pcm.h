@@ -36,7 +36,9 @@ int afe_pcm_ipi_to_scp(int command, struct snd_pcm_substream *substream,
 		       struct mtk_base_afe *afe);
 
 int scp_set_audio_afe(struct mtk_base_afe *afe);
-struct mtk_base_afe *scp_get_audio_afe(void);
+int scp_audio_attach(struct mtk_scp_audio_base *audio);
+void scp_audio_detach(struct mtk_scp_audio_base *audio);
+void mtk_reset_scp_audio_sharemem(void);
 struct scp_aud_task_base *get_taskbase_by_daiid(const int daiid);
 void scp_audio_pcm_ipi_recv(struct ipi_msg_t *ipi_msg);
 void scp_aud_ipi_handler(struct mtk_scp_audio_base *scp_aud,
