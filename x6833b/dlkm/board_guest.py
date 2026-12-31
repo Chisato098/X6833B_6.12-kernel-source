@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise late board drivers alongside their TEST13 providers on diskless virt."""
+"""Exercise late board drivers alongside the production display providers on diskless virt."""
 import argparse
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 
+import board_dt
 import guest
 import ports
 import runtime
@@ -28,7 +29,7 @@ def bindings(tree):
     def get(node, name, kind='s'):
         return subprocess.check_output(['fdtget', '-t', kind, tree, node, name], text=True).strip()
 
-    require(digest(tree) == MERGED, 'expected TEST11-13 with stock overlay')
+    require(digest(tree) in (MERGED, board_dt.MERGED), 'expected TEST11-14 with stock overlay')
     fs = '/v908-legacy/legacy-i2c6/fshaptic@34'
     aw = '/soc/i2c@1101a000/awinic_haptic@58'
     vcp = '/soc/vcp@1ec00000'
